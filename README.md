@@ -21,11 +21,13 @@
 ## 安装
 
 1. 安装 [Tampermonkey](https://www.tampermonkey.net/)（Chrome / Edge 推荐）。
-2. 构建产物：`dist/oh-my-x.user.js`。
-3. 在 Tampermonkey 中「添加新脚本」，粘贴 `dist/oh-my-x.user.js` 内容并保存；或把文件拖进扩展的脚本列表。
+2. 打开安装链接（由 GitHub Actions 自动构建并部署到 `gh-pages`）：
+   - jsDelivr：`https://cdn.jsdelivr.net/gh/wahaha1024/oh-my-x@gh-pages/oh-my-x.user.js`
+   - GitHub Raw：`https://raw.githubusercontent.com/wahaha1024/oh-my-x/gh-pages/oh-my-x.user.js`
+3. Tampermonkey 会弹出安装页，点击安装即可。
 4. 打开 `x.com`，右下角出现 `X` 徽标即可。
 
-> 目标环境是 Chrome / Edge + Tampermonkey。其他脚本管理器未做兼容处理。
+> 目标环境是 Chrome / Edge + Tampermonkey。脚本头的 `@updateURL` 指向 `gh-pages`，之后推送新版本会自动被油猴检测到。
 
 ## 使用
 
@@ -82,6 +84,18 @@ npm run typecheck  # 类型检查
 npm test           # 单元测试
 npm run check      # 类型检查 + 构建 + 语法检查 + 测试
 ```
+
+### 发布流程
+
+- `main` 分支只保留源码，`dist/` 不进仓库。
+- 推送到 `main` 后，GitHub Actions（`.github/workflows/build.yml`）会自动 typecheck、测试、构建，并把 `oh-my-x.user.js` 部署到 `gh-pages` 分支。
+- 发布新版本：
+
+```bash
+npm run release   # patch 版本 +1，同步脚本头 @version，提交并推送，CI 自动构建
+```
+
+油猴通过脚本头的 `@updateURL` 比对 `@version`，在检查周期内提示更新。
 
 ### 目录结构
 

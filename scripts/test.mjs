@@ -23,8 +23,12 @@ await esbuild.build({
   logLevel: 'error',
 });
 
-const child = spawn(process.execPath, ['--test', '--test-force-exit', 'tests/core.test.ts', 'tests/spam.test.ts', 'tests/dom.test.mjs'], {
-  cwd: root,
-  stdio: 'inherit',
-});
+const child = spawn(
+  process.execPath,
+  ['--test', '--test-force-exit', 'tests/core.test.mjs', 'tests/spam.test.mjs', 'tests/dom.test.mjs'],
+  {
+    cwd: root,
+    stdio: 'inherit',
+  },
+);
 child.on('exit', (code) => process.exit(code ?? 1));

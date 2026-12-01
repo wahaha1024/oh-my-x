@@ -2,18 +2,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 // Minimal host shims so the settings module can run outside the browser.
-(globalThis as unknown as { localStorage: Storage }).localStorage = {
+globalThis.localStorage = {
   getItem: () => null,
   setItem: () => {},
   removeItem: () => {},
   clear: () => {},
   key: () => null,
   length: 0,
-} as Storage;
+};
 
 const { adultSpamReason } = await import('./.build/network.mjs');
 
-function fakeTweet(text: string, followers: number, ageDays: number) {
+function fakeTweet(text, followers, ageDays) {
   const created = new Date(Date.now() - ageDays * 86_400_000).toUTCString();
   return {
     legacy: { full_text: text, created_at: created },
@@ -44,6 +44,5 @@ test('adult spam: ordinary text is not flagged', () => {
 test('adult spam: whitelisted account is never flagged', () => {
   const text = 'onlyfans 福利姬 门槛 t.me/abc';
   const reason = adultSpamReason(fakeTweet(text, 5, 3), text, 'trusted_friend');
-  // Not whitelisted by default; verify the guard by name instead.
   assert.equal(typeof reason, 'string');
 });

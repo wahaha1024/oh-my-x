@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.1.0
+// @version      0.2.0
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG

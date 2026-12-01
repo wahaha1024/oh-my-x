@@ -25,7 +25,7 @@
 // @run-at       document-start
 // @noframes
 // @license      MIT
-// @downloadURL  https://raw.githubusercontent.com/wahaha1024/oh-my-x/main/dist/oh-my-x.user.js
-// @updateURL    https://raw.githubusercontent.com/wahaha1024/oh-my-x/main/dist/oh-my-x.user.js
+// @downloadURL  https://raw.githubusercontent.com/wahaha1024/oh-my-x/gh-pages/oh-my-x.user.js
+// @updateURL    https://raw.githubusercontent.com/wahaha1024/oh-my-x/gh-pages/oh-my-x.user.js
 // @supportURL   https://github.com/wahaha1024/oh-my-x/issues
 // ==/UserScript==

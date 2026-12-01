@@ -133,6 +133,9 @@ export function renderSettingsView(): HTMLElement {
   filter.append(
     switchRow(t('settings.filter.ads'), s.filter.ads, (v) => patchSection('filter', { ads: v })),
     switchRow(t('settings.filter.adultSpam'), s.filter.adultSpam, (v) => patchSection('filter', { adultSpam: v })),
+    switchRow(t('settings.filter.forYou'), s.filter.hideForYouTimeline, (v) => patchSection('filter', { hideForYouTimeline: v })),
+    switchRow(t('settings.filter.grok'), s.filter.hideGrokTweets, (v) => patchSection('filter', { hideGrokTweets: v })),
+    switchRow(t('settings.filter.suggested'), s.filter.hideSuggestedContent, (v) => patchSection('filter', { hideSuggestedContent: v })),
     selectRow<'conservative' | 'standard' | 'aggressive'>(t('settings.filter.level'), s.filter.adultSpamLevel, [
       ['conservative', t('settings.filter.level.conservative')],
       ['standard', t('settings.filter.level.standard')],
@@ -185,6 +188,12 @@ export function renderSettingsView(): HTMLElement {
     rangeRow(t('settings.layout.content'), s.layout.contentWidth, 400, 900, 10, (v) => `${v}px`, (v) => patchSection('layout', { contentWidth: v })),
     gapRow,
     rangeRow(t('settings.layout.image'), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection('layout', { imageScale: v })),
+    selectRow<'default' | 'comfortable' | 'compact'>(t('settings.layout.navDensity'), s.layout.navDensity, [
+      ['default', t('settings.layout.navDensity.default')],
+      ['comfortable', t('settings.layout.navDensity.comfortable')],
+      ['compact', t('settings.layout.navDensity.compact')],
+    ], (v) => patchSection('layout', { navDensity: v })),
+    switchRow(t('settings.layout.metrics'), s.layout.hideMetrics, (v) => patchSection('layout', { hideMetrics: v })),
   );
 
   const reset = document.createElement('button');

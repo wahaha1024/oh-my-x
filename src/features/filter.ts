@@ -70,6 +70,7 @@ function shouldHide(article: Element): string {
   const handle = handleOf(article);
 
   if (settings.filter.ads && isPromotedCell(article)) return 'ad';
+  if (settings.filter.hideGrokTweets && article.querySelector('a[href^="/i/grok/share/"]')) return 'grok';
   if (matchesCustomBlock(text, handle)) return 'custom-word';
 
   if (settings.filter.adultSpam && domAdultSpam(text, handle)) return 'adult-spam';

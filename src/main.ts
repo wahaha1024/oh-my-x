@@ -5,6 +5,7 @@ import { isTypingTarget, onReady } from './core/utils';
 import { startFiltering } from './features/filter';
 import { startLayout } from './features/layout';
 import { startPostCapture } from './features/posts';
+import { startXTweaks } from './features/x-tweaks';
 import { mountOverlay, togglePanel, toast } from './ui/overlay';
 import { startInlineButtons } from './ui/inline';
 
@@ -49,6 +50,7 @@ function start(): void {
   startFiltering();
   startPostCapture();
   startLayout();
+  startXTweaks();
   startInlineButtons();
   registerMenus();
   bindHotkey();

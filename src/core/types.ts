@@ -1,6 +1,7 @@
 export type ThemeMode = 'auto' | 'dark' | 'light';
 export type Language = 'zh-CN' | 'en';
 export type FilterLevel = 'conservative' | 'standard' | 'aggressive';
+export type NavDensity = 'default' | 'comfortable' | 'compact';
 
 export interface FilterSettings {
   ads: boolean;
@@ -9,6 +10,9 @@ export interface FilterSettings {
   whitelist: string[];
   customBlockWords: string[];
   excludeWords: string[];
+  hideForYouTimeline: boolean;
+  hideGrokTweets: boolean;
+  hideSuggestedContent: boolean;
 }
 
 export interface DownloadSettings {
@@ -47,6 +51,8 @@ export interface LayoutSettings {
   hideLeft: boolean;
   /** Distance from the center column's right edge to the viewport edge, used when the sidebar is hidden. */
   rightGap: number;
+  navDensity: NavDensity;
+  hideMetrics: boolean;
 }
 
 export interface Settings {

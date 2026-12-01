@@ -13,6 +13,9 @@ export const DEFAULT_SETTINGS: Settings = {
     whitelist: [],
     customBlockWords: [],
     excludeWords: [],
+    hideForYouTimeline: false,
+    hideGrokTweets: false,
+    hideSuggestedContent: false,
   },
   download: {
     enabled: true,
@@ -46,6 +49,8 @@ export const DEFAULT_SETTINGS: Settings = {
     hideSidebar: false,
     hideLeft: false,
     rightGap: 16,
+    navDensity: 'default',
+    hideMetrics: false,
   },
 };
 

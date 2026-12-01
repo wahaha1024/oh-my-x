@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.3.2
+// @version      0.3.3
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -38,6 +38,7 @@
     enabled: true,
     theme: "auto",
     language: "zh-CN",
+    badge: { left: 18, bottom: 18 },
     filter: {
       ads: true,
       adultSpam: true,
@@ -420,7 +421,7 @@ ${handle}`.toLowerCase();
   --omx-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
   position: fixed;
   z-index: 2147483000;
-  right: 18px;
+  left: 18px;
   bottom: 18px;
   font-family: var(--omx-font);
   font-size: 13px;
@@ -455,22 +456,30 @@ ${handle}`.toLowerCase();
   background: var(--omx-surface);
   color: var(--omx-accent);
   border: 1px solid var(--omx-line-strong);
-  border-radius: var(--omx-radius);
+  border-radius: 50%;
   font-family: var(--omx-mono);
   font-weight: 700;
   font-size: 15px;
   letter-spacing: 0.02em;
-  cursor: pointer;
+  cursor: grab;
   user-select: none;
-  box-shadow: 0 8px 24px rgba(0,0,0,.28);
-  transition: border-color .14s ease, transform .14s ease;
+  touch-action: none;
+  box-shadow: 0 6px 20px rgba(0,0,0,.28);
+  opacity: .42;
+  transition: opacity .16s ease, border-color .14s ease, transform .14s ease;
 }
-.omx-badge:hover { border-color: var(--omx-accent); transform: translateY(-1px); }
+.omx-badge:hover,
+.omx-badge:focus-visible,
+.omx-badge.omx-dragging {
+  opacity: 1;
+  border-color: var(--omx-accent);
+  transform: translateY(-1px);
+}
+.omx-badge.omx-dragging { cursor: grabbing; transform: none; }
 .omx-badge:focus-visible { outline: 2px solid var(--omx-accent); outline-offset: 2px; }
 
 .omx-panel {
   position: absolute;
-  right: 0;
   bottom: 56px;
   width: 392px;
   max-height: min(74vh, 720px);
@@ -483,6 +492,8 @@ ${handle}`.toLowerCase();
   overflow: hidden;
   animation: omx-in .16s ease-out;
 }
+.omx-panel[data-side="right"] { right: 0; left: auto; }
+.omx-panel[data-side="left"] { left: 0; right: auto; }
 .omx-panel[hidden] { display: none; }
 @keyframes omx-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .omx-panel { animation: none; } }
@@ -744,7 +755,7 @@ ${handle}`.toLowerCase();
 .omx-inline-btn:hover { color: var(--omx-accent); background: var(--omx-surface-2); }
 
 @media (max-width: 520px) {
-  #${ROOT_ID} { right: 10px; bottom: 10px; }
+  #${ROOT_ID} { left: 10px; bottom: 10px; }
   .omx-panel { width: calc(100vw - 20px); }
 }
 `;
@@ -2174,11 +2185,26 @@ ${handle}`.toLowerCase();
     document.body.appendChild(el);
     setTimeout(() => el.remove(), ms);
   }
+  function applyBadgePos() {
+    if (!root) return;
+    const b = getSettings().badge;
+    root.style.left = `${b.left}px`;
+    root.style.bottom = `${b.bottom}px`;
+  }
+  function positionPanel() {
+    if (!panel) return;
+    const b = getSettings().badge;
+    const badgeCenterX = b.left + 22;
+    panel.dataset.side = badgeCenterX < window.innerWidth / 2 ? "left" : "right";
+  }
   function togglePanel(force) {
     if (!panel || !root) return;
     open = force ?? !open;
     panel.hidden = !open;
-    if (open) void renderBody();
+    if (open) {
+      positionPanel();
+      void renderBody();
+    }
   }
   function mountOverlay() {
     if (document.getElementById(ROOT_ID)) {
@@ -2222,9 +2248,57 @@ ${handle}`.toLowerCase();
     badge.textContent = "X";
     badge.title = t("badge.open");
     badge.setAttribute("aria-label", t("badge.open"));
-    badge.addEventListener("click", () => togglePanel());
+    let drag = null;
+    let suppressClick = false;
+    badge.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      const b = getSettings().badge;
+      drag = { startX: event.clientX, startY: event.clientY, left: b.left, bottom: b.bottom, moved: false };
+      try {
+        badge.setPointerCapture(event.pointerId);
+      } catch {
+      }
+      badge.classList.add("omx-dragging");
+    });
+    badge.addEventListener("pointermove", (event) => {
+      if (!drag) return;
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (!drag.moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+      drag.moved = true;
+      const left = clamp(drag.left + dx, 4, window.innerWidth - 48);
+      const bottom = clamp(drag.bottom - dy, 4, window.innerHeight - 48);
+      if (root) {
+        root.style.left = `${left}px`;
+        root.style.bottom = `${bottom}px`;
+      }
+    });
+    const endDrag = () => {
+      if (!drag) return;
+      badge.classList.remove("omx-dragging");
+      if (drag.moved && root) {
+        suppressClick = true;
+        patchSection("badge", {
+          left: Math.round(parseFloat(root.style.left)),
+          bottom: Math.round(parseFloat(root.style.bottom))
+        });
+        positionPanel();
+      }
+      drag = null;
+    };
+    badge.addEventListener("pointerup", endDrag);
+    badge.addEventListener("pointercancel", endDrag);
+    badge.addEventListener("click", (event) => {
+      if (suppressClick) {
+        suppressClick = false;
+        event.stopPropagation();
+        return;
+      }
+      togglePanel();
+    });
     root.append(panel, badge);
     document.body.appendChild(root);
+    applyBadgePos();
     setTheme();
     renderTabs();
     onSettingsChange(() => setTheme());

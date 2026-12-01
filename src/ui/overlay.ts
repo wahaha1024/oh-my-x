@@ -1,6 +1,7 @@
 import { ROOT_ID, resolveTheme } from '../core/styles';
-import { getSettings, onSettingsChange } from '../core/config';
+import { getSettings, onSettingsChange, patchSection } from '../core/config';
 import { t } from '../core/i18n';
+import { clamp } from '../core/utils';
 import { renderPostsView } from './posts-view';
 import { renderSettingsView } from './settings-view';
 
@@ -74,11 +75,29 @@ export function toast(message: string, ms = 2200): void {
   setTimeout(() => el.remove(), ms);
 }
 
+function applyBadgePos(): void {
+  if (!root) return;
+  const b = getSettings().badge;
+  root.style.left = `${b.left}px`;
+  root.style.bottom = `${b.bottom}px`;
+}
+
+/** Open the panel on the side with more room, based on where the badge sits. */
+function positionPanel(): void {
+  if (!panel) return;
+  const b = getSettings().badge;
+  const badgeCenterX = b.left + 22;
+  panel.dataset.side = badgeCenterX < window.innerWidth / 2 ? 'left' : 'right';
+}
+
 export function togglePanel(force?: boolean): void {
   if (!panel || !root) return;
   open = force ?? !open;
   panel.hidden = !open;
-  if (open) void renderBody();
+  if (open) {
+    positionPanel();
+    void renderBody();
+  }
 }
 
 export function mountOverlay(): void {
@@ -129,11 +148,62 @@ export function mountOverlay(): void {
   badge.textContent = 'X';
   badge.title = t('badge.open');
   badge.setAttribute('aria-label', t('badge.open'));
-  badge.addEventListener('click', () => togglePanel());
+
+  // Drag to reposition; a plain click toggles the panel.
+  let drag: { startX: number; startY: number; left: number; bottom: number; moved: boolean } | null = null;
+  let suppressClick = false;
+  badge.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const b = getSettings().badge;
+    drag = { startX: event.clientX, startY: event.clientY, left: b.left, bottom: b.bottom, moved: false };
+    try {
+      badge.setPointerCapture(event.pointerId);
+    } catch {
+      /* ignore */
+    }
+    badge.classList.add('omx-dragging');
+  });
+  badge.addEventListener('pointermove', (event) => {
+    if (!drag) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (!drag.moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+    drag.moved = true;
+    const left = clamp(drag.left + dx, 4, window.innerWidth - 48);
+    const bottom = clamp(drag.bottom - dy, 4, window.innerHeight - 48);
+    if (root) {
+      root.style.left = `${left}px`;
+      root.style.bottom = `${bottom}px`;
+    }
+  });
+  const endDrag = () => {
+    if (!drag) return;
+    badge.classList.remove('omx-dragging');
+    if (drag.moved && root) {
+      suppressClick = true;
+      patchSection('badge', {
+        left: Math.round(parseFloat(root.style.left)),
+        bottom: Math.round(parseFloat(root.style.bottom)),
+      });
+      positionPanel();
+    }
+    drag = null;
+  };
+  badge.addEventListener('pointerup', endDrag);
+  badge.addEventListener('pointercancel', endDrag);
+  badge.addEventListener('click', (event) => {
+    if (suppressClick) {
+      suppressClick = false;
+      event.stopPropagation();
+      return;
+    }
+    togglePanel();
+  });
 
   root.append(panel, badge);
   document.body.appendChild(root);
 
+  applyBadgePos();
   setTheme();
   renderTabs();
   // Settings forms update in place; only the theme needs re-applying here.

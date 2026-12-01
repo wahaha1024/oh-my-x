@@ -62,6 +62,7 @@ export interface Settings {
   enabled: boolean;
   theme: ThemeMode;
   language: Language;
+  badge: { left: number; bottom: number };
   filter: FilterSettings;
   download: DownloadSettings;
   screenshot: ScreenshotSettings;

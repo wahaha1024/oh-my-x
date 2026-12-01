@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
   theme: 'auto',
   language: 'zh-CN',
+  badge: { left: 18, bottom: 18 },
   filter: {
     ads: true,
     adultSpam: true,

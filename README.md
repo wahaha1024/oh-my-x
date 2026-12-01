@@ -16,7 +16,7 @@
 - **媒体下载**：帖子操作栏注入下载按钮，支持图片 / 视频 / GIF，可配置文件名模板；长按选择模式预留。
 - **帖子截图**：基于 `dom-to-image-more` 3.3.0，导出 PNG / JPEG，可调倍率。
 - **布局调节**：可视化三栏预览，拖两根分割线调左 / 中 / 右占比，左右可隐藏；左栏贴边、正文跟随、隐藏右栏后可调右侧留白；另有导航密度、隐藏互动数字、图片缩放。
-- **极简浮层**：右下角徽标，点击或 `Alt + X` 打开面板；设置与记录都在面板内完成。
+- **极简浮层**：可拖动的圆形徽标（半透明、悬停显示），初始在左下角以避开 X 自带按钮；点击或 `Alt + X` 打开面板。
 
 ## 安装
 
@@ -25,7 +25,7 @@
    - jsDelivr：`https://cdn.jsdelivr.net/gh/wahaha1024/oh-my-x@gh-pages/oh-my-x.user.js`
    - GitHub Raw：`https://raw.githubusercontent.com/wahaha1024/oh-my-x/gh-pages/oh-my-x.user.js`
 3. Tampermonkey 会弹出安装页，点击安装即可。
-4. 打开 `x.com`，右下角出现 `X` 徽标即可。
+4. 打开 `x.com`，左下角出现半透明的 `X` 圆形徽标（可拖动位置）。
 
 > 目标环境是 Chrome / Edge + Tampermonkey。脚本头的 `@updateURL` 指向 `gh-pages`，之后推送新版本会自动被油猴检测到。
 

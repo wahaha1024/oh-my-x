@@ -31,7 +31,7 @@ const BASE_CSS = `
   --omx-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
   position: fixed;
   z-index: 2147483000;
-  right: 18px;
+  left: 18px;
   bottom: 18px;
   font-family: var(--omx-font);
   font-size: 13px;
@@ -66,22 +66,30 @@ const BASE_CSS = `
   background: var(--omx-surface);
   color: var(--omx-accent);
   border: 1px solid var(--omx-line-strong);
-  border-radius: var(--omx-radius);
+  border-radius: 50%;
   font-family: var(--omx-mono);
   font-weight: 700;
   font-size: 15px;
   letter-spacing: 0.02em;
-  cursor: pointer;
+  cursor: grab;
   user-select: none;
-  box-shadow: 0 8px 24px rgba(0,0,0,.28);
-  transition: border-color .14s ease, transform .14s ease;
+  touch-action: none;
+  box-shadow: 0 6px 20px rgba(0,0,0,.28);
+  opacity: .42;
+  transition: opacity .16s ease, border-color .14s ease, transform .14s ease;
 }
-.omx-badge:hover { border-color: var(--omx-accent); transform: translateY(-1px); }
+.omx-badge:hover,
+.omx-badge:focus-visible,
+.omx-badge.omx-dragging {
+  opacity: 1;
+  border-color: var(--omx-accent);
+  transform: translateY(-1px);
+}
+.omx-badge.omx-dragging { cursor: grabbing; transform: none; }
 .omx-badge:focus-visible { outline: 2px solid var(--omx-accent); outline-offset: 2px; }
 
 .omx-panel {
   position: absolute;
-  right: 0;
   bottom: 56px;
   width: 392px;
   max-height: min(74vh, 720px);
@@ -94,6 +102,8 @@ const BASE_CSS = `
   overflow: hidden;
   animation: omx-in .16s ease-out;
 }
+.omx-panel[data-side="right"] { right: 0; left: auto; }
+.omx-panel[data-side="left"] { left: 0; right: auto; }
 .omx-panel[hidden] { display: none; }
 @keyframes omx-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .omx-panel { animation: none; } }
@@ -355,7 +365,7 @@ const BASE_CSS = `
 .omx-inline-btn:hover { color: var(--omx-accent); background: var(--omx-surface-2); }
 
 @media (max-width: 520px) {
-  #${ROOT_ID} { right: 10px; bottom: 10px; }
+  #${ROOT_ID} { left: 10px; bottom: 10px; }
   .omx-panel { width: calc(100vw - 20px); }
 }
 `;

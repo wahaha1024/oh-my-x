@@ -75,7 +75,9 @@
       centerWidth: 600,
       contentWidth: 600,
       imageScale: 1,
-      hideSidebar: false
+      hideSidebar: false,
+      hideLeft: false,
+      rightGap: 16
     }
   };
   var cache = null;
@@ -474,6 +476,7 @@ ${handle}`.toLowerCase();
   overflow: hidden;
   animation: omx-in .16s ease-out;
 }
+.omx-panel[hidden] { display: none; }
 @keyframes omx-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .omx-panel { animation: none; } }
 
@@ -645,6 +648,62 @@ ${handle}`.toLowerCase();
 .omx-range { width: 120px; accent-color: var(--omx-accent); }
 .omx-range-value { font-family: var(--omx-mono); font-size: 11px; color: var(--omx-muted); min-width: 42px; text-align: right; }
 
+.omx-layout-editor { margin: 6px 0 12px; }
+.omx-layout-editor-hint { font-size: 11px; color: var(--omx-faint); margin-bottom: 6px; }
+.omx-stage {
+  display: flex;
+  height: 90px;
+  border: 1px solid var(--omx-line-strong);
+  border-radius: var(--omx-radius);
+  overflow: hidden;
+  background: var(--omx-surface);
+  user-select: none;
+  touch-action: none;
+}
+.omx-lane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--omx-surface-2);
+  color: var(--omx-muted);
+}
+.omx-lane[data-lane="center"] { background: var(--omx-surface); }
+.omx-lane-name { font-weight: 700; letter-spacing: .04em; color: var(--omx-text); font-size: 11px; }
+.omx-lane-val { font-family: var(--omx-mono); font-size: 10px; color: var(--omx-faint); }
+.omx-lane-hide {
+  position: absolute; top: 4px; right: 4px;
+  width: 18px; height: 18px; padding: 0; line-height: 1;
+  border: 1px solid var(--omx-line); background: transparent; color: var(--omx-faint);
+  border-radius: 3px; cursor: pointer; font-size: 11px;
+}
+.omx-lane-hide:hover { color: var(--omx-danger); border-color: var(--omx-danger); }
+.omx-divider {
+  width: 8px;
+  flex: none;
+  position: relative;
+  cursor: col-resize;
+  background: var(--omx-line);
+}
+.omx-divider::after {
+  content: "";
+  position: absolute; top: 50%; left: 50%;
+  width: 3px; height: 30px; transform: translate(-50%, -50%);
+  border-radius: 2px;
+  background: var(--omx-line-strong);
+  transition: background .12s ease;
+}
+.omx-divider:hover::after, .omx-divider.is-dragging::after { background: var(--omx-accent); }
+.omx-lane-gap {
+  background: repeating-linear-gradient(45deg, transparent, transparent 5px, rgba(127,127,127,.14) 5px, rgba(127,127,127,.14) 10px);
+  color: var(--omx-faint);
+}
+.omx-hidden-strip { flex: none; width: 6px; background: repeating-linear-gradient(45deg, transparent, transparent 3px, rgba(127,127,127,.25) 3px, rgba(127,127,127,.25) 6px); }
+
 .omx-toast {
   position: fixed;
   right: 18px;
@@ -702,32 +761,86 @@ ${handle}`.toLowerCase();
   function applyLayout(layout) {
     const old = document.getElementById(LAYOUT_STYLE_ID);
     if (old) old.remove();
+    const root2 = document.documentElement;
     if (!layout.enabled) {
-      document.documentElement.style.removeProperty("--omx-left-width");
-      document.documentElement.style.removeProperty("--omx-right-width");
-      document.documentElement.style.removeProperty("--omx-center-width");
-      document.documentElement.style.removeProperty("--omx-image-scale");
+      root2.removeAttribute("data-omx-hide-sidebar");
+      root2.removeAttribute("data-omx-hide-left");
       return;
     }
+    root2.setAttribute("data-omx-hide-sidebar", layout.hideSidebar ? "1" : "0");
+    root2.setAttribute("data-omx-hide-left", layout.hideLeft ? "1" : "0");
     const css = `
     :root {
       --omx-left-width: ${layout.leftWidth}px;
       --omx-right-width: ${layout.rightWidth}px;
       --omx-center-width: ${layout.centerWidth}px;
+      --omx-content-width: ${layout.contentWidth}px;
+      --omx-right-gap: ${layout.rightGap}px;
       --omx-image-scale: ${layout.imageScale};
     }
-    header[role="banner"] { width: var(--omx-left-width) !important; }
-    header[role="banner"] > div { width: var(--omx-left-width) !important; }
-    header[role="banner"] nav { width: var(--omx-left-width) !important; }
-    [data-testid="primaryColumn"] {
+
+    /* The layout root is tagged by layout.ts: the smallest ancestor that holds
+       both the left nav and the timeline. Pin the three columns to the left. */
+    [data-omx-layout-root] {
+      justify-content: flex-start !important;
+      align-items: flex-start !important;
+      max-width: 100vw !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
+    }
+
+    /* Left navigation: fixed width, hugs the left edge. */
+    header[role="banner"] {
+      flex: 0 0 var(--omx-left-width) !important;
+      width: var(--omx-left-width) !important;
+      min-width: var(--omx-left-width) !important;
+      max-width: var(--omx-left-width) !important;
+    }
+    header[role="banner"] > div,
+    header[role="banner"] nav {
+      width: var(--omx-left-width) !important;
+      max-width: var(--omx-left-width) !important;
+    }
+
+    /* Center column follows the left nav exactly. */
+    main[role="main"] {
+      flex: 0 0 auto !important;
       width: var(--omx-center-width) !important;
       max-width: var(--omx-center-width) !important;
-      flex-basis: var(--omx-center-width) !important;
     }
-    [data-testid="primaryColumn"] > div { max-width: var(--omx-center-width) !important; }
-    [data-testid="sidebarColumn"] { width: var(--omx-right-width) !important; }
-    [data-testid="sidebarColumn"] > div { width: var(--omx-right-width) !important; }
-    ${layout.hideSidebar ? '[data-testid="sidebarColumn"] { display: none !important; }' : ""}
+    [data-testid="primaryColumn"] {
+      width: var(--omx-center-width) !important;
+      min-width: 0 !important;
+      max-width: var(--omx-center-width) !important;
+    }
+
+    /* Right sidebar keeps its own width when shown. */
+    [data-testid="sidebarColumn"] {
+      flex: 0 0 var(--omx-right-width) !important;
+      width: var(--omx-right-width) !important;
+      max-width: var(--omx-right-width) !important;
+    }
+
+    /* Sidebar hidden: center column grows to the right, leaving a tunable gap
+       between the post column's right edge and the viewport edge. */
+    html[data-omx-hide-sidebar="1"] [data-testid="sidebarColumn"] { display: none !important; }
+    html[data-omx-hide-sidebar="1"] main[role="main"] {
+      flex: 1 1 auto !important;
+      width: auto !important;
+      max-width: calc(100% - var(--omx-left-width) - var(--omx-right-gap)) !important;
+    }
+    html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] {
+      width: 100% !important;
+      max-width: none !important;
+    }
+
+    /* Left nav hidden: center column starts at the left edge. */
+    html[data-omx-hide-left="1"] header[role="banner"] { display: none !important; }
+    html[data-omx-hide-left="1"][data-omx-hide-sidebar="1"] main[role="main"] {
+      max-width: calc(100% - var(--omx-right-gap)) !important;
+    }
+
+    /* Media scaling. */
     [data-testid="tweetPhoto"] img,
     [data-testid="tweetPhoto"] video {
       transform: scale(var(--omx-image-scale));
@@ -741,6 +854,32 @@ ${handle}`.toLowerCase();
   }
 
   // src/core/utils.ts
+  function throttle(fn, wait) {
+    let last = 0;
+    let timer = null;
+    let lastArgs = null;
+    const run = () => {
+      last = Date.now();
+      timer = null;
+      if (lastArgs) {
+        fn(...lastArgs);
+        lastArgs = null;
+      }
+    };
+    return ((...args) => {
+      lastArgs = args;
+      const remaining = wait - (Date.now() - last);
+      if (remaining <= 0) {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        run();
+      } else if (!timer) {
+        timer = setTimeout(run, remaining);
+      }
+    });
+  }
   function debounce(fn, wait) {
     let timer = null;
     return ((...args) => {
@@ -786,6 +925,9 @@ ${handle}`.toLowerCase();
   }
   function escapeHtml(text) {
     return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
   }
   function isTypingTarget(target) {
     if (!(target instanceof HTMLElement)) return false;
@@ -910,9 +1052,31 @@ ${handle}`.toLowerCase();
   }
 
   // src/features/layout.ts
+  var ROOT_ATTR = "data-omx-layout-root";
+  function markLayoutRoot() {
+    const header = document.querySelector('header[role="banner"]');
+    const primary = document.querySelector('[data-testid="primaryColumn"]');
+    if (!header || !primary) return;
+    let node = primary;
+    while (node && !node.contains(header)) node = node.parentElement;
+    if (!node || node === document.body || node === document.documentElement) return;
+    for (const el of document.querySelectorAll(`[${ROOT_ATTR}]`)) {
+      if (el !== node) el.removeAttribute(ROOT_ATTR);
+    }
+    if (!node.hasAttribute(ROOT_ATTR)) node.setAttribute(ROOT_ATTR, "1");
+  }
   function startLayout() {
     applyLayout(getSettings().layout);
-    onSettingsChange((settings) => applyLayout(settings.layout));
+    markLayoutRoot();
+    const refresh = throttle(() => {
+      if (getSettings().layout.enabled) markLayoutRoot();
+    }, 400);
+    const observer2 = new MutationObserver(refresh);
+    observer2.observe(document.documentElement, { childList: true, subtree: true });
+    onSettingsChange((settings) => {
+      applyLayout(settings.layout);
+      if (settings.layout.enabled) markLayoutRoot();
+    });
   }
 
   // src/core/store.ts
@@ -1148,6 +1312,10 @@ ${handle}`.toLowerCase();
     "settings.layout.content": "正文最大宽度",
     "settings.layout.image": "图片缩放",
     "settings.layout.hideSidebar": "隐藏右侧栏",
+    "settings.layout.hideLeft": "隐藏左侧栏",
+    "settings.layout.editor": "拖动分割线调整占比",
+    "settings.layout.gap": "正文右侧距离",
+    "settings.layout.gap.hint": "隐藏右侧栏后，正文右边缘到窗口右边的距离",
     "settings.reset": "恢复默认设置",
     "settings.saved": "已保存",
     "action.download": "下载媒体",
@@ -1238,6 +1406,10 @@ ${handle}`.toLowerCase();
     "settings.layout.content": "Content max width",
     "settings.layout.image": "Image scale",
     "settings.layout.hideSidebar": "Hide right sidebar",
+    "settings.layout.hideLeft": "Hide left sidebar",
+    "settings.layout.editor": "Drag the dividers to set column ratios",
+    "settings.layout.gap": "Right margin",
+    "settings.layout.gap.hint": "Gap from the post column to the right edge when the sidebar is hidden",
     "settings.reset": "Reset settings",
     "settings.saved": "Saved",
     "action.download": "Download media",
@@ -1458,6 +1630,147 @@ ${handle}`.toLowerCase();
     return wrap;
   }
 
+  // src/ui/layout-editor.ts
+  var MIN_LEFT = 120;
+  var MIN_CENTER = 320;
+  var MIN_RIGHT = 180;
+  function createLayoutEditor(onChange) {
+    const wrap = document.createElement("div");
+    wrap.className = "omx-layout-editor";
+    const hint = document.createElement("div");
+    hint.className = "omx-layout-editor-hint";
+    hint.textContent = t("settings.layout.editor");
+    const stage = document.createElement("div");
+    stage.className = "omx-stage";
+    wrap.append(hint, stage);
+    const makeLane = (key, label, canHide) => {
+      const el = document.createElement("div");
+      el.className = "omx-lane";
+      el.dataset.lane = key;
+      const name = document.createElement("div");
+      name.className = "omx-lane-name";
+      name.textContent = label;
+      const val = document.createElement("div");
+      val.className = "omx-lane-val";
+      el.append(name, val);
+      if (canHide) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "omx-lane-hide";
+        btn.textContent = "⊘";
+        btn.title = key === "left" ? t("settings.layout.hideLeft") : t("settings.layout.hideSidebar");
+        btn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          if (key === "left") patchSection("layout", { hideLeft: !getSettings().layout.hideLeft });
+          else patchSection("layout", { hideSidebar: !getSettings().layout.hideSidebar });
+          render();
+          onChange?.(getSettings().layout);
+        });
+        el.append(btn);
+      }
+      return { el, val };
+    };
+    const left = makeLane("left", "左", true);
+    const center = makeLane("center", "中", false);
+    const right = makeLane("right", "右", true);
+    const d1 = document.createElement("div");
+    d1.className = "omx-divider";
+    const d2 = document.createElement("div");
+    d2.className = "omx-divider";
+    stage.append(left.el, d1, center.el, d2, right.el);
+    let drag = null;
+    let pending2 = null;
+    let saveTimer = null;
+    function flashSave() {
+      if (!pending2) return;
+      const patch = pending2;
+      pending2 = null;
+      patchSection("layout", patch);
+    }
+    function scheduleSave(patch) {
+      pending2 = { ...pending2 || {}, ...patch };
+      if (saveTimer) return;
+      saveTimer = setTimeout(() => {
+        saveTimer = null;
+        flashSave();
+      }, 90);
+    }
+    function render(override) {
+      const s = getSettings().layout;
+      const l = override?.l ?? s.leftWidth;
+      const c = override?.c ?? s.centerWidth;
+      const r = override?.r ?? s.rightWidth;
+      const showLeft = !s.hideLeft;
+      const showRight = !s.hideSidebar;
+      left.el.style.display = showLeft ? "" : "none";
+      right.el.style.display = showRight ? "" : "none";
+      d1.style.display = showLeft ? "" : "none";
+      d2.style.display = showRight ? "" : "none";
+      const W = stage.clientWidth || 344;
+      const lanes = [];
+      if (showLeft) lanes.push({ lane: left, px: l });
+      lanes.push({ lane: center, px: c });
+      if (showRight) lanes.push({ lane: right, px: r });
+      const sum = lanes.reduce((acc, item) => acc + item.px, 0) || 1;
+      const scale = W / sum;
+      for (const item of lanes) {
+        item.lane.el.style.flex = `0 0 ${(item.px * scale).toFixed(2)}px`;
+        item.lane.val.textContent = `${Math.round(item.px)}px`;
+      }
+      left.val.textContent = `${Math.round(l)}px`;
+      center.val.textContent = `${Math.round(c)}px`;
+      right.val.textContent = `${Math.round(r)}px`;
+    }
+    function scaleNow() {
+      const s = getSettings().layout;
+      let sum = s.centerWidth;
+      if (!s.hideLeft) sum += s.leftWidth;
+      if (!s.hideSidebar) sum += s.rightWidth;
+      return (stage.clientWidth || 344) / (sum || 1);
+    }
+    function startDrag(which) {
+      return (event) => {
+        event.preventDefault();
+        const s = getSettings().layout;
+        drag = { which, startX: event.clientX, l: s.leftWidth, c: s.centerWidth, r: s.rightWidth, scale: scaleNow() };
+        (which === 1 ? d1 : d2).classList.add("is-dragging");
+        stage.setPointerCapture?.(event.pointerId);
+      };
+    }
+    d1.addEventListener("pointerdown", startDrag(1));
+    d2.addEventListener("pointerdown", startDrag(2));
+    stage.addEventListener("pointermove", (event) => {
+      if (!drag) return;
+      const dx = (event.clientX - drag.startX) / drag.scale;
+      if (drag.which === 1) {
+        const pair = drag.l + drag.c;
+        const newLeft = clamp(drag.l + dx, MIN_LEFT, pair - MIN_CENTER);
+        drag.l = Math.round(newLeft);
+        drag.c = Math.round(pair - newLeft);
+        scheduleSave({ leftWidth: drag.l, centerWidth: drag.c });
+      } else {
+        const pair = drag.c + drag.r;
+        const newRight = clamp(drag.r - dx, MIN_RIGHT, pair - MIN_CENTER);
+        drag.r = Math.round(newRight);
+        drag.c = Math.round(pair - newRight);
+        scheduleSave({ centerWidth: drag.c, rightWidth: drag.r });
+      }
+      render({ l: drag.l, c: drag.c, r: drag.r });
+    });
+    const endDrag = () => {
+      if (!drag) return;
+      drag = null;
+      d1.classList.remove("is-dragging");
+      d2.classList.remove("is-dragging");
+      flashSave();
+      render();
+    };
+    stage.addEventListener("pointerup", endDrag);
+    stage.addEventListener("pointercancel", endDrag);
+    requestAnimationFrame(() => render());
+    return wrap;
+  }
+
   // src/ui/settings-view.ts
   function section(title) {
     const el = document.createElement("div");
@@ -1559,7 +1872,10 @@ ${handle}`.toLowerCase();
       selectRow(t("settings.language"), s.language, [
         ["zh-CN", "简体中文"],
         ["en", "English"]
-      ], (v) => updateSettings({ language: v }))
+      ], (v) => {
+        updateSettings({ language: v });
+        location.reload();
+      })
     );
     const filter2 = section(t("settings.section.filter"));
     filter2.append(
@@ -1600,13 +1916,24 @@ ${handle}`.toLowerCase();
       rangeRow(t("settings.posts.cleanDays"), s.posts.autoCleanDays, 0, 90, 1, (v) => String(v), (v) => patchSection("posts", { autoCleanDays: v }))
     );
     const layout = section(t("settings.section.layout"));
+    const gapRow = rangeRow(
+      t("settings.layout.gap"),
+      s.layout.rightGap,
+      0,
+      400,
+      8,
+      (v) => `${v}px`,
+      (v) => patchSection("layout", { rightGap: v })
+    );
+    gapRow.style.display = s.layout.hideSidebar ? "" : "none";
+    const editor = createLayoutEditor((l) => {
+      gapRow.style.display = l.hideSidebar ? "" : "none";
+    });
     layout.append(
       switchRow(t("settings.layout.enabled"), s.layout.enabled, (v) => patchSection("layout", { enabled: v })),
-      switchRow(t("settings.layout.hideSidebar"), s.layout.hideSidebar, (v) => patchSection("layout", { hideSidebar: v })),
-      rangeRow(t("settings.layout.left"), s.layout.leftWidth, 200, 400, 5, (v) => `${v}px`, (v) => patchSection("layout", { leftWidth: v })),
-      rangeRow(t("settings.layout.right"), s.layout.rightWidth, 250, 500, 5, (v) => `${v}px`, (v) => patchSection("layout", { rightWidth: v })),
-      rangeRow(t("settings.layout.center"), s.layout.centerWidth, 400, 900, 10, (v) => `${v}px`, (v) => patchSection("layout", { centerWidth: v })),
+      editor,
       rangeRow(t("settings.layout.content"), s.layout.contentWidth, 400, 900, 10, (v) => `${v}px`, (v) => patchSection("layout", { contentWidth: v })),
+      gapRow,
       rangeRow(t("settings.layout.image"), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection("layout", { imageScale: v }))
     );
     const reset = document.createElement("button");
@@ -1740,11 +2067,7 @@ ${handle}`.toLowerCase();
     document.body.appendChild(root);
     setTheme();
     renderTabs();
-    onSettingsChange(() => {
-      setTheme();
-      renderTabs();
-      if (open) void renderBody();
-    });
+    onSettingsChange(() => setTheme());
     void renderBody();
   }
 

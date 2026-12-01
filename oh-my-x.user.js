@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.2.0
+// @version      0.3.0
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -44,7 +44,10 @@
       adultSpamLevel: "standard",
       whitelist: [],
       customBlockWords: [],
-      excludeWords: []
+      excludeWords: [],
+      hideForYouTimeline: false,
+      hideGrokTweets: false,
+      hideSuggestedContent: false
     },
     download: {
       enabled: true,
@@ -77,7 +80,9 @@
       imageScale: 1,
       hideSidebar: false,
       hideLeft: false,
-      rightGap: 16
+      rightGap: 16,
+      navDensity: "default",
+      hideMetrics: false
     }
   };
   var cache = null;
@@ -992,6 +997,7 @@ ${handle}`.toLowerCase();
     const text = articleText(article);
     const handle = handleOf2(article);
     if (settings.filter.ads && isPromotedCell(article)) return "ad";
+    if (settings.filter.hideGrokTweets && article.querySelector('a[href^="/i/grok/share/"]')) return "grok";
     if (matchesCustomBlock(text, handle)) return "custom-word";
     if (settings.filter.adultSpam && domAdultSpam(text, handle)) return "adult-spam";
     return "";
@@ -1238,6 +1244,76 @@ ${handle}`.toLowerCase();
     void cleanupTimer;
   }
 
+  // src/features/x-tweaks.ts
+  var STYLE_ID2 = "omx-tweaks-style";
+  var CSS = `
+  html[data-omx-nav="comfortable"] header[role="banner"] nav > a,
+  html[data-omx-nav="comfortable"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
+  html[data-omx-nav="compact"] header[role="banner"] nav > a,
+  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"] {
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+  }
+  html[data-omx-nav="compact"] header[role="banner"] nav > a > div,
+  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"] > div {
+    padding-top: 6px !important;
+    padding-bottom: 6px !important;
+  }
+
+  html[data-omx-hide-metrics="1"] [data-testid="tweet"] [role="group"] [data-testid="app-text-transition-container"] {
+    display: none !important;
+  }
+
+  html[data-omx-hide-suggested="1"] [data-testid="primaryColumn"] aside[role="complementary"] {
+    display: none !important;
+  }
+
+  [data-omx-foryou="1"] { display: none !important; }
+`;
+  var FOR_YOU_RE = /^(For you|为你|為你|为你推荐|推薦|推荐|おすすめ|추천)/i;
+  function installCss() {
+    if (document.getElementById(STYLE_ID2)) return;
+    const style = document.createElement("style");
+    style.id = STYLE_ID2;
+    style.textContent = CSS;
+    (document.head || document.documentElement).appendChild(style);
+  }
+  function switchToFollowing() {
+    if (!getSettings().filter.hideForYouTimeline) return;
+    if (location.pathname !== "/home" && location.pathname !== "/") return;
+    const tabs = Array.from(document.querySelectorAll('div[role="tablist"] > div > [role="tab"]'));
+    const forYou = tabs.find((tab) => FOR_YOU_RE.test((tab.textContent || "").trim()));
+    if (!forYou) return;
+    forYou.setAttribute("data-omx-foryou", "1");
+    if (forYou.getAttribute("aria-selected") === "true") {
+      const index = tabs.indexOf(forYou);
+      const next = tabs[index + 1] ?? tabs[0];
+      if (next && next !== forYou) next.click();
+    }
+  }
+  function apply() {
+    const s = getSettings();
+    const root2 = document.documentElement;
+    root2.setAttribute("data-omx-nav", s.layout.navDensity);
+    root2.setAttribute("data-omx-hide-metrics", s.layout.hideMetrics ? "1" : "0");
+    root2.setAttribute("data-omx-hide-suggested", s.filter.hideSuggestedContent ? "1" : "0");
+    if (!s.filter.hideForYouTimeline) {
+      for (const el of document.querySelectorAll("[data-omx-foryou]")) el.removeAttribute("data-omx-foryou");
+    } else {
+      switchToFollowing();
+    }
+  }
+  function startXTweaks() {
+    installCss();
+    apply();
+    onSettingsChange(apply);
+    const tick = throttle(() => {
+      if (getSettings().filter.hideForYouTimeline) switchToFollowing();
+    }, 700);
+    const observer2 = new MutationObserver(tick);
+    observer2.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
   // src/core/i18n.ts
   var ZH = {
     "app.name": "Oh My X",
@@ -1289,6 +1365,9 @@ ${handle}`.toLowerCase();
     "settings.filter.whitelist": "账号白名单（每行一个 @handle）",
     "settings.filter.blockWords": "屏蔽词（每行一个）",
     "settings.filter.excludeWords": "排除词（命中即隐藏）",
+    "settings.filter.forYou": "隐藏「为你」时间线（默认「正在关注」+ 最新）",
+    "settings.filter.grok": "隐藏 Grok 推文",
+    "settings.filter.suggested": "隐藏推荐内容",
     "settings.download.enabled": "启用下载按钮",
     "settings.download.images": "图片",
     "settings.download.videos": "视频",
@@ -1316,6 +1395,11 @@ ${handle}`.toLowerCase();
     "settings.layout.editor": "拖动分割线调整占比",
     "settings.layout.gap": "正文右侧距离",
     "settings.layout.gap.hint": "隐藏右侧栏后，正文右边缘到窗口右边的距离",
+    "settings.layout.navDensity": "导航密度",
+    "settings.layout.navDensity.default": "默认",
+    "settings.layout.navDensity.comfortable": "舒适",
+    "settings.layout.navDensity.compact": "紧凑",
+    "settings.layout.metrics": "隐藏互动数字",
     "settings.reset": "恢复默认设置",
     "settings.saved": "已保存",
     "action.download": "下载媒体",
@@ -1383,6 +1467,9 @@ ${handle}`.toLowerCase();
     "settings.filter.whitelist": "Whitelist (one @handle per line)",
     "settings.filter.blockWords": "Block words (one per line)",
     "settings.filter.excludeWords": "Exclude words (hide on match)",
+    "settings.filter.forYou": "Hide the For you timeline (default to Following)",
+    "settings.filter.grok": "Hide Grok tweets",
+    "settings.filter.suggested": "Hide suggested content",
     "settings.download.enabled": "Enable download button",
     "settings.download.images": "Images",
     "settings.download.videos": "Videos",
@@ -1410,6 +1497,11 @@ ${handle}`.toLowerCase();
     "settings.layout.editor": "Drag the dividers to set column ratios",
     "settings.layout.gap": "Right margin",
     "settings.layout.gap.hint": "Gap from the post column to the right edge when the sidebar is hidden",
+    "settings.layout.navDensity": "Nav density",
+    "settings.layout.navDensity.default": "Default",
+    "settings.layout.navDensity.comfortable": "Comfortable",
+    "settings.layout.navDensity.compact": "Compact",
+    "settings.layout.metrics": "Hide interaction counts",
     "settings.reset": "Reset settings",
     "settings.saved": "Saved",
     "action.download": "Download media",
@@ -1881,6 +1973,9 @@ ${handle}`.toLowerCase();
     filter2.append(
       switchRow(t("settings.filter.ads"), s.filter.ads, (v) => patchSection("filter", { ads: v })),
       switchRow(t("settings.filter.adultSpam"), s.filter.adultSpam, (v) => patchSection("filter", { adultSpam: v })),
+      switchRow(t("settings.filter.forYou"), s.filter.hideForYouTimeline, (v) => patchSection("filter", { hideForYouTimeline: v })),
+      switchRow(t("settings.filter.grok"), s.filter.hideGrokTweets, (v) => patchSection("filter", { hideGrokTweets: v })),
+      switchRow(t("settings.filter.suggested"), s.filter.hideSuggestedContent, (v) => patchSection("filter", { hideSuggestedContent: v })),
       selectRow(t("settings.filter.level"), s.filter.adultSpamLevel, [
         ["conservative", t("settings.filter.level.conservative")],
         ["standard", t("settings.filter.level.standard")],
@@ -1934,7 +2029,13 @@ ${handle}`.toLowerCase();
       editor,
       rangeRow(t("settings.layout.content"), s.layout.contentWidth, 400, 900, 10, (v) => `${v}px`, (v) => patchSection("layout", { contentWidth: v })),
       gapRow,
-      rangeRow(t("settings.layout.image"), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection("layout", { imageScale: v }))
+      rangeRow(t("settings.layout.image"), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection("layout", { imageScale: v })),
+      selectRow(t("settings.layout.navDensity"), s.layout.navDensity, [
+        ["default", t("settings.layout.navDensity.default")],
+        ["comfortable", t("settings.layout.navDensity.comfortable")],
+        ["compact", t("settings.layout.navDensity.compact")]
+      ], (v) => patchSection("layout", { navDensity: v })),
+      switchRow(t("settings.layout.metrics"), s.layout.hideMetrics, (v) => patchSection("layout", { hideMetrics: v }))
     );
     const reset = document.createElement("button");
     reset.type = "button";
@@ -3419,6 +3520,7 @@ ${handle}`.toLowerCase();
     startFiltering();
     startPostCapture();
     startLayout();
+    startXTweaks();
     startInlineButtons();
     registerMenus();
     bindHotkey();

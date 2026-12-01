@@ -51,6 +51,8 @@ export const DEFAULT_SETTINGS: Settings = {
     rightGap: 16,
     navDensity: 'default',
     hideMetrics: false,
+    align: 'left',
+    fullWidthMedia: false,
   },
 };
 

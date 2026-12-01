@@ -1,13 +1,13 @@
-import { getSettings, patchSection } from '../core/config';
+import { getSettings, onSettingsChange, patchSection } from '../core/config';
 import { t } from '../core/i18n';
 import { clamp } from '../core/utils';
 import type { LayoutSettings } from '../core/types';
 
 type Lane = { el: HTMLElement; val: HTMLElement };
 
-const MIN_LEFT = 120;
-const MIN_CENTER = 320;
-const MIN_RIGHT = 180;
+const MIN_LEFT = 160;
+const MIN_CENTER = 400;
+const MIN_RIGHT = 160;
 
 /**
  * A miniature of X's three columns with two draggable dividers. Dragging a
@@ -162,6 +162,12 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   };
   stage.addEventListener('pointerup', endDrag);
   stage.addEventListener('pointercancel', endDrag);
+
+  // Reflect changes made elsewhere (e.g. the precise width sliders), but never
+  // clobber the live values while a divider drag is in progress.
+  onSettingsChange(() => {
+    if (!drag) render();
+  });
 
   requestAnimationFrame(() => render());
   return wrap;

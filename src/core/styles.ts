@@ -386,10 +386,14 @@ export function applyLayout(layout: LayoutSettings): void {
   if (!layout.enabled) {
     root.removeAttribute('data-omx-hide-sidebar');
     root.removeAttribute('data-omx-hide-left');
+    root.removeAttribute('data-omx-align');
+    root.removeAttribute('data-omx-full-media');
     return;
   }
   root.setAttribute('data-omx-hide-sidebar', layout.hideSidebar ? '1' : '0');
   root.setAttribute('data-omx-hide-left', layout.hideLeft ? '1' : '0');
+  root.setAttribute('data-omx-align', layout.align);
+  root.setAttribute('data-omx-full-media', layout.fullWidthMedia ? '1' : '0');
   const css = `
     :root {
       --omx-left-width: ${layout.leftWidth}px;
@@ -401,7 +405,7 @@ export function applyLayout(layout: LayoutSettings): void {
     }
 
     /* The layout root is tagged by layout.ts: the smallest ancestor that holds
-       both the left nav and the timeline. Pin the three columns to the left. */
+       both the left nav and the timeline. */
     [data-omx-layout-root] {
       justify-content: flex-start !important;
       align-items: flex-start !important;
@@ -409,8 +413,18 @@ export function applyLayout(layout: LayoutSettings): void {
       margin-left: 0 !important;
       margin-right: 0 !important;
     }
+    /* Centre alignment. The sidebar is positioned independently by X, so
+       justify:center only centres nav+timeline; pad the root instead so the
+       full three-column block is centred. */
+    html[data-omx-align="center"]:not([data-omx-hide-sidebar="1"]) [data-omx-layout-root] {
+      justify-content: flex-start !important;
+      padding-left: max(0px, calc((100vw - var(--omx-left-width) - var(--omx-center-width) - var(--omx-right-width)) / 2)) !important;
+    }
+    html[data-omx-align="center"][data-omx-hide-left="1"]:not([data-omx-hide-sidebar="1"]) [data-omx-layout-root] {
+      padding-left: max(0px, calc((100vw - var(--omx-center-width) - var(--omx-right-width)) / 2)) !important;
+    }
 
-    /* Left navigation: fixed width, hugs the left edge. */
+    /* Left navigation. */
     header[role="banner"] {
       flex: 0 0 var(--omx-left-width) !important;
       width: var(--omx-left-width) !important;
@@ -423,7 +437,7 @@ export function applyLayout(layout: LayoutSettings): void {
       max-width: var(--omx-left-width) !important;
     }
 
-    /* Center column follows the left nav exactly. */
+    /* Center column. */
     main[role="main"] {
       flex: 0 0 auto !important;
       width: var(--omx-center-width) !important;
@@ -434,16 +448,22 @@ export function applyLayout(layout: LayoutSettings): void {
       min-width: 0 !important;
       max-width: var(--omx-center-width) !important;
     }
+    /* Content max width: lets the post column be wider than the text column,
+       with the text column centred inside it. */
+    [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: var(--omx-content-width) !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
+    }
 
-    /* Right sidebar keeps its own width when shown. */
+    /* Right sidebar. */
     [data-testid="sidebarColumn"] {
       flex: 0 0 var(--omx-right-width) !important;
       width: var(--omx-right-width) !important;
       max-width: var(--omx-right-width) !important;
     }
 
-    /* Sidebar hidden: center column grows to the right, leaving a tunable gap
-       between the post column's right edge and the viewport edge. */
+    /* Sidebar hidden: center grows, leaving a tunable gap on the right. */
     html[data-omx-hide-sidebar="1"] [data-testid="sidebarColumn"] { display: none !important; }
     html[data-omx-hide-sidebar="1"] main[role="main"] {
       flex: 1 1 auto !important;
@@ -455,11 +475,15 @@ export function applyLayout(layout: LayoutSettings): void {
       max-width: none !important;
     }
 
-    /* Left nav hidden: center column starts at the left edge. */
+    /* Left nav hidden: center starts at the left edge. */
     html[data-omx-hide-left="1"] header[role="banner"] { display: none !important; }
     html[data-omx-hide-left="1"][data-omx-hide-sidebar="1"] main[role="main"] {
       max-width: calc(100% - var(--omx-right-gap)) !important;
     }
+
+    /* Full-width media: photos fill the (possibly wide) post column. */
+    html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
+    html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
 
     /* Media scaling. */
     [data-testid="tweetPhoto"] img,

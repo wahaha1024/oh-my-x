@@ -2,6 +2,7 @@ export type ThemeMode = 'auto' | 'dark' | 'light';
 export type Language = 'zh-CN' | 'en';
 export type FilterLevel = 'conservative' | 'standard' | 'aggressive';
 export type NavDensity = 'default' | 'comfortable' | 'compact';
+export type LayoutAlign = 'left' | 'center';
 
 export interface FilterSettings {
   ads: boolean;
@@ -53,6 +54,8 @@ export interface LayoutSettings {
   rightGap: number;
   navDensity: NavDensity;
   hideMetrics: boolean;
+  align: LayoutAlign;
+  fullWidthMedia: boolean;
 }
 
 export interface Settings {

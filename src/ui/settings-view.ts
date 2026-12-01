@@ -185,15 +185,23 @@ export function renderSettingsView(): HTMLElement {
   layout.append(
     switchRow(t('settings.layout.enabled'), s.layout.enabled, (v) => patchSection('layout', { enabled: v })),
     editor,
-    rangeRow(t('settings.layout.content'), s.layout.contentWidth, 400, 900, 10, (v) => `${v}px`, (v) => patchSection('layout', { contentWidth: v })),
-    gapRow,
+    selectRow<'left' | 'center'>(t('settings.layout.align'), s.layout.align, [
+      ['left', t('settings.layout.align.left')],
+      ['center', t('settings.layout.align.center')],
+    ], (v) => patchSection('layout', { align: v })),
+    rangeRow(t('settings.layout.left'), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection('layout', { leftWidth: v })),
+    rangeRow(t('settings.layout.center'), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => patchSection('layout', { centerWidth: v })),
+    rangeRow(t('settings.layout.right'), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection('layout', { rightWidth: v })),
+    rangeRow(t('settings.layout.content'), s.layout.contentWidth, 320, 1400, 10, (v) => `${v}px`, (v) => patchSection('layout', { contentWidth: v })),
     rangeRow(t('settings.layout.image'), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection('layout', { imageScale: v })),
+    switchRow(t('settings.layout.fullMedia'), s.layout.fullWidthMedia, (v) => patchSection('layout', { fullWidthMedia: v })),
     selectRow<'default' | 'comfortable' | 'compact'>(t('settings.layout.navDensity'), s.layout.navDensity, [
       ['default', t('settings.layout.navDensity.default')],
       ['comfortable', t('settings.layout.navDensity.comfortable')],
       ['compact', t('settings.layout.navDensity.compact')],
     ], (v) => patchSection('layout', { navDensity: v })),
     switchRow(t('settings.layout.metrics'), s.layout.hideMetrics, (v) => patchSection('layout', { hideMetrics: v })),
+    gapRow,
   );
 
   const reset = document.createElement('button');

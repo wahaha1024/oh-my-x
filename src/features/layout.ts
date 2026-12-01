@@ -15,7 +15,27 @@ function markLayoutRoot(): void {
   if (!header || !primary) return;
   let node: HTMLElement | null = primary;
   while (node && !node.contains(header)) node = node.parentElement;
-  if (!node || node === document.body || node === document.documentElement) return;
+  if (!node) return;
+
+  // The sidebar can live in an outer flex container than the nav + timeline.
+  // Grow the root outward so that centre-alignment covers all three columns.
+  const sidebar = document.querySelector<HTMLElement>('[data-testid="sidebarColumn"]');
+  if (sidebar && !node.contains(sidebar)) {
+    let outer: HTMLElement | null = node;
+    while (
+      outer &&
+      outer.parentElement &&
+      outer.parentElement !== document.body &&
+      outer.parentElement.contains(sidebar)
+    ) {
+      outer = outer.parentElement;
+    }
+    if (outer && outer !== document.body && outer !== document.documentElement && outer.contains(sidebar)) {
+      node = outer;
+    }
+  }
+
+  if (node === document.body || node === document.documentElement) return;
   for (const el of document.querySelectorAll<HTMLElement>(`[${ROOT_ATTR}]`)) {
     if (el !== node) el.removeAttribute(ROOT_ATTR);
   }

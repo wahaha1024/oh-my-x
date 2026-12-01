@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.3.1
+// @version      0.3.2
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -82,7 +82,9 @@
       hideLeft: false,
       rightGap: 16,
       navDensity: "default",
-      hideMetrics: false
+      hideMetrics: false,
+      align: "left",
+      fullWidthMedia: false
     }
   };
   var cache = null;
@@ -770,10 +772,14 @@ ${handle}`.toLowerCase();
     if (!layout.enabled) {
       root2.removeAttribute("data-omx-hide-sidebar");
       root2.removeAttribute("data-omx-hide-left");
+      root2.removeAttribute("data-omx-align");
+      root2.removeAttribute("data-omx-full-media");
       return;
     }
     root2.setAttribute("data-omx-hide-sidebar", layout.hideSidebar ? "1" : "0");
     root2.setAttribute("data-omx-hide-left", layout.hideLeft ? "1" : "0");
+    root2.setAttribute("data-omx-align", layout.align);
+    root2.setAttribute("data-omx-full-media", layout.fullWidthMedia ? "1" : "0");
     const css = `
     :root {
       --omx-left-width: ${layout.leftWidth}px;
@@ -785,7 +791,7 @@ ${handle}`.toLowerCase();
     }
 
     /* The layout root is tagged by layout.ts: the smallest ancestor that holds
-       both the left nav and the timeline. Pin the three columns to the left. */
+       both the left nav and the timeline. */
     [data-omx-layout-root] {
       justify-content: flex-start !important;
       align-items: flex-start !important;
@@ -793,8 +799,18 @@ ${handle}`.toLowerCase();
       margin-left: 0 !important;
       margin-right: 0 !important;
     }
+    /* Centre alignment. The sidebar is positioned independently by X, so
+       justify:center only centres nav+timeline; pad the root instead so the
+       full three-column block is centred. */
+    html[data-omx-align="center"]:not([data-omx-hide-sidebar="1"]) [data-omx-layout-root] {
+      justify-content: flex-start !important;
+      padding-left: max(0px, calc((100vw - var(--omx-left-width) - var(--omx-center-width) - var(--omx-right-width)) / 2)) !important;
+    }
+    html[data-omx-align="center"][data-omx-hide-left="1"]:not([data-omx-hide-sidebar="1"]) [data-omx-layout-root] {
+      padding-left: max(0px, calc((100vw - var(--omx-center-width) - var(--omx-right-width)) / 2)) !important;
+    }
 
-    /* Left navigation: fixed width, hugs the left edge. */
+    /* Left navigation. */
     header[role="banner"] {
       flex: 0 0 var(--omx-left-width) !important;
       width: var(--omx-left-width) !important;
@@ -807,7 +823,7 @@ ${handle}`.toLowerCase();
       max-width: var(--omx-left-width) !important;
     }
 
-    /* Center column follows the left nav exactly. */
+    /* Center column. */
     main[role="main"] {
       flex: 0 0 auto !important;
       width: var(--omx-center-width) !important;
@@ -818,16 +834,22 @@ ${handle}`.toLowerCase();
       min-width: 0 !important;
       max-width: var(--omx-center-width) !important;
     }
+    /* Content max width: lets the post column be wider than the text column,
+       with the text column centred inside it. */
+    [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: var(--omx-content-width) !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
+    }
 
-    /* Right sidebar keeps its own width when shown. */
+    /* Right sidebar. */
     [data-testid="sidebarColumn"] {
       flex: 0 0 var(--omx-right-width) !important;
       width: var(--omx-right-width) !important;
       max-width: var(--omx-right-width) !important;
     }
 
-    /* Sidebar hidden: center column grows to the right, leaving a tunable gap
-       between the post column's right edge and the viewport edge. */
+    /* Sidebar hidden: center grows, leaving a tunable gap on the right. */
     html[data-omx-hide-sidebar="1"] [data-testid="sidebarColumn"] { display: none !important; }
     html[data-omx-hide-sidebar="1"] main[role="main"] {
       flex: 1 1 auto !important;
@@ -839,11 +861,15 @@ ${handle}`.toLowerCase();
       max-width: none !important;
     }
 
-    /* Left nav hidden: center column starts at the left edge. */
+    /* Left nav hidden: center starts at the left edge. */
     html[data-omx-hide-left="1"] header[role="banner"] { display: none !important; }
     html[data-omx-hide-left="1"][data-omx-hide-sidebar="1"] main[role="main"] {
       max-width: calc(100% - var(--omx-right-gap)) !important;
     }
+
+    /* Full-width media: photos fill the (possibly wide) post column. */
+    html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
+    html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
 
     /* Media scaling. */
     [data-testid="tweetPhoto"] img,
@@ -1065,7 +1091,18 @@ ${handle}`.toLowerCase();
     if (!header || !primary) return;
     let node = primary;
     while (node && !node.contains(header)) node = node.parentElement;
-    if (!node || node === document.body || node === document.documentElement) return;
+    if (!node) return;
+    const sidebar = document.querySelector('[data-testid="sidebarColumn"]');
+    if (sidebar && !node.contains(sidebar)) {
+      let outer = node;
+      while (outer && outer.parentElement && outer.parentElement !== document.body && outer.parentElement.contains(sidebar)) {
+        outer = outer.parentElement;
+      }
+      if (outer && outer !== document.body && outer !== document.documentElement && outer.contains(sidebar)) {
+        node = outer;
+      }
+    }
+    if (node === document.body || node === document.documentElement) return;
     for (const el of document.querySelectorAll(`[${ROOT_ATTR}]`)) {
       if (el !== node) el.removeAttribute(ROOT_ATTR);
     }
@@ -1403,6 +1440,10 @@ ${handle}`.toLowerCase();
     "settings.layout.navDensity.comfortable": "舒适",
     "settings.layout.navDensity.compact": "紧凑",
     "settings.layout.metrics": "隐藏互动数字",
+    "settings.layout.align": "整体对齐",
+    "settings.layout.align.left": "左对齐",
+    "settings.layout.align.center": "居中",
+    "settings.layout.fullMedia": "图片撑满主列",
     "settings.reset": "恢复默认设置",
     "settings.saved": "已保存",
     "action.download": "下载媒体",
@@ -1505,6 +1546,10 @@ ${handle}`.toLowerCase();
     "settings.layout.navDensity.comfortable": "Comfortable",
     "settings.layout.navDensity.compact": "Compact",
     "settings.layout.metrics": "Hide interaction counts",
+    "settings.layout.align": "Alignment",
+    "settings.layout.align.left": "Left",
+    "settings.layout.align.center": "Center",
+    "settings.layout.fullMedia": "Full-width media",
     "settings.reset": "Reset settings",
     "settings.saved": "Saved",
     "action.download": "Download media",
@@ -1726,9 +1771,9 @@ ${handle}`.toLowerCase();
   }
 
   // src/ui/layout-editor.ts
-  var MIN_LEFT = 120;
-  var MIN_CENTER = 320;
-  var MIN_RIGHT = 180;
+  var MIN_LEFT = 160;
+  var MIN_CENTER = 400;
+  var MIN_RIGHT = 160;
   function createLayoutEditor(onChange) {
     const wrap = document.createElement("div");
     wrap.className = "omx-layout-editor";
@@ -1862,6 +1907,9 @@ ${handle}`.toLowerCase();
     };
     stage.addEventListener("pointerup", endDrag);
     stage.addEventListener("pointercancel", endDrag);
+    onSettingsChange(() => {
+      if (!drag) render();
+    });
     requestAnimationFrame(() => render());
     return wrap;
   }
@@ -2030,15 +2078,23 @@ ${handle}`.toLowerCase();
     layout.append(
       switchRow(t("settings.layout.enabled"), s.layout.enabled, (v) => patchSection("layout", { enabled: v })),
       editor,
-      rangeRow(t("settings.layout.content"), s.layout.contentWidth, 400, 900, 10, (v) => `${v}px`, (v) => patchSection("layout", { contentWidth: v })),
-      gapRow,
+      selectRow(t("settings.layout.align"), s.layout.align, [
+        ["left", t("settings.layout.align.left")],
+        ["center", t("settings.layout.align.center")]
+      ], (v) => patchSection("layout", { align: v })),
+      rangeRow(t("settings.layout.left"), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection("layout", { leftWidth: v })),
+      rangeRow(t("settings.layout.center"), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => patchSection("layout", { centerWidth: v })),
+      rangeRow(t("settings.layout.right"), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection("layout", { rightWidth: v })),
+      rangeRow(t("settings.layout.content"), s.layout.contentWidth, 320, 1400, 10, (v) => `${v}px`, (v) => patchSection("layout", { contentWidth: v })),
       rangeRow(t("settings.layout.image"), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection("layout", { imageScale: v })),
+      switchRow(t("settings.layout.fullMedia"), s.layout.fullWidthMedia, (v) => patchSection("layout", { fullWidthMedia: v })),
       selectRow(t("settings.layout.navDensity"), s.layout.navDensity, [
         ["default", t("settings.layout.navDensity.default")],
         ["comfortable", t("settings.layout.navDensity.comfortable")],
         ["compact", t("settings.layout.navDensity.compact")]
       ], (v) => patchSection("layout", { navDensity: v })),
-      switchRow(t("settings.layout.metrics"), s.layout.hideMetrics, (v) => patchSection("layout", { hideMetrics: v }))
+      switchRow(t("settings.layout.metrics"), s.layout.hideMetrics, (v) => patchSection("layout", { hideMetrics: v })),
+      gapRow
     );
     const reset = document.createElement("button");
     reset.type = "button";

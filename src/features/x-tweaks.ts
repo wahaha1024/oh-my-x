@@ -49,14 +49,19 @@ function installCss(): void {
 function switchToFollowing(): void {
   if (!getSettings().filter.hideForYouTimeline) return;
   if (location.pathname !== '/home' && location.pathname !== '/') return;
-  const tabs = Array.from(document.querySelectorAll<HTMLElement>('div[role="tablist"] > div > [role="tab"]'));
-  const forYou = tabs.find((tab) => FOR_YOU_RE.test((tab.textContent || '').trim()));
-  if (!forYou) return;
-  forYou.setAttribute('data-omx-foryou', '1');
-  if (forYou.getAttribute('aria-selected') === 'true') {
-    const index = tabs.indexOf(forYou);
-    const next = tabs[index + 1] ?? tabs[0];
-    if (next && next !== forYou) next.click();
+  // Home can have several tab lists (timeline tabs + custom lists). Handle each
+  // list independently so the "next" tab never crosses into another list.
+  for (const list of document.querySelectorAll<HTMLElement>('div[role="tablist"]')) {
+    const tabs = Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]'));
+    const forYou = tabs.find((tab) => FOR_YOU_RE.test((tab.textContent || '').trim()));
+    if (!forYou) continue;
+    forYou.setAttribute('data-omx-foryou', '1');
+    if (forYou.getAttribute('aria-selected') === 'true') {
+      const index = tabs.indexOf(forYou);
+      const next = tabs[index + 1] ?? tabs[index - 1];
+      if (next && next !== forYou) next.click();
+    }
+    break;
   }
 }
 

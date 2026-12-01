@@ -136,10 +136,8 @@ export function mountOverlay(): void {
 
   setTheme();
   renderTabs();
-  onSettingsChange(() => {
-    setTheme();
-    renderTabs();
-    if (open) void renderBody();
-  });
+  // Settings forms update in place; only the theme needs re-applying here.
+  // Language switches reload the page from the settings view itself.
+  onSettingsChange(() => setTheme());
   void renderBody();
 }

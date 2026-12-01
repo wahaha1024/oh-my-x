@@ -44,6 +44,8 @@ export const DEFAULT_SETTINGS: Settings = {
     contentWidth: 600,
     imageScale: 1,
     hideSidebar: false,
+    hideLeft: false,
+    rightGap: 16,
   },
 };
 

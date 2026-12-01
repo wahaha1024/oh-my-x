@@ -94,6 +94,7 @@ const BASE_CSS = `
   overflow: hidden;
   animation: omx-in .16s ease-out;
 }
+.omx-panel[hidden] { display: none; }
 @keyframes omx-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .omx-panel { animation: none; } }
 
@@ -265,6 +266,62 @@ const BASE_CSS = `
 .omx-range { width: 120px; accent-color: var(--omx-accent); }
 .omx-range-value { font-family: var(--omx-mono); font-size: 11px; color: var(--omx-muted); min-width: 42px; text-align: right; }
 
+.omx-layout-editor { margin: 6px 0 12px; }
+.omx-layout-editor-hint { font-size: 11px; color: var(--omx-faint); margin-bottom: 6px; }
+.omx-stage {
+  display: flex;
+  height: 90px;
+  border: 1px solid var(--omx-line-strong);
+  border-radius: var(--omx-radius);
+  overflow: hidden;
+  background: var(--omx-surface);
+  user-select: none;
+  touch-action: none;
+}
+.omx-lane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--omx-surface-2);
+  color: var(--omx-muted);
+}
+.omx-lane[data-lane="center"] { background: var(--omx-surface); }
+.omx-lane-name { font-weight: 700; letter-spacing: .04em; color: var(--omx-text); font-size: 11px; }
+.omx-lane-val { font-family: var(--omx-mono); font-size: 10px; color: var(--omx-faint); }
+.omx-lane-hide {
+  position: absolute; top: 4px; right: 4px;
+  width: 18px; height: 18px; padding: 0; line-height: 1;
+  border: 1px solid var(--omx-line); background: transparent; color: var(--omx-faint);
+  border-radius: 3px; cursor: pointer; font-size: 11px;
+}
+.omx-lane-hide:hover { color: var(--omx-danger); border-color: var(--omx-danger); }
+.omx-divider {
+  width: 8px;
+  flex: none;
+  position: relative;
+  cursor: col-resize;
+  background: var(--omx-line);
+}
+.omx-divider::after {
+  content: "";
+  position: absolute; top: 50%; left: 50%;
+  width: 3px; height: 30px; transform: translate(-50%, -50%);
+  border-radius: 2px;
+  background: var(--omx-line-strong);
+  transition: background .12s ease;
+}
+.omx-divider:hover::after, .omx-divider.is-dragging::after { background: var(--omx-accent); }
+.omx-lane-gap {
+  background: repeating-linear-gradient(45deg, transparent, transparent 5px, rgba(127,127,127,.14) 5px, rgba(127,127,127,.14) 10px);
+  color: var(--omx-faint);
+}
+.omx-hidden-strip { flex: none; width: 6px; background: repeating-linear-gradient(45deg, transparent, transparent 3px, rgba(127,127,127,.25) 3px, rgba(127,127,127,.25) 6px); }
+
 .omx-toast {
   position: fixed;
   right: 18px;
@@ -325,32 +382,86 @@ export function resolveTheme(mode: ThemeMode): 'dark' | 'light' {
 export function applyLayout(layout: LayoutSettings): void {
   const old = document.getElementById(LAYOUT_STYLE_ID);
   if (old) old.remove();
+  const root = document.documentElement;
   if (!layout.enabled) {
-    document.documentElement.style.removeProperty('--omx-left-width');
-    document.documentElement.style.removeProperty('--omx-right-width');
-    document.documentElement.style.removeProperty('--omx-center-width');
-    document.documentElement.style.removeProperty('--omx-image-scale');
+    root.removeAttribute('data-omx-hide-sidebar');
+    root.removeAttribute('data-omx-hide-left');
     return;
   }
+  root.setAttribute('data-omx-hide-sidebar', layout.hideSidebar ? '1' : '0');
+  root.setAttribute('data-omx-hide-left', layout.hideLeft ? '1' : '0');
   const css = `
     :root {
       --omx-left-width: ${layout.leftWidth}px;
       --omx-right-width: ${layout.rightWidth}px;
       --omx-center-width: ${layout.centerWidth}px;
+      --omx-content-width: ${layout.contentWidth}px;
+      --omx-right-gap: ${layout.rightGap}px;
       --omx-image-scale: ${layout.imageScale};
     }
-    header[role="banner"] { width: var(--omx-left-width) !important; }
-    header[role="banner"] > div { width: var(--omx-left-width) !important; }
-    header[role="banner"] nav { width: var(--omx-left-width) !important; }
-    [data-testid="primaryColumn"] {
+
+    /* The layout root is tagged by layout.ts: the smallest ancestor that holds
+       both the left nav and the timeline. Pin the three columns to the left. */
+    [data-omx-layout-root] {
+      justify-content: flex-start !important;
+      align-items: flex-start !important;
+      max-width: 100vw !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
+    }
+
+    /* Left navigation: fixed width, hugs the left edge. */
+    header[role="banner"] {
+      flex: 0 0 var(--omx-left-width) !important;
+      width: var(--omx-left-width) !important;
+      min-width: var(--omx-left-width) !important;
+      max-width: var(--omx-left-width) !important;
+    }
+    header[role="banner"] > div,
+    header[role="banner"] nav {
+      width: var(--omx-left-width) !important;
+      max-width: var(--omx-left-width) !important;
+    }
+
+    /* Center column follows the left nav exactly. */
+    main[role="main"] {
+      flex: 0 0 auto !important;
       width: var(--omx-center-width) !important;
       max-width: var(--omx-center-width) !important;
-      flex-basis: var(--omx-center-width) !important;
     }
-    [data-testid="primaryColumn"] > div { max-width: var(--omx-center-width) !important; }
-    [data-testid="sidebarColumn"] { width: var(--omx-right-width) !important; }
-    [data-testid="sidebarColumn"] > div { width: var(--omx-right-width) !important; }
-    ${layout.hideSidebar ? '[data-testid="sidebarColumn"] { display: none !important; }' : ''}
+    [data-testid="primaryColumn"] {
+      width: var(--omx-center-width) !important;
+      min-width: 0 !important;
+      max-width: var(--omx-center-width) !important;
+    }
+
+    /* Right sidebar keeps its own width when shown. */
+    [data-testid="sidebarColumn"] {
+      flex: 0 0 var(--omx-right-width) !important;
+      width: var(--omx-right-width) !important;
+      max-width: var(--omx-right-width) !important;
+    }
+
+    /* Sidebar hidden: center column grows to the right, leaving a tunable gap
+       between the post column's right edge and the viewport edge. */
+    html[data-omx-hide-sidebar="1"] [data-testid="sidebarColumn"] { display: none !important; }
+    html[data-omx-hide-sidebar="1"] main[role="main"] {
+      flex: 1 1 auto !important;
+      width: auto !important;
+      max-width: calc(100% - var(--omx-left-width) - var(--omx-right-gap)) !important;
+    }
+    html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] {
+      width: 100% !important;
+      max-width: none !important;
+    }
+
+    /* Left nav hidden: center column starts at the left edge. */
+    html[data-omx-hide-left="1"] header[role="banner"] { display: none !important; }
+    html[data-omx-hide-left="1"][data-omx-hide-sidebar="1"] main[role="main"] {
+      max-width: calc(100% - var(--omx-right-gap)) !important;
+    }
+
+    /* Media scaling. */
     [data-testid="tweetPhoto"] img,
     [data-testid="tweetPhoto"] video {
       transform: scale(var(--omx-image-scale));

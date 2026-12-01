@@ -7,7 +7,7 @@
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
   body { margin: 0; background: #000; color: #e7e9ea; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
-  .app { display: grid; grid-template-columns: 275px 600px 350px; gap: 0; justify-content: center; min-height: 100vh; }
+  .app { display: flex; justify-content: center; min-height: 100vh; }
   header[role="banner"] { padding: 12px; border-right: 1px solid #2f3336; }
   header[role="banner"] nav { width: 100%; }
   .nav-item { display: flex; gap: 14px; align-items: center; padding: 12px; border-radius: 999px; color: #e7e9ea; font-size: 19px; }
@@ -42,7 +42,7 @@
       <div class="nav-item">👤 个人资料</div>
     </nav>
   </header>
-  <main>
+  <main role="main">
     <div data-testid="primaryColumn">
       <div class="timeline-head">首页</div>
       <article data-testid="tweet" role="article">
@@ -91,8 +91,23 @@
 <script>
   // Minimal GM shims so the built bundle can boot in a plain page.
   const mem = new Map();
+  const hide = new URLSearchParams(location.search).get('hide') === '1';
   window.GM_getValue = (k, f) => {
-    if (k.includes('settings')) return { theme: 'dark' };
+    if (k.includes('settings')) {
+      return {
+        theme: 'dark',
+        layout: {
+          enabled: true,
+          leftWidth: 300,
+          rightWidth: 340,
+          centerWidth: 640,
+          contentWidth: 640,
+          imageScale: 1,
+          hideSidebar: hide,
+          rightGap: hide ? 120 : 16,
+        },
+      };
+    }
     return mem.has(k) ? mem.get(k) : f;
   };
   window.GM_setValue = (k, v) => mem.set(k, v);
@@ -103,30 +118,22 @@
 </script>
 <script src="../../dist/oh-my-x.user.js"></script>
 <script>
-  async function seed() {
-    const req = indexedDB.open('oh-my-x', 1);
-    req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains('posts')) req.result.createObjectStore('posts', { keyPath: 'id' });
-    };
-    req.onsuccess = () => {
-      const db = req.result;
-      const tx = db.transaction('posts', 'readwrite');
-      const store = tx.objectStore('posts');
-      const now = Date.now();
-      [
-        { id: '9001', author: 'Alice', handle: 'alice', text: '今天把 Oh My X 的面板做完了，右下角徽标点开就是记录和设置。', capturedAt: now - 120000, createdAt: now - 7200000, source: 'home', url: 'https://x.com/alice/status/9001', media: [], favorite: true, pinned: false, note: '设计参考' },
-        { id: '9002', author: 'Bob', handle: 'bob', text: 'Layout tuning is in: left 275, right 350, center 600.', capturedAt: now - 600000, createdAt: now - 10800000, source: 'home', url: 'https://x.com/bob/status/9002', media: [], favorite: false, pinned: true, note: '' },
-        { id: '9003', author: 'Carol', handle: 'carol', text: '过滤黄推之后时间线干净多了，白名单里放几个熟人账号就行。', capturedAt: now - 1800000, createdAt: now - 18000000, source: 'explore', url: 'https://x.com/carol/status/9003', media: [], favorite: false, pinned: false, note: '', quickGone: true },
-      ].forEach((p) => store.put(p));
-    };
+  // Layout verification: keep the panel closed so the columns are unobstructed.
+  const params = new URLSearchParams(location.search);
+  if (params.get('tab')) {
+    setTimeout(() => {
+      document.querySelector('.omx-badge')?.click();
+      setTimeout(() => {
+        const tabs = document.querySelectorAll('.omx-tab');
+        if (params.get('tab') === 'settings' && tabs[1]) tabs[1].click();
+        setTimeout(() => {
+          const body = document.querySelector('.omx-body');
+          if (body) body.scrollTop = body.scrollHeight;
+        }, 250);
+      }, 200);
+    }, 400);
   }
 
-  // Seed local records, then open the panel on the Posts tab.
-  seed();
-  setTimeout(() => {
-    const badge = document.querySelector('.omx-badge');
-    if (badge) badge.click();
-  }, 500);
 </script>
 </body>
 </html>

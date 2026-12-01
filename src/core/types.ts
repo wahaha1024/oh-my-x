@@ -44,6 +44,9 @@ export interface LayoutSettings {
   contentWidth: number;
   imageScale: number;
   hideSidebar: boolean;
+  hideLeft: boolean;
+  /** Distance from the center column's right edge to the viewport edge, used when the sidebar is hidden. */
+  rightGap: number;
 }
 
 export interface Settings {

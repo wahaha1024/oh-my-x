@@ -1,5 +1,6 @@
 import { getSettings, patchSection, resetSettings, updateSettings } from '../core/config';
 import { t } from '../core/i18n';
+import { createLayoutEditor } from './layout-editor';
 
 function section(title: string): HTMLElement {
   const el = document.createElement('div');
@@ -122,7 +123,10 @@ export function renderSettingsView(): HTMLElement {
     selectRow<'zh-CN' | 'en'>(t('settings.language'), s.language, [
       ['zh-CN', '简体中文'],
       ['en', 'English'],
-    ], (v) => updateSettings({ language: v })),
+    ], (v) => {
+      updateSettings({ language: v });
+      location.reload();
+    }),
   );
 
   const filter = section(t('settings.section.filter'));
@@ -168,13 +172,18 @@ export function renderSettingsView(): HTMLElement {
   );
 
   const layout = section(t('settings.section.layout'));
+  const gapRow = rangeRow(t('settings.layout.gap'), s.layout.rightGap, 0, 400, 8, (v) => `${v}px`, (v) =>
+    patchSection('layout', { rightGap: v }),
+  );
+  gapRow.style.display = s.layout.hideSidebar ? '' : 'none';
+  const editor = createLayoutEditor((l) => {
+    gapRow.style.display = l.hideSidebar ? '' : 'none';
+  });
   layout.append(
     switchRow(t('settings.layout.enabled'), s.layout.enabled, (v) => patchSection('layout', { enabled: v })),
-    switchRow(t('settings.layout.hideSidebar'), s.layout.hideSidebar, (v) => patchSection('layout', { hideSidebar: v })),
-    rangeRow(t('settings.layout.left'), s.layout.leftWidth, 200, 400, 5, (v) => `${v}px`, (v) => patchSection('layout', { leftWidth: v })),
-    rangeRow(t('settings.layout.right'), s.layout.rightWidth, 250, 500, 5, (v) => `${v}px`, (v) => patchSection('layout', { rightWidth: v })),
-    rangeRow(t('settings.layout.center'), s.layout.centerWidth, 400, 900, 10, (v) => `${v}px`, (v) => patchSection('layout', { centerWidth: v })),
+    editor,
     rangeRow(t('settings.layout.content'), s.layout.contentWidth, 400, 900, 10, (v) => `${v}px`, (v) => patchSection('layout', { contentWidth: v })),
+    gapRow,
     rangeRow(t('settings.layout.image'), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection('layout', { imageScale: v })),
   );
 

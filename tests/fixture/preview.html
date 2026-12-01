@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Oh My X preview</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; color: #e7e9ea; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  .app { display: grid; grid-template-columns: 275px 600px 350px; gap: 0; justify-content: center; min-height: 100vh; }
+  header[role="banner"] { padding: 12px; border-right: 1px solid #2f3336; }
+  header[role="banner"] nav { width: 100%; }
+  .nav-item { display: flex; gap: 14px; align-items: center; padding: 12px; border-radius: 999px; color: #e7e9ea; font-size: 19px; }
+  .nav-item:hover { background: #181818; }
+  [data-testid="primaryColumn"] { border-right: 1px solid #2f3336; }
+  .timeline-head { padding: 14px 16px; font-size: 19px; font-weight: 800; border-bottom: 1px solid #2f3336; }
+  article[data-testid="tweet"] { padding: 14px 16px; border-bottom: 1px solid #2f3336; }
+  .row { display: flex; gap: 10px; }
+  .avatar { width: 40px; height: 40px; border-radius: 50%; background: #333; flex: none; }
+  .name { display: flex; gap: 6px; font-size: 14px; }
+  .name b { font-weight: 700; }
+  .name span { color: #71767b; }
+  .text { margin-top: 4px; font-size: 15px; line-height: 1.45; }
+  .actions { display: flex; gap: 40px; margin-top: 10px; color: #71767b; font-size: 13px; }
+  .actions > div { display: flex; align-items: center; gap: 4px; }
+  [data-testid="sidebarColumn"] { padding: 12px; }
+  .search { background: #202327; border-radius: 999px; padding: 10px 16px; color: #71767b; font-size: 14px; }
+  .trend { margin-top: 14px; background: #16181c; border-radius: 14px; padding: 14px; }
+  .trend h3 { margin: 0 0 10px; font-size: 18px; }
+  .trend p { margin: 10px 0 0; font-size: 13px; color: #71767b; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header role="banner">
+    <nav>
+      <div class="nav-item">🏠 首页</div>
+      <div class="nav-item">🔍 探索</div>
+      <div class="nav-item">🔔 通知</div>
+      <div class="nav-item">✉️ 消息</div>
+      <div class="nav-item">🔖 书签</div>
+      <div class="nav-item">👤 个人资料</div>
+    </nav>
+  </header>
+  <main>
+    <div data-testid="primaryColumn">
+      <div class="timeline-head">首页</div>
+      <article data-testid="tweet" role="article">
+        <div class="row">
+          <div class="avatar"></div>
+          <div style="flex:1">
+            <div data-testid="User-Name" class="name"><b>Alice</b><span>@alice · 2h</span></div>
+            <div data-testid="tweetText" class="text">今天把 Oh My X 的面板做完了，右下角徽标点开就是记录和设置。样式参考了专业工具的密度，不用卡片堆。</div>
+            <div role="group" class="actions"><div>💬 12</div><div>🔁 34</div><div>❤️ 210</div><div>📊 1.2K</div></div>
+          </div>
+        </div>
+      </article>
+      <article data-testid="tweet" role="article">
+        <div class="row">
+          <div class="avatar"></div>
+          <div style="flex:1">
+            <div data-testid="User-Name" class="name"><b>Bob</b><span>@bob · 3h</span></div>
+            <div data-testid="tweetText" class="text">Layout tuning is in: left 275, right 350, center 600. Images scale from 50% to 160%.</div>
+            <div role="group" class="actions"><div>💬 3</div><div>🔁 8</div><div>❤️ 44</div><div>📊 900</div></div>
+          </div>
+        </div>
+      </article>
+      <article data-testid="tweet" role="article">
+        <div class="row">
+          <div class="avatar"></div>
+          <div style="flex:1">
+            <div data-testid="User-Name" class="name"><b>Carol</b><span>@carol · 5h</span></div>
+            <div data-testid="tweetText" class="text">过滤黄推之后时间线干净多了，白名单里放几个熟人账号就行。</div>
+            <div role="group" class="actions"><div>💬 1</div><div>🔁 2</div><div>❤️ 18</div><div>📊 300</div></div>
+          </div>
+        </div>
+      </article>
+    </div>
+  </main>
+  <aside data-testid="sidebarColumn">
+    <div class="search">搜索</div>
+    <div class="trend">
+      <h3>正在发生</h3>
+      <p>#OhMyX · 1,204 帖子</p>
+      <p>#userscript · 8,921 帖子</p>
+      <p>#设计系统 · 3,402 帖子</p>
+    </div>
+  </aside>
+</div>
+
+<script>
+  // Minimal GM shims so the built bundle can boot in a plain page.
+  const mem = new Map();
+  window.GM_getValue = (k, f) => {
+    if (k.includes('settings')) return { theme: 'dark' };
+    return mem.has(k) ? mem.get(k) : f;
+  };
+  window.GM_setValue = (k, v) => mem.set(k, v);
+  window.GM_addStyle = (css) => { const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s); return s; };
+  window.GM_registerMenuCommand = () => {};
+  window.GM_info = { script: { version: '0.1.0' } };
+  window.unsafeWindow = window;
+</script>
+<script src="../../dist/oh-my-x.user.js"></script>
+<script>
+  async function seed() {
+    const req = indexedDB.open('oh-my-x', 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains('posts')) req.result.createObjectStore('posts', { keyPath: 'id' });
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction('posts', 'readwrite');
+      const store = tx.objectStore('posts');
+      const now = Date.now();
+      [
+        { id: '9001', author: 'Alice', handle: 'alice', text: '今天把 Oh My X 的面板做完了，右下角徽标点开就是记录和设置。', capturedAt: now - 120000, createdAt: now - 7200000, source: 'home', url: 'https://x.com/alice/status/9001', media: [], favorite: true, pinned: false, note: '设计参考' },
+        { id: '9002', author: 'Bob', handle: 'bob', text: 'Layout tuning is in: left 275, right 350, center 600.', capturedAt: now - 600000, createdAt: now - 10800000, source: 'home', url: 'https://x.com/bob/status/9002', media: [], favorite: false, pinned: true, note: '' },
+        { id: '9003', author: 'Carol', handle: 'carol', text: '过滤黄推之后时间线干净多了，白名单里放几个熟人账号就行。', capturedAt: now - 1800000, createdAt: now - 18000000, source: 'explore', url: 'https://x.com/carol/status/9003', media: [], favorite: false, pinned: false, note: '', quickGone: true },
+      ].forEach((p) => store.put(p));
+    };
+  }
+
+  // Seed local records, then open the panel on the Posts tab.
+  seed();
+  setTimeout(() => {
+    const badge = document.querySelector('.omx-badge');
+    if (badge) badge.click();
+  }, 500);
+</script>
+</body>
+</html>

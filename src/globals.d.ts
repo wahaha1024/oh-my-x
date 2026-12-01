@@ -1,0 +1,22 @@
+declare const GM_addStyle: ((css: string) => HTMLStyleElement) | undefined;
+declare const GM_deleteValue: ((key: string) => void) | undefined;
+declare const GM_download:
+  | ((details: { url: string; name: string; onload?: () => void; onerror?: (e: unknown) => void }) => void)
+  | undefined;
+declare const GM_getValue: (<T>(key: string, fallback?: T) => T) | undefined;
+declare const GM_info: { script?: { version?: string } } | undefined;
+declare const GM_registerMenuCommand: ((name: string, fn: () => void) => void) | undefined;
+declare const GM_setValue: ((key: string, value: unknown) => void) | undefined;
+declare const GM_xmlhttpRequest:
+  | ((details: {
+      method: string;
+      url: string;
+      headers?: Record<string, string>;
+      responseType?: string;
+      onload?: (res: { status: number; response: unknown }) => void;
+      onerror?: (e: unknown) => void;
+      ontimeout?: () => void;
+      timeout?: number;
+    }) => { abort(): void })
+  | undefined;
+declare const unsafeWindow: Window & typeof globalThis;

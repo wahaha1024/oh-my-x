@@ -1,0 +1,97 @@
+export type ThemeMode = 'auto' | 'dark' | 'light';
+export type Language = 'zh-CN' | 'en';
+export type FilterLevel = 'conservative' | 'standard' | 'aggressive';
+
+export interface FilterSettings {
+  ads: boolean;
+  adultSpam: boolean;
+  adultSpamLevel: FilterLevel;
+  whitelist: string[];
+  customBlockWords: string[];
+  excludeWords: string[];
+}
+
+export interface DownloadSettings {
+  enabled: boolean;
+  images: boolean;
+  videos: boolean;
+  gifs: boolean;
+  zip: boolean;
+  longPressSelect: boolean;
+  filenameTemplate: string;
+  silent: boolean;
+}
+
+export interface ScreenshotSettings {
+  enabled: boolean;
+  format: 'png' | 'jpeg';
+  quality: number;
+  scale: number;
+}
+
+export interface PostSettings {
+  enabled: boolean;
+  maxRecords: number;
+  autoCleanDays: number;
+  recordDetailPage: boolean;
+}
+
+export interface LayoutSettings {
+  enabled: boolean;
+  leftWidth: number;
+  rightWidth: number;
+  centerWidth: number;
+  contentWidth: number;
+  imageScale: number;
+  hideSidebar: boolean;
+}
+
+export interface Settings {
+  enabled: boolean;
+  theme: ThemeMode;
+  language: Language;
+  filter: FilterSettings;
+  download: DownloadSettings;
+  screenshot: ScreenshotSettings;
+  posts: PostSettings;
+  layout: LayoutSettings;
+}
+
+export interface MediaItem {
+  kind: 'image' | 'video' | 'gif';
+  url: string;
+  thumb?: string;
+  ext: string;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+}
+
+export interface PostRecord {
+  id: string;
+  author: string;
+  handle: string;
+  text: string;
+  createdAt: number;
+  capturedAt: number;
+  source: string;
+  url: string;
+  media: MediaItem[];
+  favorite: boolean;
+  pinned: boolean;
+  note: string;
+  quickGone?: boolean;
+}
+
+export interface HarvestedTweet {
+  id: string;
+  author: string;
+  handle: string;
+  text: string;
+  createdAt: number;
+  media: MediaItem[];
+  isPromoted: boolean;
+  isAdultSpam: boolean;
+  spamReason: string;
+  raw?: unknown;
+}

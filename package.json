@@ -1,0 +1,20 @@
+{
+  "name": "oh-my-x",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Oh My X — a personal X (Twitter) userscript: local post history, filtering, media download, screenshots, and layout tuning.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test.mjs",
+    "check": "npm run typecheck && npm run build && node --check dist/oh-my-x.user.js && npm test"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "fake-indexeddb": "^6.2.8",
+    "jsdom": "^29.1.1",
+    "typescript": "^5.7.3"
+  }
+}

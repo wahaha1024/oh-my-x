@@ -1,0 +1,31 @@
+// ==UserScript==
+// @name         Oh My X
+// @name:zh-CN   Oh My X
+// @namespace    https://github.com/wahaha1024
+// @version      0.1.0
+// @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
+// @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
+// @author       YG
+// @match        https://x.com/*
+// @match        https://m.x.com/*
+// @match        https://twitter.com/*
+// @grant        GM_addStyle
+// @grant        GM_deleteValue
+// @grant        GM_download
+// @grant        GM_getValue
+// @grant        GM_info
+// @grant        GM_registerMenuCommand
+// @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
+// @connect      twimg.com
+// @connect      video.twimg.com
+// @connect      pbs.twimg.com
+// @connect      x.com
+// @run-at       document-start
+// @noframes
+// @license      MIT
+// @downloadURL  https://raw.githubusercontent.com/wahaha1024/oh-my-x/main/dist/oh-my-x.user.js
+// @updateURL    https://raw.githubusercontent.com/wahaha1024/oh-my-x/main/dist/oh-my-x.user.js
+// @supportURL   https://github.com/wahaha1024/oh-my-x/issues
+// ==/UserScript==

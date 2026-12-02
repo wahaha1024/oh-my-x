@@ -31,8 +31,8 @@ const BASE_CSS = `
   --omx-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
   position: fixed;
   z-index: 2147483000;
-  left: 18px;
-  bottom: 18px;
+  right: 18px;
+  top: 18px;
   font-family: var(--omx-font);
   font-size: 13px;
   line-height: 1.5;
@@ -104,6 +104,8 @@ const BASE_CSS = `
 }
 .omx-panel[data-side="right"] { right: 0; left: auto; }
 .omx-panel[data-side="left"] { left: 0; right: auto; }
+.omx-panel[data-vert="up"] { bottom: 56px; top: auto; }
+.omx-panel[data-vert="down"] { top: 56px; bottom: auto; }
 .omx-panel[hidden] { display: none; }
 @keyframes omx-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .omx-panel { animation: none; } }
@@ -461,7 +463,7 @@ export function applyLayout(layout: LayoutSettings): void {
     /* Content max width: lets the post column be wider than the text column,
        with the text column centred inside it. */
     [data-testid="primaryColumn"] > div:first-child > div:last-child {
-      max-width: var(--omx-content-width) !important;
+      max-width: min(var(--omx-content-width), var(--omx-center-width)) !important;
       margin-left: auto !important;
       margin-right: auto !important;
     }

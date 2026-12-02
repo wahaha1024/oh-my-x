@@ -189,13 +189,14 @@ export function renderSettingsView(): HTMLElement {
       ['left', t('settings.layout.align.left')],
       ['center', t('settings.layout.align.center')],
     ], (v) => patchSection('layout', { align: v })),
-    selectRow<'small' | 'default' | 'large'>(t('settings.layout.fontSize'), s.layout.fontSize, [
-      ['small', t('settings.layout.fontSize.small')],
-      ['default', t('settings.layout.fontSize.default')],
-      ['large', t('settings.layout.fontSize.large')],
-    ], (v) => patchSection('layout', { fontSize: v })),
     rangeRow(t('settings.layout.left'), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection('layout', { leftWidth: v })),
-    rangeRow(t('settings.layout.center'), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => patchSection('layout', { centerWidth: v })),
+    rangeRow(t('settings.layout.center'), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => {
+      // Keep the text column in lockstep with the centre column until the user
+      // deliberately gives the text a different width.
+      const cur = getSettings().layout;
+      const linked = cur.contentWidth === cur.centerWidth;
+      patchSection('layout', linked ? { centerWidth: v, contentWidth: v } : { centerWidth: v });
+    }),
     rangeRow(t('settings.layout.right'), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection('layout', { rightWidth: v })),
     rangeRow(t('settings.layout.content'), s.layout.contentWidth, 320, 1400, 10, (v) => `${v}px`, (v) => patchSection('layout', { contentWidth: v })),
     rangeRow(t('settings.layout.image'), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection('layout', { imageScale: v })),

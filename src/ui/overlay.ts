@@ -78,16 +78,27 @@ export function toast(message: string, ms = 2200): void {
 function applyBadgePos(): void {
   if (!root) return;
   const b = getSettings().badge;
-  root.style.left = `${b.left}px`;
-  root.style.bottom = `${b.bottom}px`;
+  if (b.left < 0 || b.top < 0) {
+    // Default: top-right corner (CSS), which never covers the account box
+    // at the bottom-left or X's floating buttons at the bottom-right.
+    root.style.left = '';
+    root.style.top = '';
+    root.style.right = '18px';
+    root.style.bottom = '';
+  } else {
+    root.style.left = `${b.left}px`;
+    root.style.top = `${b.top}px`;
+    root.style.right = '';
+    root.style.bottom = '';
+  }
 }
 
-/** Open the panel on the side with more room, based on where the badge sits. */
+/** Open the panel on the side/vertical direction with more room. */
 function positionPanel(): void {
-  if (!panel) return;
-  const b = getSettings().badge;
-  const badgeCenterX = b.left + 22;
-  panel.dataset.side = badgeCenterX < window.innerWidth / 2 ? 'left' : 'right';
+  if (!panel || !root) return;
+  const r = root.getBoundingClientRect();
+  panel.dataset.side = r.left + r.width / 2 < window.innerWidth / 2 ? 'left' : 'right';
+  panel.dataset.vert = r.top + r.height / 2 < window.innerHeight / 2 ? 'down' : 'up';
 }
 
 export function togglePanel(force?: boolean): void {
@@ -150,12 +161,13 @@ export function mountOverlay(): void {
   badge.setAttribute('aria-label', t('badge.open'));
 
   // Drag to reposition; a plain click toggles the panel.
-  let drag: { startX: number; startY: number; left: number; bottom: number; moved: boolean } | null = null;
+  let drag: { startX: number; startY: number; left: number; top: number; moved: boolean } | null = null;
   let suppressClick = false;
   badge.addEventListener('pointerdown', (event) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    const b = getSettings().badge;
-    drag = { startX: event.clientX, startY: event.clientY, left: b.left, bottom: b.bottom, moved: false };
+    if (!root) return;
+    const r = root.getBoundingClientRect();
+    drag = { startX: event.clientX, startY: event.clientY, left: r.left, top: r.top, moved: false };
     try {
       badge.setPointerCapture(event.pointerId);
     } catch {
@@ -164,17 +176,17 @@ export function mountOverlay(): void {
     badge.classList.add('omx-dragging');
   });
   badge.addEventListener('pointermove', (event) => {
-    if (!drag) return;
+    if (!drag || !root) return;
     const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
     if (!drag.moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
     drag.moved = true;
     const left = clamp(drag.left + dx, 4, window.innerWidth - 48);
-    const bottom = clamp(drag.bottom - dy, 4, window.innerHeight - 48);
-    if (root) {
-      root.style.left = `${left}px`;
-      root.style.bottom = `${bottom}px`;
-    }
+    const top = clamp(drag.top + dy, 4, window.innerHeight - 48);
+    root.style.left = `${left}px`;
+    root.style.top = `${top}px`;
+    root.style.right = '';
+    root.style.bottom = '';
   });
   const endDrag = () => {
     if (!drag) return;
@@ -183,7 +195,7 @@ export function mountOverlay(): void {
       suppressClick = true;
       patchSection('badge', {
         left: Math.round(parseFloat(root.style.left)),
-        bottom: Math.round(parseFloat(root.style.bottom)),
+        top: Math.round(parseFloat(root.style.top)),
       });
       positionPanel();
     }

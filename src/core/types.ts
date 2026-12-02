@@ -3,7 +3,6 @@ export type Language = 'zh-CN' | 'en';
 export type FilterLevel = 'conservative' | 'standard' | 'aggressive';
 export type NavDensity = 'default' | 'comfortable' | 'compact';
 export type LayoutAlign = 'left' | 'center';
-export type FontSize = 'small' | 'default' | 'large';
 
 export interface FilterSettings {
   ads: boolean;
@@ -57,14 +56,13 @@ export interface LayoutSettings {
   hideMetrics: boolean;
   align: LayoutAlign;
   fullWidthMedia: boolean;
-  fontSize: FontSize;
 }
 
 export interface Settings {
   enabled: boolean;
   theme: ThemeMode;
   language: Language;
-  badge: { left: number; bottom: number };
+  badge: { left: number; top: number };
   filter: FilterSettings;
   download: DownloadSettings;
   screenshot: ScreenshotSettings;

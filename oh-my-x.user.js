@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.3.5
+// @version      0.3.6
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -38,7 +38,7 @@
     enabled: true,
     theme: "auto",
     language: "zh-CN",
-    badge: { left: 18, bottom: 18 },
+    badge: { left: -1, top: -1 },
     filter: {
       ads: true,
       adultSpam: true,
@@ -85,8 +85,7 @@
       navDensity: "default",
       hideMetrics: false,
       align: "left",
-      fullWidthMedia: false,
-      fontSize: "small"
+      fullWidthMedia: false
     }
   };
   var cache = null;
@@ -422,8 +421,8 @@ ${handle}`.toLowerCase();
   --omx-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
   position: fixed;
   z-index: 2147483000;
-  left: 18px;
-  bottom: 18px;
+  right: 18px;
+  top: 18px;
   font-family: var(--omx-font);
   font-size: 13px;
   line-height: 1.5;
@@ -495,6 +494,8 @@ ${handle}`.toLowerCase();
 }
 .omx-panel[data-side="right"] { right: 0; left: auto; }
 .omx-panel[data-side="left"] { left: 0; right: auto; }
+.omx-panel[data-vert="up"] { bottom: 56px; top: auto; }
+.omx-panel[data-vert="down"] { top: 56px; bottom: auto; }
 .omx-panel[hidden] { display: none; }
 @keyframes omx-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .omx-panel { animation: none; } }
@@ -849,7 +850,7 @@ ${handle}`.toLowerCase();
     /* Content max width: lets the post column be wider than the text column,
        with the text column centred inside it. */
     [data-testid="primaryColumn"] > div:first-child > div:last-child {
-      max-width: var(--omx-content-width) !important;
+      max-width: min(var(--omx-content-width), var(--omx-center-width)) !important;
       margin-left: auto !important;
       margin-right: auto !important;
     }
@@ -1318,18 +1319,6 @@ ${handle}`.toLowerCase();
   }
 
   [data-omx-foryou="1"] { display: none !important; }
-
-  /* Compact type: shrink text and tighten tweet padding without touching the
-     column layout (CSS zoom breaks X's centred layout). */
-  html[data-omx-font="small"] [data-testid="tweetText"] { font-size: 13px !important; line-height: 1.4 !important; }
-  html[data-omx-font="small"] [data-testid="User-Name"] { font-size: 13px !important; }
-  html[data-omx-font="small"] [data-testid="User-Name"] span { font-size: 13px !important; }
-  html[data-omx-font="small"] header nav a span { font-size: 18px !important; }
-  html[data-omx-font="small"] [data-testid="cellInnerDiv"] article { padding-top: 8px !important; padding-bottom: 8px !important; }
-
-  html[data-omx-font="large"] [data-testid="tweetText"] { font-size: 16px !important; line-height: 1.5 !important; }
-  html[data-omx-font="large"] [data-testid="User-Name"] { font-size: 16px !important; }
-  html[data-omx-font="large"] [data-testid="User-Name"] span { font-size: 16px !important; }
 `;
   var FOR_YOU_RE = /^(For you|为你|為你|为你推荐|推薦|推荐|おすすめ|추천)/i;
   function installCss() {
@@ -1361,7 +1350,6 @@ ${handle}`.toLowerCase();
     root2.setAttribute("data-omx-nav", s.layout.navDensity);
     root2.setAttribute("data-omx-hide-metrics", s.layout.hideMetrics ? "1" : "0");
     root2.setAttribute("data-omx-hide-suggested", s.filter.hideSuggestedContent ? "1" : "0");
-    root2.setAttribute("data-omx-font", s.layout.fontSize);
     if (!s.filter.hideForYouTimeline) {
       for (const el of document.querySelectorAll("[data-omx-foryou]")) el.removeAttribute("data-omx-foryou");
     } else {
@@ -1469,10 +1457,6 @@ ${handle}`.toLowerCase();
     "settings.layout.align.left": "左对齐",
     "settings.layout.align.center": "居中",
     "settings.layout.fullMedia": "图片撑满主列",
-    "settings.layout.fontSize": "界面缩放（高 DPI）",
-    "settings.layout.fontSize.small": "紧凑",
-    "settings.layout.fontSize.default": "标准",
-    "settings.layout.fontSize.large": "宽松",
     "settings.reset": "恢复默认设置",
     "settings.saved": "已保存",
     "action.download": "下载媒体",
@@ -1579,10 +1563,6 @@ ${handle}`.toLowerCase();
     "settings.layout.align.left": "Left",
     "settings.layout.align.center": "Center",
     "settings.layout.fullMedia": "Full-width media",
-    "settings.layout.fontSize": "UI scale (high-DPI)",
-    "settings.layout.fontSize.small": "Compact",
-    "settings.layout.fontSize.default": "Standard",
-    "settings.layout.fontSize.large": "Comfortable",
     "settings.reset": "Reset settings",
     "settings.saved": "Saved",
     "action.download": "Download media",
@@ -2115,13 +2095,12 @@ ${handle}`.toLowerCase();
         ["left", t("settings.layout.align.left")],
         ["center", t("settings.layout.align.center")]
       ], (v) => patchSection("layout", { align: v })),
-      selectRow(t("settings.layout.fontSize"), s.layout.fontSize, [
-        ["small", t("settings.layout.fontSize.small")],
-        ["default", t("settings.layout.fontSize.default")],
-        ["large", t("settings.layout.fontSize.large")]
-      ], (v) => patchSection("layout", { fontSize: v })),
       rangeRow(t("settings.layout.left"), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection("layout", { leftWidth: v })),
-      rangeRow(t("settings.layout.center"), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => patchSection("layout", { centerWidth: v })),
+      rangeRow(t("settings.layout.center"), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => {
+        const cur = getSettings().layout;
+        const linked = cur.contentWidth === cur.centerWidth;
+        patchSection("layout", linked ? { centerWidth: v, contentWidth: v } : { centerWidth: v });
+      }),
       rangeRow(t("settings.layout.right"), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection("layout", { rightWidth: v })),
       rangeRow(t("settings.layout.content"), s.layout.contentWidth, 320, 1400, 10, (v) => `${v}px`, (v) => patchSection("layout", { contentWidth: v })),
       rangeRow(t("settings.layout.image"), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection("layout", { imageScale: v })),
@@ -2215,14 +2194,23 @@ ${handle}`.toLowerCase();
   function applyBadgePos() {
     if (!root) return;
     const b = getSettings().badge;
-    root.style.left = `${b.left}px`;
-    root.style.bottom = `${b.bottom}px`;
+    if (b.left < 0 || b.top < 0) {
+      root.style.left = "";
+      root.style.top = "";
+      root.style.right = "18px";
+      root.style.bottom = "";
+    } else {
+      root.style.left = `${b.left}px`;
+      root.style.top = `${b.top}px`;
+      root.style.right = "";
+      root.style.bottom = "";
+    }
   }
   function positionPanel() {
-    if (!panel) return;
-    const b = getSettings().badge;
-    const badgeCenterX = b.left + 22;
-    panel.dataset.side = badgeCenterX < window.innerWidth / 2 ? "left" : "right";
+    if (!panel || !root) return;
+    const r = root.getBoundingClientRect();
+    panel.dataset.side = r.left + r.width / 2 < window.innerWidth / 2 ? "left" : "right";
+    panel.dataset.vert = r.top + r.height / 2 < window.innerHeight / 2 ? "down" : "up";
   }
   function togglePanel(force) {
     if (!panel || !root) return;
@@ -2279,8 +2267,9 @@ ${handle}`.toLowerCase();
     let suppressClick = false;
     badge.addEventListener("pointerdown", (event) => {
       if (event.pointerType === "mouse" && event.button !== 0) return;
-      const b = getSettings().badge;
-      drag = { startX: event.clientX, startY: event.clientY, left: b.left, bottom: b.bottom, moved: false };
+      if (!root) return;
+      const r = root.getBoundingClientRect();
+      drag = { startX: event.clientX, startY: event.clientY, left: r.left, top: r.top, moved: false };
       try {
         badge.setPointerCapture(event.pointerId);
       } catch {
@@ -2288,17 +2277,17 @@ ${handle}`.toLowerCase();
       badge.classList.add("omx-dragging");
     });
     badge.addEventListener("pointermove", (event) => {
-      if (!drag) return;
+      if (!drag || !root) return;
       const dx = event.clientX - drag.startX;
       const dy = event.clientY - drag.startY;
       if (!drag.moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
       drag.moved = true;
       const left = clamp(drag.left + dx, 4, window.innerWidth - 48);
-      const bottom = clamp(drag.bottom - dy, 4, window.innerHeight - 48);
-      if (root) {
-        root.style.left = `${left}px`;
-        root.style.bottom = `${bottom}px`;
-      }
+      const top = clamp(drag.top + dy, 4, window.innerHeight - 48);
+      root.style.left = `${left}px`;
+      root.style.top = `${top}px`;
+      root.style.right = "";
+      root.style.bottom = "";
     });
     const endDrag = () => {
       if (!drag) return;
@@ -2307,7 +2296,7 @@ ${handle}`.toLowerCase();
         suppressClick = true;
         patchSection("badge", {
           left: Math.round(parseFloat(root.style.left)),
-          bottom: Math.round(parseFloat(root.style.bottom))
+          top: Math.round(parseFloat(root.style.top))
         });
         positionPanel();
       }

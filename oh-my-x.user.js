@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.3.4
+// @version      0.3.5
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1318,14 +1318,19 @@ ${handle}`.toLowerCase();
   }
 
   [data-omx-foryou="1"] { display: none !important; }
+
+  /* Compact type: shrink text and tighten tweet padding without touching the
+     column layout (CSS zoom breaks X's centred layout). */
+  html[data-omx-font="small"] [data-testid="tweetText"] { font-size: 13px !important; line-height: 1.4 !important; }
+  html[data-omx-font="small"] [data-testid="User-Name"] { font-size: 13px !important; }
+  html[data-omx-font="small"] [data-testid="User-Name"] span { font-size: 13px !important; }
+  html[data-omx-font="small"] header nav a span { font-size: 18px !important; }
+  html[data-omx-font="small"] [data-testid="cellInnerDiv"] article { padding-top: 8px !important; padding-bottom: 8px !important; }
+
+  html[data-omx-font="large"] [data-testid="tweetText"] { font-size: 16px !important; line-height: 1.5 !important; }
+  html[data-omx-font="large"] [data-testid="User-Name"] { font-size: 16px !important; }
+  html[data-omx-font="large"] [data-testid="User-Name"] span { font-size: 16px !important; }
 `;
-  function applyZoom() {
-    const app = document.querySelector("#react-root");
-    if (!app) return;
-    const size = getSettings().layout.fontSize;
-    const scale = size === "small" ? 0.9 : size === "large" ? 1.1 : 1;
-    app.style.zoom = scale === 1 ? "" : String(scale);
-  }
   var FOR_YOU_RE = /^(For you|为你|為你|为你推荐|推薦|推荐|おすすめ|추천)/i;
   function installCss() {
     if (document.getElementById(STYLE_ID2)) return;
@@ -1356,7 +1361,7 @@ ${handle}`.toLowerCase();
     root2.setAttribute("data-omx-nav", s.layout.navDensity);
     root2.setAttribute("data-omx-hide-metrics", s.layout.hideMetrics ? "1" : "0");
     root2.setAttribute("data-omx-hide-suggested", s.filter.hideSuggestedContent ? "1" : "0");
-    applyZoom();
+    root2.setAttribute("data-omx-font", s.layout.fontSize);
     if (!s.filter.hideForYouTimeline) {
       for (const el of document.querySelectorAll("[data-omx-foryou]")) el.removeAttribute("data-omx-foryou");
     } else {
@@ -1369,7 +1374,6 @@ ${handle}`.toLowerCase();
     onSettingsChange(apply);
     const tick = throttle(() => {
       if (getSettings().filter.hideForYouTimeline) switchToFollowing();
-      applyZoom();
     }, 700);
     const observer2 = new MutationObserver(tick);
     observer2.observe(document.documentElement, { childList: true, subtree: true });

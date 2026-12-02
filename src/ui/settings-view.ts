@@ -189,6 +189,11 @@ export function renderSettingsView(): HTMLElement {
       ['left', t('settings.layout.align.left')],
       ['center', t('settings.layout.align.center')],
     ], (v) => patchSection('layout', { align: v })),
+    selectRow<'small' | 'default' | 'large'>(t('settings.layout.fontSize'), s.layout.fontSize, [
+      ['small', t('settings.layout.fontSize.small')],
+      ['default', t('settings.layout.fontSize.default')],
+      ['large', t('settings.layout.fontSize.large')],
+    ], (v) => patchSection('layout', { fontSize: v })),
     rangeRow(t('settings.layout.left'), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection('layout', { leftWidth: v })),
     rangeRow(t('settings.layout.center'), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => patchSection('layout', { centerWidth: v })),
     rangeRow(t('settings.layout.right'), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection('layout', { rightWidth: v })),

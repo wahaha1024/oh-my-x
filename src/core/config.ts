@@ -54,6 +54,7 @@ export const DEFAULT_SETTINGS: Settings = {
     hideMetrics: false,
     align: 'left',
     fullWidthMedia: false,
+    fontSize: 'small',
   },
 };
 

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>DPI scale test</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; color: #e7e9ea; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  #react-root { display: flex; width: 100%; min-height: 100vh; background: #000; }
+  .left { flex: 0 0 21%; border-right: 1px solid #2f3336; padding: 12px; }
+  .center { flex: 1 1 auto; border-right: 1px solid #2f3336; min-width: 0; }
+  .right { flex: 0 0 26%; padding: 12px; }
+  .nav-item { padding: 12px; font-size: 19px; color: #e7e9ea; }
+  .head { padding: 14px 16px; font-size: 19px; font-weight: 800; border-bottom: 1px solid #2f3336; }
+  article { padding: 14px 16px; border-bottom: 1px solid #2f3336; }
+  .row { display: flex; gap: 10px; }
+  .avatar { width: 40px; height: 40px; border-radius: 50%; background: #333; flex: none; }
+  .name { font-size: 15px; }
+  .name span { color: #71767b; }
+  .text { margin-top: 4px; font-size: 15px; line-height: 1.45; }
+  .actions { display: flex; gap: 40px; margin-top: 10px; color: #71767b; font-size: 13px; }
+  .search { background: #202327; border-radius: 999px; padding: 10px 16px; color: #71767b; font-size: 14px; }
+  .trend { margin-top: 14px; background: #16181c; border-radius: 14px; padding: 14px; }
+  .trend h3 { margin: 0 0 10px; font-size: 18px; }
+  .trend p { margin: 10px 0 0; font-size: 13px; color: #71767b; }
+</style>
+</head>
+<body>
+<div id="react-root">
+  <div class="left">
+    <div class="nav-item">🏠 首页</div>
+    <div class="nav-item">🔍 探索</div>
+    <div class="nav-item">🔔 通知</div>
+    <div class="nav-item">✉️ 消息</div>
+    <div class="nav-item">🔖 书签</div>
+    <div class="nav-item">👤 个人资料</div>
+    <div class="nav-item">⋯ 更多</div>
+  </div>
+  <div class="center">
+    <div class="head">首页</div>
+    <article>
+      <div class="row"><div class="avatar"></div><div style="flex:1">
+        <div class="name"><b>Alice</b> <span>@alice · 2h</span></div>
+        <div class="text">今天把 Oh My X 的界面缩放做完了，类似高 DPI 的效果，一屏能看更多内容，行高保持舒适。</div>
+        <div class="actions"><div>💬 12</div><div>🔁 34</div><div>❤️ 210</div><div>📊 1.2K</div></div>
+      </div></div>
+    </article>
+    <article>
+      <div class="row"><div class="avatar"></div><div style="flex:1">
+        <div class="name"><b>Bob</b> <span>@bob · 3h</span></div>
+        <div class="text">UI scale at 88% with inverse width so the app still fills the viewport.</div>
+        <div class="actions"><div>💬 3</div><div>🔁 8</div><div>❤️ 44</div><div>📊 900</div></div>
+      </div></div>
+    </article>
+    <article>
+      <div class="row"><div class="avatar"></div><div style="flex:1">
+        <div class="name"><b>Carol</b> <span>@carol · 5h</span></div>
+        <div class="text">过滤黄推之后时间线干净多了，白名单里放几个熟人账号就行。</div>
+        <div class="actions"><div>💬 1</div><div>🔁 2</div><div>❤️ 18</div><div>📊 300</div></div>
+      </div></div>
+    </article>
+    <article>
+      <div class="row"><div class="avatar"></div><div style="flex:1">
+        <div class="name"><b>Dave</b> <span>@dave · 6h</span></div>
+        <div class="text">More posts fit on screen without shrinking the reading line height.</div>
+        <div class="actions"><div>💬 2</div><div>🔁 5</div><div>❤️ 31</div><div>📊 640</div></div>
+      </div></div>
+    </article>
+  </div>
+  <div class="right">
+    <div class="search">搜索</div>
+    <div class="trend"><h3>正在发生</h3><p>#OhMyX · 1,204 帖子</p><p>#userscript · 8,921 帖子</p></div>
+  </div>
+</div>
+<script>
+  const z = Number(new URLSearchParams(location.search).get('zoom') || 1);
+  if (z !== 1) {
+    const app = document.getElementById('react-root');
+    app.style.zoom = String(z);
+    app.style.width = (100 / z).toFixed(4) + '%';
+  }
+</script>
+</body>
+</html>

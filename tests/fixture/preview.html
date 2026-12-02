@@ -120,6 +120,7 @@
 <script>
   // Layout verification: keep the panel closed so the columns are unobstructed.
   const params = new URLSearchParams(location.search);
+  if (params.get('zoom')) document.documentElement.style.zoom = params.get('zoom');
   if (params.get('tab')) {
     setTimeout(() => {
       document.querySelector('.omx-badge')?.click();

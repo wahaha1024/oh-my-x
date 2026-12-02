@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.3.3
+// @version      0.3.4
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -85,7 +85,8 @@
       navDensity: "default",
       hideMetrics: false,
       align: "left",
-      fullWidthMedia: false
+      fullWidthMedia: false,
+      fontSize: "small"
     }
   };
   var cache = null;
@@ -1318,6 +1319,13 @@ ${handle}`.toLowerCase();
 
   [data-omx-foryou="1"] { display: none !important; }
 `;
+  function applyZoom() {
+    const app = document.querySelector("#react-root");
+    if (!app) return;
+    const size = getSettings().layout.fontSize;
+    const scale = size === "small" ? 0.9 : size === "large" ? 1.1 : 1;
+    app.style.zoom = scale === 1 ? "" : String(scale);
+  }
   var FOR_YOU_RE = /^(For you|为你|為你|为你推荐|推薦|推荐|おすすめ|추천)/i;
   function installCss() {
     if (document.getElementById(STYLE_ID2)) return;
@@ -1348,6 +1356,7 @@ ${handle}`.toLowerCase();
     root2.setAttribute("data-omx-nav", s.layout.navDensity);
     root2.setAttribute("data-omx-hide-metrics", s.layout.hideMetrics ? "1" : "0");
     root2.setAttribute("data-omx-hide-suggested", s.filter.hideSuggestedContent ? "1" : "0");
+    applyZoom();
     if (!s.filter.hideForYouTimeline) {
       for (const el of document.querySelectorAll("[data-omx-foryou]")) el.removeAttribute("data-omx-foryou");
     } else {
@@ -1360,6 +1369,7 @@ ${handle}`.toLowerCase();
     onSettingsChange(apply);
     const tick = throttle(() => {
       if (getSettings().filter.hideForYouTimeline) switchToFollowing();
+      applyZoom();
     }, 700);
     const observer2 = new MutationObserver(tick);
     observer2.observe(document.documentElement, { childList: true, subtree: true });
@@ -1455,6 +1465,10 @@ ${handle}`.toLowerCase();
     "settings.layout.align.left": "左对齐",
     "settings.layout.align.center": "居中",
     "settings.layout.fullMedia": "图片撑满主列",
+    "settings.layout.fontSize": "界面缩放（高 DPI）",
+    "settings.layout.fontSize.small": "紧凑",
+    "settings.layout.fontSize.default": "标准",
+    "settings.layout.fontSize.large": "宽松",
     "settings.reset": "恢复默认设置",
     "settings.saved": "已保存",
     "action.download": "下载媒体",
@@ -1561,6 +1575,10 @@ ${handle}`.toLowerCase();
     "settings.layout.align.left": "Left",
     "settings.layout.align.center": "Center",
     "settings.layout.fullMedia": "Full-width media",
+    "settings.layout.fontSize": "UI scale (high-DPI)",
+    "settings.layout.fontSize.small": "Compact",
+    "settings.layout.fontSize.default": "Standard",
+    "settings.layout.fontSize.large": "Comfortable",
     "settings.reset": "Reset settings",
     "settings.saved": "Saved",
     "action.download": "Download media",
@@ -2093,6 +2111,11 @@ ${handle}`.toLowerCase();
         ["left", t("settings.layout.align.left")],
         ["center", t("settings.layout.align.center")]
       ], (v) => patchSection("layout", { align: v })),
+      selectRow(t("settings.layout.fontSize"), s.layout.fontSize, [
+        ["small", t("settings.layout.fontSize.small")],
+        ["default", t("settings.layout.fontSize.default")],
+        ["large", t("settings.layout.fontSize.large")]
+      ], (v) => patchSection("layout", { fontSize: v })),
       rangeRow(t("settings.layout.left"), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection("layout", { leftWidth: v })),
       rangeRow(t("settings.layout.center"), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => patchSection("layout", { centerWidth: v })),
       rangeRow(t("settings.layout.right"), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection("layout", { rightWidth: v })),

@@ -24,6 +24,9 @@
   .trend { margin-top: 14px; background: #16181c; border-radius: 14px; padding: 14px; }
   .trend h3 { margin: 0 0 10px; font-size: 18px; }
   .trend p { margin: 10px 0 0; font-size: 13px; color: #71767b; }
+  .compact .name { font-size: 13px; }
+  .compact .text { font-size: 13px; line-height: 1.4; }
+  .compact article { padding-top: 8px; padding-bottom: 8px; }
 </style>
 </head>
 <body>
@@ -74,7 +77,9 @@
   </div>
 </div>
 <script>
-  const z = Number(new URLSearchParams(location.search).get('zoom') || 1);
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('compact')) document.body.classList.add('compact');
+  const z = Number(qs.get('zoom') || 1);
   if (z !== 1) {
     const app = document.getElementById('react-root');
     app.style.zoom = String(z);

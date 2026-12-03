@@ -43,16 +43,25 @@ function renderTabs(): void {
   }
 }
 
+let renderToken = 0;
+
 async function renderBody(): Promise<void> {
   if (!body) return;
-  body.innerHTML = '';
-  if (activeTab === 'posts') {
-    body.appendChild(await renderPostsView());
-  } else if (activeTab === 'settings') {
-    body.appendChild(renderSettingsView());
+  // Guard against overlapping renders: switching tabs while the async posts
+  // view is still loading must not append stale content under the new tab.
+  const token = ++renderToken;
+  const tab = activeTab;
+  let content: HTMLElement;
+  if (tab === 'posts') {
+    content = await renderPostsView();
+  } else if (tab === 'settings') {
+    content = renderSettingsView();
   } else {
-    body.appendChild(renderAboutView());
+    content = renderAboutView();
   }
+  if (token !== renderToken || !body) return;
+  body.innerHTML = '';
+  body.appendChild(content);
 }
 
 function renderAboutView(): HTMLElement {

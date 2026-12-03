@@ -185,6 +185,11 @@ export function renderSettingsView(): HTMLElement {
   layout.append(
     switchRow(t('settings.layout.enabled'), s.layout.enabled, (v) => patchSection('layout', { enabled: v })),
     editor,
+    switchRow(t('settings.layout.hideLeft'), s.layout.hideLeft, (v) => patchSection('layout', { hideLeft: v })),
+    switchRow(t('settings.layout.hideSidebar'), s.layout.hideSidebar, (v) => {
+      patchSection('layout', { hideSidebar: v });
+      gapRow.style.display = v ? '' : 'none';
+    }),
     selectRow<'left' | 'center'>(t('settings.layout.align'), s.layout.align, [
       ['left', t('settings.layout.align.left')],
       ['center', t('settings.layout.align.center')],

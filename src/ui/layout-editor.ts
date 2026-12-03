@@ -8,11 +8,13 @@ type Lane = { el: HTMLElement; val: HTMLElement };
 const MIN_LEFT = 160;
 const MIN_CENTER = 400;
 const MIN_RIGHT = 160;
+const MAX_RIGHT_GAP = 400;
 
 /**
- * A miniature of X's three columns with two draggable dividers. Dragging a
- * divider redistributes width between its two neighbours while keeping their
- * combined width constant, so the other divider does not move.
+ * X 三栏布局的迷你预览：
+ * - 两根分割线可拖动，调整相邻两栏宽度。
+ * - 左右栏可隐藏（编辑器右上角的 ⊘，或设置里的开关）。
+ * - 隐藏右栏时保留右侧分割线，拖动它调整正文右侧到页面右边的距离（rightGap）。
  */
 export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void): HTMLElement {
   const wrap = document.createElement('div');
@@ -57,13 +59,34 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   const left = makeLane('left', '左', true);
   const center = makeLane('center', '中', false);
   const right = makeLane('right', '右', true);
+  const gap: Lane = { el: document.createElement('div'), val: document.createElement('div') };
+  gap.el.className = 'omx-lane omx-lane-gap';
+  const gapName = document.createElement('div');
+  gapName.className = 'omx-lane-name';
+  gapName.textContent = '边距';
+  gap.val.className = 'omx-lane-val';
+  gap.el.append(gapName, gap.val);
+
   const d1 = document.createElement('div');
   d1.className = 'omx-divider';
   const d2 = document.createElement('div');
   d2.className = 'omx-divider';
-  stage.append(left.el, d1, center.el, d2, right.el);
 
-  let drag: { which: 1 | 2; startX: number; l: number; c: number; r: number; scale: number } | null = null;
+  // 顺序：左 | 线1 | 中 | 线2 | 右 | 边距（右栏与边距二选一显示）
+  stage.append(left.el, d1, center.el, d2, right.el, gap.el);
+
+  let drag:
+    | {
+        which: 1 | 2;
+        startX: number;
+        left: number;
+        center: number;
+        right: number;
+        gap: number;
+        scale: number;
+        moved: boolean;
+      }
+    | null = null;
   let pending: Partial<LayoutSettings> | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -83,48 +106,65 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
     }, 90);
   }
 
-  function render(override?: { l: number; c: number; r: number }): void {
+  function scaleFor(showLeft: boolean, showRight: boolean): number {
     const s = getSettings().layout;
-    const l = override?.l ?? s.leftWidth;
-    const c = override?.c ?? s.centerWidth;
-    const r = override?.r ?? s.rightWidth;
+    const W = stage.clientWidth || 344;
+    const total = (showLeft ? s.leftWidth : 0) + s.centerWidth + (showRight ? s.rightWidth : MAX_RIGHT_GAP);
+    return W / (total || 1);
+  }
+
+  function render(override?: { left: number; center: number; right: number; gap: number }): void {
+    const s = getSettings().layout;
+    const l = override?.left ?? s.leftWidth;
+    const c = override?.center ?? s.centerWidth;
+    const r = override?.right ?? s.rightWidth;
+    const g = override?.gap ?? s.rightGap;
     const showLeft = !s.hideLeft;
     const showRight = !s.hideSidebar;
 
     left.el.style.display = showLeft ? '' : 'none';
-    right.el.style.display = showRight ? '' : 'none';
     d1.style.display = showLeft ? '' : 'none';
-    d2.style.display = showRight ? '' : 'none';
+    right.el.style.display = showRight ? '' : 'none';
+    gap.el.style.display = showRight ? 'none' : '';
+    // 线2 始终保留：显示右栏时调中/右，隐藏右栏时调右边距。
+    d2.style.display = '';
 
     const W = stage.clientWidth || 344;
-    const lanes: Array<{ lane: Lane; px: number }> = [];
-    if (showLeft) lanes.push({ lane: left, px: l });
-    lanes.push({ lane: center, px: c });
-    if (showRight) lanes.push({ lane: right, px: r });
-    const sum = lanes.reduce((acc, item) => acc + item.px, 0) || 1;
-    const scale = W / sum;
-    for (const item of lanes) {
-      item.lane.el.style.flex = `0 0 ${(item.px * scale).toFixed(2)}px`;
-      item.lane.val.textContent = `${Math.round(item.px)}px`;
+    if (showRight) {
+      const sum = (showLeft ? l : 0) + c + r || 1;
+      const scale = W / sum;
+      if (showLeft) left.el.style.flex = `0 0 ${(l * scale).toFixed(2)}px`;
+      center.el.style.flex = `0 0 ${(c * scale).toFixed(2)}px`;
+      right.el.style.flex = `0 0 ${(r * scale).toFixed(2)}px`;
+      left.val.textContent = `${Math.round(l)}px`;
+      center.val.textContent = `${Math.round(c)}px`;
+      right.val.textContent = `${Math.round(r)}px`;
+    } else {
+      const sum = (showLeft ? l : 0) + c + MAX_RIGHT_GAP || 1;
+      const scale = W / sum;
+      if (showLeft) left.el.style.flex = `0 0 ${(l * scale).toFixed(2)}px`;
+      gap.el.style.flex = `0 0 ${(g * scale).toFixed(2)}px`;
+      center.el.style.flex = '1 1 auto';
+      left.val.textContent = `${Math.round(l)}px`;
+      center.val.textContent = `${Math.round(c)}px`;
+      gap.val.textContent = `${Math.round(g)}px`;
     }
-    left.val.textContent = `${Math.round(l)}px`;
-    center.val.textContent = `${Math.round(c)}px`;
-    right.val.textContent = `${Math.round(r)}px`;
-  }
-
-  function scaleNow(): number {
-    const s = getSettings().layout;
-    let sum = s.centerWidth;
-    if (!s.hideLeft) sum += s.leftWidth;
-    if (!s.hideSidebar) sum += s.rightWidth;
-    return (stage.clientWidth || 344) / (sum || 1);
   }
 
   function startDrag(which: 1 | 2) {
     return (event: PointerEvent) => {
       event.preventDefault();
       const s = getSettings().layout;
-      drag = { which, startX: event.clientX, l: s.leftWidth, c: s.centerWidth, r: s.rightWidth, scale: scaleNow() };
+      drag = {
+        which,
+        startX: event.clientX,
+        left: s.leftWidth,
+        center: s.centerWidth,
+        right: s.rightWidth,
+        gap: s.rightGap,
+        scale: scaleFor(!s.hideLeft, !s.hideSidebar),
+        moved: false,
+      };
       (which === 1 ? d1 : d2).classList.add('is-dragging');
       stage.setPointerCapture?.(event.pointerId);
     };
@@ -135,21 +175,34 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
 
   stage.addEventListener('pointermove', (event) => {
     if (!drag) return;
+    const s = getSettings().layout;
+    const showRight = !s.hideSidebar;
     const dx = (event.clientX - drag.startX) / drag.scale;
+    if (Math.abs(event.clientX - drag.startX) > 4) drag.moved = true;
+
     if (drag.which === 1) {
-      const pair = drag.l + drag.c;
-      const newLeft = clamp(drag.l + dx, MIN_LEFT, pair - MIN_CENTER);
-      drag.l = Math.round(newLeft);
-      drag.c = Math.round(pair - newLeft);
-      scheduleSave({ leftWidth: drag.l, centerWidth: drag.c });
+      const pair = drag.left + drag.center;
+      const newLeft = clamp(drag.left + dx, MIN_LEFT, pair - MIN_CENTER);
+      drag.left = Math.round(newLeft);
+      drag.center = Math.round(pair - newLeft);
+      scheduleSave({ leftWidth: drag.left, centerWidth: drag.center });
+      render({ left: drag.left, center: drag.center, right: drag.right, gap: drag.gap });
+    } else if (showRight) {
+      const pair = drag.center + drag.right;
+      const newRight = clamp(drag.right - dx, MIN_RIGHT, pair - MIN_CENTER);
+      drag.right = Math.round(newRight);
+      drag.center = Math.round(pair - newRight);
+      scheduleSave({ centerWidth: drag.center, rightWidth: drag.right });
+      render({ left: drag.left, center: drag.center, right: drag.right, gap: drag.gap });
     } else {
-      const pair = drag.c + drag.r;
-      const newRight = clamp(drag.r - dx, MIN_RIGHT, pair - MIN_CENTER);
-      drag.r = Math.round(newRight);
-      drag.c = Math.round(pair - newRight);
-      scheduleSave({ centerWidth: drag.c, rightWidth: drag.r });
+      // 隐藏右栏：拖动线2 调整正文右侧距离（rightGap）。
+      const rect = stage.getBoundingClientRect();
+      const gapEditorPx = rect.right - event.clientX;
+      const gapPx = gapEditorPx / drag.scale;
+      drag.gap = Math.round(clamp(gapPx, 0, MAX_RIGHT_GAP));
+      scheduleSave({ rightGap: drag.gap });
+      render({ left: drag.left, center: drag.center, right: drag.right, gap: drag.gap });
     }
-    render({ l: drag.l, c: drag.c, r: drag.r });
   });
 
   const endDrag = () => {
@@ -163,8 +216,6 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   stage.addEventListener('pointerup', endDrag);
   stage.addEventListener('pointercancel', endDrag);
 
-  // Reflect changes made elsewhere (e.g. the precise width sliders), but never
-  // clobber the live values while a divider drag is in progress.
   onSettingsChange(() => {
     if (!drag) render();
   });

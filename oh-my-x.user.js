@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.3.6
+// @version      0.3.7
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1787,6 +1787,7 @@ ${handle}`.toLowerCase();
   var MIN_LEFT = 160;
   var MIN_CENTER = 400;
   var MIN_RIGHT = 160;
+  var MAX_RIGHT_GAP = 400;
   function createLayoutEditor(onChange) {
     const wrap = document.createElement("div");
     wrap.className = "omx-layout-editor";
@@ -1826,11 +1827,18 @@ ${handle}`.toLowerCase();
     const left = makeLane("left", "左", true);
     const center = makeLane("center", "中", false);
     const right = makeLane("right", "右", true);
+    const gap = { el: document.createElement("div"), val: document.createElement("div") };
+    gap.el.className = "omx-lane omx-lane-gap";
+    const gapName = document.createElement("div");
+    gapName.className = "omx-lane-name";
+    gapName.textContent = "边距";
+    gap.val.className = "omx-lane-val";
+    gap.el.append(gapName, gap.val);
     const d1 = document.createElement("div");
     d1.className = "omx-divider";
     const d2 = document.createElement("div");
     d2.className = "omx-divider";
-    stage.append(left.el, d1, center.el, d2, right.el);
+    stage.append(left.el, d1, center.el, d2, right.el, gap.el);
     let drag = null;
     let pending2 = null;
     let saveTimer = null;
@@ -1848,44 +1856,60 @@ ${handle}`.toLowerCase();
         flashSave();
       }, 90);
     }
+    function scaleFor(showLeft, showRight) {
+      const s = getSettings().layout;
+      const W = stage.clientWidth || 344;
+      const total = (showLeft ? s.leftWidth : 0) + s.centerWidth + (showRight ? s.rightWidth : MAX_RIGHT_GAP);
+      return W / (total || 1);
+    }
     function render(override) {
       const s = getSettings().layout;
-      const l = override?.l ?? s.leftWidth;
-      const c = override?.c ?? s.centerWidth;
-      const r = override?.r ?? s.rightWidth;
+      const l = override?.left ?? s.leftWidth;
+      const c = override?.center ?? s.centerWidth;
+      const r = override?.right ?? s.rightWidth;
+      const g = override?.gap ?? s.rightGap;
       const showLeft = !s.hideLeft;
       const showRight = !s.hideSidebar;
       left.el.style.display = showLeft ? "" : "none";
-      right.el.style.display = showRight ? "" : "none";
       d1.style.display = showLeft ? "" : "none";
-      d2.style.display = showRight ? "" : "none";
+      right.el.style.display = showRight ? "" : "none";
+      gap.el.style.display = showRight ? "none" : "";
+      d2.style.display = "";
       const W = stage.clientWidth || 344;
-      const lanes = [];
-      if (showLeft) lanes.push({ lane: left, px: l });
-      lanes.push({ lane: center, px: c });
-      if (showRight) lanes.push({ lane: right, px: r });
-      const sum = lanes.reduce((acc, item) => acc + item.px, 0) || 1;
-      const scale = W / sum;
-      for (const item of lanes) {
-        item.lane.el.style.flex = `0 0 ${(item.px * scale).toFixed(2)}px`;
-        item.lane.val.textContent = `${Math.round(item.px)}px`;
+      if (showRight) {
+        const sum = (showLeft ? l : 0) + c + r || 1;
+        const scale = W / sum;
+        if (showLeft) left.el.style.flex = `0 0 ${(l * scale).toFixed(2)}px`;
+        center.el.style.flex = `0 0 ${(c * scale).toFixed(2)}px`;
+        right.el.style.flex = `0 0 ${(r * scale).toFixed(2)}px`;
+        left.val.textContent = `${Math.round(l)}px`;
+        center.val.textContent = `${Math.round(c)}px`;
+        right.val.textContent = `${Math.round(r)}px`;
+      } else {
+        const sum = (showLeft ? l : 0) + c + MAX_RIGHT_GAP || 1;
+        const scale = W / sum;
+        if (showLeft) left.el.style.flex = `0 0 ${(l * scale).toFixed(2)}px`;
+        gap.el.style.flex = `0 0 ${(g * scale).toFixed(2)}px`;
+        center.el.style.flex = "1 1 auto";
+        left.val.textContent = `${Math.round(l)}px`;
+        center.val.textContent = `${Math.round(c)}px`;
+        gap.val.textContent = `${Math.round(g)}px`;
       }
-      left.val.textContent = `${Math.round(l)}px`;
-      center.val.textContent = `${Math.round(c)}px`;
-      right.val.textContent = `${Math.round(r)}px`;
-    }
-    function scaleNow() {
-      const s = getSettings().layout;
-      let sum = s.centerWidth;
-      if (!s.hideLeft) sum += s.leftWidth;
-      if (!s.hideSidebar) sum += s.rightWidth;
-      return (stage.clientWidth || 344) / (sum || 1);
     }
     function startDrag(which) {
       return (event) => {
         event.preventDefault();
         const s = getSettings().layout;
-        drag = { which, startX: event.clientX, l: s.leftWidth, c: s.centerWidth, r: s.rightWidth, scale: scaleNow() };
+        drag = {
+          which,
+          startX: event.clientX,
+          left: s.leftWidth,
+          center: s.centerWidth,
+          right: s.rightWidth,
+          gap: s.rightGap,
+          scale: scaleFor(!s.hideLeft, !s.hideSidebar),
+          moved: false
+        };
         (which === 1 ? d1 : d2).classList.add("is-dragging");
         stage.setPointerCapture?.(event.pointerId);
       };
@@ -1894,21 +1918,32 @@ ${handle}`.toLowerCase();
     d2.addEventListener("pointerdown", startDrag(2));
     stage.addEventListener("pointermove", (event) => {
       if (!drag) return;
+      const s = getSettings().layout;
+      const showRight = !s.hideSidebar;
       const dx = (event.clientX - drag.startX) / drag.scale;
+      if (Math.abs(event.clientX - drag.startX) > 4) drag.moved = true;
       if (drag.which === 1) {
-        const pair = drag.l + drag.c;
-        const newLeft = clamp(drag.l + dx, MIN_LEFT, pair - MIN_CENTER);
-        drag.l = Math.round(newLeft);
-        drag.c = Math.round(pair - newLeft);
-        scheduleSave({ leftWidth: drag.l, centerWidth: drag.c });
+        const pair = drag.left + drag.center;
+        const newLeft = clamp(drag.left + dx, MIN_LEFT, pair - MIN_CENTER);
+        drag.left = Math.round(newLeft);
+        drag.center = Math.round(pair - newLeft);
+        scheduleSave({ leftWidth: drag.left, centerWidth: drag.center });
+        render({ left: drag.left, center: drag.center, right: drag.right, gap: drag.gap });
+      } else if (showRight) {
+        const pair = drag.center + drag.right;
+        const newRight = clamp(drag.right - dx, MIN_RIGHT, pair - MIN_CENTER);
+        drag.right = Math.round(newRight);
+        drag.center = Math.round(pair - newRight);
+        scheduleSave({ centerWidth: drag.center, rightWidth: drag.right });
+        render({ left: drag.left, center: drag.center, right: drag.right, gap: drag.gap });
       } else {
-        const pair = drag.c + drag.r;
-        const newRight = clamp(drag.r - dx, MIN_RIGHT, pair - MIN_CENTER);
-        drag.r = Math.round(newRight);
-        drag.c = Math.round(pair - newRight);
-        scheduleSave({ centerWidth: drag.c, rightWidth: drag.r });
+        const rect = stage.getBoundingClientRect();
+        const gapEditorPx = rect.right - event.clientX;
+        const gapPx = gapEditorPx / drag.scale;
+        drag.gap = Math.round(clamp(gapPx, 0, MAX_RIGHT_GAP));
+        scheduleSave({ rightGap: drag.gap });
+        render({ left: drag.left, center: drag.center, right: drag.right, gap: drag.gap });
       }
-      render({ l: drag.l, c: drag.c, r: drag.r });
     });
     const endDrag = () => {
       if (!drag) return;
@@ -2091,6 +2126,11 @@ ${handle}`.toLowerCase();
     layout.append(
       switchRow(t("settings.layout.enabled"), s.layout.enabled, (v) => patchSection("layout", { enabled: v })),
       editor,
+      switchRow(t("settings.layout.hideLeft"), s.layout.hideLeft, (v) => patchSection("layout", { hideLeft: v })),
+      switchRow(t("settings.layout.hideSidebar"), s.layout.hideSidebar, (v) => {
+        patchSection("layout", { hideSidebar: v });
+        gapRow.style.display = v ? "" : "none";
+      }),
       selectRow(t("settings.layout.align"), s.layout.align, [
         ["left", t("settings.layout.align.left")],
         ["center", t("settings.layout.align.center")]
@@ -2162,16 +2202,22 @@ ${handle}`.toLowerCase();
       tabsEl.appendChild(btn);
     }
   }
+  var renderToken = 0;
   async function renderBody() {
     if (!body) return;
-    body.innerHTML = "";
-    if (activeTab === "posts") {
-      body.appendChild(await renderPostsView());
-    } else if (activeTab === "settings") {
-      body.appendChild(renderSettingsView());
+    const token = ++renderToken;
+    const tab = activeTab;
+    let content;
+    if (tab === "posts") {
+      content = await renderPostsView();
+    } else if (tab === "settings") {
+      content = renderSettingsView();
     } else {
-      body.appendChild(renderAboutView());
+      content = renderAboutView();
     }
+    if (token !== renderToken || !body) return;
+    body.innerHTML = "";
+    body.appendChild(content);
   }
   function renderAboutView() {
     const wrap = document.createElement("div");

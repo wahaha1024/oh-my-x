@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.7.0
+// @version      0.8.0
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -68,7 +68,8 @@
       hideSuggestedContent: false,
       retweets: "show",
       quoteTweets: "show",
-      highlightWords: []
+      highlightWords: [],
+      minEngagement: 0
     },
     download: {
       enabled: true,
@@ -856,6 +857,10 @@ ${handle}`.toLowerCase();
 }
 .omx-inline-btn:hover { color: var(--omx-accent); background: var(--omx-surface-2); }
 
+@media (max-width: 700px) {
+  .omx-panel { position: fixed; inset: 8px; width: auto; max-height: none; bottom: 8px; }
+  .omx-lb-img { max-width: 100vw; max-height: 100vh; }
+}
 @media (max-width: 520px) {
   #${ROOT_ID} { left: 10px; bottom: 10px; }
   .omx-panel { width: calc(100vw - 20px); }
@@ -1148,7 +1153,8 @@ ${handle}`.toLowerCase();
     "custom-word": "关键词",
     grok: "Grok",
     retweet: "转推",
-    quote: "引用"
+    quote: "引用",
+    "low-engagement": "低互动"
   };
   function getHiddenStats() {
     return { ...hiddenStats };
@@ -1159,6 +1165,24 @@ ${handle}`.toLowerCase();
   }
   function hasQuote(article) {
     return article.querySelectorAll('[data-testid="tweetText"]').length > 1;
+  }
+  function parseCount(text) {
+    const m = text.trim().match(/^([\d.]+)\s*([KkMm万億亿]?)/);
+    if (!m) return 0;
+    let n = parseFloat(m[1]);
+    const unit = m[2].toLowerCase();
+    if (unit === "k") n *= 1e3;
+    else if (unit === "m") n *= 1e6;
+    else if (unit === "万") n *= 1e4;
+    else if (unit === "亿") n *= 1e8;
+    return Math.round(n);
+  }
+  function engagementOf(article) {
+    let total = 0;
+    for (const node of article.querySelectorAll('[role="group"] [data-testid="app-text-transition-container"]')) {
+      total += parseCount(node.textContent || "");
+    }
+    return total;
   }
   function cellOf(article) {
     return article.closest('[data-testid="cellInnerDiv"]') || article.closest("article");
@@ -1229,6 +1253,7 @@ ${handle}`.toLowerCase();
     if (settings.filter.hideGrokTweets && article.querySelector('a[href^="/i/grok/share/"]')) return "grok";
     if (settings.filter.retweets === "hide" && isRetweet(article)) return "retweet";
     if (settings.filter.quoteTweets === "hide" && hasQuote(article)) return "quote";
+    if (settings.filter.minEngagement > 0 && engagementOf(article) < settings.filter.minEngagement) return "low-engagement";
     if (matchesCustomBlock(text, handle)) return "custom-word";
     if (settings.filter.adultSpam && domAdultSpam(text, handle)) return "adult-spam";
     return "";
@@ -1696,8 +1721,10 @@ ${handle}`.toLowerCase();
     "settings.filter.retweets": "转推",
     "settings.filter.quotes": "引用推文",
     "settings.filter.highlight": "高亮词（每行一个）",
+    "settings.filter.minEngagement": "隐藏低互动推文",
     "settings.mode.show": "显示",
     "settings.mode.hide": "隐藏",
+    "settings.mode.off": "关闭",
     "settings.filter.forYou": "隐藏「为你」时间线（默认「正在关注」+ 最新）",
     "settings.filter.grok": "隐藏 Grok 推文",
     "settings.filter.suggested": "隐藏推荐内容",
@@ -1849,8 +1876,10 @@ ${handle}`.toLowerCase();
     "settings.filter.retweets": "Retweets",
     "settings.filter.quotes": "Quote tweets",
     "settings.filter.highlight": "Highlight words (one per line)",
+    "settings.filter.minEngagement": "Hide low-engagement posts",
     "settings.mode.show": "Show",
     "settings.mode.hide": "Hide",
+    "settings.mode.off": "Off",
     "settings.filter.forYou": "Hide the For you timeline (default to Following)",
     "settings.filter.grok": "Hide Grok tweets",
     "settings.filter.suggested": "Hide suggested content",
@@ -2618,7 +2647,13 @@ ${handle}`.toLowerCase();
         ["show", t("settings.mode.show")],
         ["hide", t("settings.mode.hide")]
       ], (v) => patchSection("filter", { quoteTweets: v })),
-      textAreaRow(t("settings.filter.highlight"), s.filter.highlightWords.join("\n"), (v) => patchSection("filter", { highlightWords: v }))
+      textAreaRow(t("settings.filter.highlight"), s.filter.highlightWords.join("\n"), (v) => patchSection("filter", { highlightWords: v })),
+      selectRow(t("settings.filter.minEngagement"), String(s.filter.minEngagement), [
+        ["0", t("settings.mode.off")],
+        ["5", "5+"],
+        ["20", "20+"],
+        ["100", "100+"]
+      ], (v) => patchSection("filter", { minEngagement: Number(v) }))
     );
     const download = section(t("settings.section.download"));
     download.append(

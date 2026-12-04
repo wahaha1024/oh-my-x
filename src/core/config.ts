@@ -45,6 +45,7 @@ export const DEFAULT_SETTINGS: Settings = {
     gifs: true,
     zip: false,
     longPressSelect: true,
+    lightbox: true,
     filenameTemplate: '{author}_{postId}_{index}',
     silent: false,
   },

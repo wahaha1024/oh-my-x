@@ -49,6 +49,7 @@ export interface DownloadSettings {
   gifs: boolean;
   zip: boolean;
   longPressSelect: boolean;
+  lightbox: boolean;
   filenameTemplate: string;
   silent: boolean;
 }

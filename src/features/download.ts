@@ -1,3 +1,4 @@
+import { zipSync } from 'fflate';
 import { getSettings } from '../core/config';
 import { recordDownload } from '../core/store';
 import { safeFilename, renderFilename } from '../core/utils';
@@ -83,6 +84,37 @@ function saveUrl(job: DownloadJob): Promise<void> {
   });
 }
 
+function fetchArrayBuffer(url: string): Promise<Uint8Array | null> {
+  return new Promise((resolve) => {
+    if (typeof GM_xmlhttpRequest !== 'function') {
+      resolve(null);
+      return;
+    }
+    GM_xmlhttpRequest({
+      method: 'GET',
+      url,
+      responseType: 'arraybuffer',
+      onload: (res) => {
+        try {
+          resolve(new Uint8Array(res.response as ArrayBuffer));
+        } catch {
+          resolve(null);
+        }
+      },
+      onerror: () => resolve(null),
+    });
+  });
+}
+
+function saveBlob(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
 function fallbackDownload(job: DownloadJob): void {
   const a = document.createElement('a');
   a.href = job.url;
@@ -100,6 +132,21 @@ export async function downloadArticleMedia(article: Element): Promise<number> {
   const items = mediaFromArticle(article);
   const jobs = buildJobs(article, items);
   const postId = postIdOf(article);
+
+  if (settings.download.zip && jobs.length > 1) {
+    const files: Record<string, Uint8Array> = {};
+    for (const job of jobs) {
+      const data = await fetchArrayBuffer(job.url);
+      if (data) files[job.name] = data;
+    }
+    if (Object.keys(files).length > 0) {
+      const zipped = zipSync(files);
+      saveBlob(new Blob([zipped as unknown as BlobPart], { type: 'application/zip' }), safeFilename(`${postId}.zip`));
+      for (const job of jobs) void recordDownload(job.url, postId, job.name);
+      return jobs.length;
+    }
+  }
+
   for (const job of jobs) {
     await saveUrl(job);
     void recordDownload(job.url, postId, job.name);

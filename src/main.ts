@@ -9,7 +9,8 @@ import { startPostCapture } from './features/posts';
 import { startReading } from './features/reading';
 import { startXTweaks } from './features/x-tweaks';
 import { mountOverlay, togglePanel, toast } from './ui/overlay';
-import { startHotkeys, startInlineButtons } from './ui/inline';
+import { startHotkeys, startInlineButtons, startLongPress } from './ui/inline';
+import { startLightbox } from './ui/lightbox';
 
 function registerMenus(): void {
   if (typeof GM_registerMenuCommand !== 'function') return;
@@ -57,6 +58,8 @@ function start(): void {
   startXTweaks();
   startInlineButtons();
   startHotkeys();
+  startLongPress();
+  startLightbox();
   registerMenus();
   bindHotkey();
 }

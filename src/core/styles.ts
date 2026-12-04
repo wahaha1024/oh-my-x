@@ -244,6 +244,35 @@ const BASE_CSS = `
   transition: opacity .15s ease;
 }
 .omx-backtop:hover { opacity: 1; }
+
+.omx-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483002;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: rgba(0, 0, 0, .92);
+  cursor: grab;
+}
+.omx-lightbox[hidden] { display: none; }
+.omx-lb-img {
+  max-width: 92vw;
+  max-height: 92vh;
+  user-select: none;
+  transition: transform .08s linear;
+}
+.omx-lb-hint {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 12px;
+  color: rgba(255, 255, 255, .7);
+  font-family: var(--omx-font);
+  pointer-events: none;
+}
 .omx-item-actions { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
 .omx-icon-btn {
   appearance: none;

@@ -350,6 +350,7 @@ export function renderSettingsView(): HTMLElement {
     switchRow(t('settings.download.videos'), s.download.videos, (v) => patchSection('download', { videos: v })),
     switchRow(t('settings.download.gifs'), s.download.gifs, (v) => patchSection('download', { gifs: v })),
     switchRow(t('settings.download.longPress'), s.download.longPressSelect, (v) => patchSection('download', { longPressSelect: v })),
+    switchRow(t('settings.download.lightbox'), s.download.lightbox, (v) => patchSection('download', { lightbox: v })),
     switchRow(t('settings.download.silent'), s.download.silent, (v) => patchSection('download', { silent: v })),
   );
 

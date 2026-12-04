@@ -1,6 +1,6 @@
 import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
-import { isTypingTarget } from '../core/utils';
+import { isTypingTarget, safeFilename } from '../core/utils';
 import { putPost } from '../core/store';
 import { downloadArticleMedia } from '../features/download';
 import { captureArticle } from '../features/screenshot';
@@ -133,6 +133,37 @@ export function startHotkeys(): void {
     },
     true,
   );
+}
+
+/** 长按图片 500ms 下载原图；灯箱开启时让位给灯箱点击。 */
+export function startLongPress(): void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const clear = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      const s = getSettings().download;
+      if (!s.longPressSelect || s.lightbox) return;
+      const img = (event.target as Element).closest?.('[data-testid="tweetPhoto"] img') as HTMLImageElement | null;
+      if (!img) return;
+      const url = img.src.replace(/[?&]name=[^&]+/, '?name=orig');
+      timer = setTimeout(() => {
+        timer = null;
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = safeFilename(`x_${Date.now()}.jpg`);
+        a.click();
+      }, 500);
+    },
+    true,
+  );
+  document.addEventListener('pointerup', clear, true);
+  document.addEventListener('pointercancel', clear, true);
 }
 
 export function startInlineButtons(): void {

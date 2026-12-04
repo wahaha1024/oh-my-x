@@ -20,13 +20,13 @@ function applyPreset(name: 'reading' | 'minimal' | 'default'): void {
   if (name === 'reading') {
     saveSettings({
       ...cur,
-      reading: { fontSize: 16, lineHeight: 1.75, fontFamily: 'system', contentWidth: 620 },
+      reading: { ...cur.reading, fontSize: 16, lineHeight: 1.75, fontFamily: 'system', contentWidth: 620 },
       layout: { ...cur.layout, enabled: true, hideSidebar: true, hideMetrics: true },
     });
   } else {
     saveSettings({
       ...cur,
-      reading: { fontSize: 15, lineHeight: 1.6, fontFamily: 'system', contentWidth: 600 },
+      reading: { ...cur.reading, fontSize: 15, lineHeight: 1.6, fontFamily: 'system', contentWidth: 600 },
       layout: { ...cur.layout, enabled: true, hideSidebar: true, hideLeft: true, hideMetrics: true },
       filter: {
         ...cur.filter,
@@ -242,6 +242,12 @@ export function renderSettingsView(): HTMLElement {
       ['serif', t('settings.reading.font.serif')],
     ], (v) => patchSection('reading', { fontFamily: v })),
     rangeRow(t('settings.reading.contentWidth'), s.reading.contentWidth, 420, 900, 10, (v) => `${v}px`, (v) => patchSection('reading', { contentWidth: v })),
+    selectRow<'follow' | 'paper' | 'oled'>(t('settings.reading.theme'), s.reading.theme, [
+      ['follow', t('settings.reading.theme.follow')],
+      ['paper', t('settings.reading.theme.paper')],
+      ['oled', t('settings.reading.theme.oled')],
+    ], (v) => patchSection('reading', { theme: v })),
+    switchRow(t('settings.reading.focus'), s.reading.focusMode, (v) => patchSection('reading', { focusMode: v })),
   );
 
   const general = section(t('settings.section.general'));
@@ -276,6 +282,15 @@ export function renderSettingsView(): HTMLElement {
     textAreaRow(t('settings.filter.whitelist'), s.filter.whitelist.join('\n'), (v) => patchSection('filter', { whitelist: v })),
     textAreaRow(t('settings.filter.blockWords'), s.filter.customBlockWords.join('\n'), (v) => patchSection('filter', { customBlockWords: v })),
     textAreaRow(t('settings.filter.excludeWords'), s.filter.excludeWords.join('\n'), (v) => patchSection('filter', { excludeWords: v })),
+    selectRow<'show' | 'hide'>(t('settings.filter.retweets'), s.filter.retweets, [
+      ['show', t('settings.mode.show')],
+      ['hide', t('settings.mode.hide')],
+    ], (v) => patchSection('filter', { retweets: v })),
+    selectRow<'show' | 'hide'>(t('settings.filter.quotes'), s.filter.quoteTweets, [
+      ['show', t('settings.mode.show')],
+      ['hide', t('settings.mode.hide')],
+    ], (v) => patchSection('filter', { quoteTweets: v })),
+    textAreaRow(t('settings.filter.highlight'), s.filter.highlightWords.join('\n'), (v) => patchSection('filter', { highlightWords: v })),
   );
 
   const download = section(t('settings.section.download'));

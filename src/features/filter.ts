@@ -7,6 +7,31 @@ const HIDDEN_ATTR = 'data-omx-hidden';
 const PROMOTED_LABELS = ['Promoted', '推广', '廣告', '广告', 'Ad', 'プロモーション', '프로모션'];
 const FILTERED_IDS = new Set<string>();
 const HIDDEN_NODES = new WeakSet<HTMLElement>();
+const hiddenStats: Record<string, number> = {};
+
+const REASON_LABEL: Record<string, string> = {
+  ad: '广告',
+  'adult-spam': '黄推',
+  'network-adult-spam': '黄推',
+  'custom-word': '关键词',
+  grok: 'Grok',
+  retweet: '转推',
+  quote: '引用',
+};
+
+export function getHiddenStats(): Record<string, number> {
+  return { ...hiddenStats };
+}
+
+function isRetweet(article: Element): boolean {
+  const ctx = article.querySelector<HTMLElement>('[data-testid="socialContext"]');
+  return /retweeted|转推了|轉推了|转发|リポスト|리트윗/i.test(ctx?.textContent || '');
+}
+
+function hasQuote(article: Element): boolean {
+  // 引用推文块会额外包含一个推文正文容器。
+  return article.querySelectorAll('[data-testid="tweetText"]').length > 1;
+}
 
 function cellOf(article: Element): HTMLElement | null {
   return article.closest<HTMLElement>('[data-testid="cellInnerDiv"]') || article.closest<HTMLElement>('article');
@@ -17,6 +42,22 @@ function hideCell(cell: HTMLElement, reason: string): void {
   HIDDEN_NODES.add(cell);
   cell.setAttribute(HIDDEN_ATTR, reason);
   cell.style.setProperty('display', 'none', 'important');
+  hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
+
+  // 可恢复占位：点击即可把这条推文放回来。
+  const parent = cell.parentElement;
+  if (parent && !cell.previousElementSibling?.classList.contains('omx-hidden-placeholder')) {
+    const ph = document.createElement('div');
+    ph.className = 'omx-hidden-placeholder';
+    ph.textContent = `已隐藏（${REASON_LABEL[reason] || reason}），点击查看`;
+    ph.addEventListener('click', () => {
+      cell.style.removeProperty('display');
+      cell.removeAttribute(HIDDEN_ATTR);
+      HIDDEN_NODES.delete(cell);
+      ph.remove();
+    });
+    parent.insertBefore(ph, cell);
+  }
 }
 
 function tweetIdOf(article: Element): string {
@@ -71,6 +112,8 @@ function shouldHide(article: Element): string {
 
   if (settings.filter.ads && isPromotedCell(article)) return 'ad';
   if (settings.filter.hideGrokTweets && article.querySelector('a[href^="/i/grok/share/"]')) return 'grok';
+  if (settings.filter.retweets === 'hide' && isRetweet(article)) return 'retweet';
+  if (settings.filter.quoteTweets === 'hide' && hasQuote(article)) return 'quote';
   if (matchesCustomBlock(text, handle)) return 'custom-word';
 
   if (settings.filter.adultSpam && domAdultSpam(text, handle)) return 'adult-spam';

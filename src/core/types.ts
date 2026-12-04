@@ -10,7 +10,13 @@ export interface ReadingSettings {
   lineHeight: number;
   fontFamily: FontFamily;
   contentWidth: number;
+  theme: ReadingTheme;
+  focusMode: boolean;
 }
+
+export type RetweetMode = 'show' | 'hide';
+export type QuoteMode = 'show' | 'hide';
+export type ReadingTheme = 'follow' | 'paper' | 'oled';
 
 export interface FilterSettings {
   ads: boolean;
@@ -22,6 +28,9 @@ export interface FilterSettings {
   hideForYouTimeline: boolean;
   hideGrokTweets: boolean;
   hideSuggestedContent: boolean;
+  retweets: RetweetMode;
+  quoteTweets: QuoteMode;
+  highlightWords: string[];
 }
 
 export interface DownloadSettings {
@@ -103,6 +112,7 @@ export interface PostRecord {
   pinned: boolean;
   note: string;
   quickGone?: boolean;
+  readLater?: boolean;
 }
 
 export interface HarvestedTweet {

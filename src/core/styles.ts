@@ -222,6 +222,7 @@ const BASE_CSS = `
   word-break: break-word;
 }
 .omx-note { margin-top: 4px; color: var(--omx-accent); font-size: 11px; }
+.omx-mark { background: rgba(240, 160, 75, .35); color: inherit; border-radius: 2px; padding: 0 1px; }
 .omx-item-actions { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
 .omx-icon-btn {
   appearance: none;
@@ -358,6 +359,16 @@ const BASE_CSS = `
   background: rgba(216, 160, 61, .12);
   border-bottom: 1px solid var(--omx-line);
 }
+
+.omx-hidden-placeholder {
+  padding: 6px 16px;
+  font-size: 12px;
+  color: #71767b;
+  background: rgba(127, 127, 127, .08);
+  border-bottom: 1px solid rgba(127, 127, 127, .2);
+  cursor: pointer;
+}
+.omx-hidden-placeholder:hover { color: #1d9bf0; }
 
 .omx-inline-btn {
   display: inline-flex;

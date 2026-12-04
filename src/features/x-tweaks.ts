@@ -34,6 +34,28 @@ const CSS = `
   }
 
   [data-omx-foryou="1"] { display: none !important; }
+
+  /* 专注模式：只留时间线 */
+  html[data-omx-focus="1"] [data-testid="sidebarColumn"] { display: none !important; }
+  html[data-omx-focus="1"] header[role="banner"] { width: 88px !important; }
+  html[data-omx-focus="1"] header[role="banner"] nav a span,
+  html[data-omx-focus="1"] header[role="banner"] nav [dir="ltr"] span { display: none !important; }
+  html[data-omx-focus="1"] [data-testid="SideNav_NewTweet_Button"] { display: none !important; }
+
+  /* 页面主题 */
+  html[data-omx-page-theme="paper"] body,
+  html[data-omx-page-theme="paper"] [data-testid="primaryColumn"],
+  html[data-omx-page-theme="paper"] [data-testid="sidebarColumn"],
+  html[data-omx-page-theme="paper"] header[role="banner"] { background: #f5f0e6 !important; }
+  html[data-omx-page-theme="paper"] [data-testid="tweetText"],
+  html[data-omx-page-theme="paper"] [data-testid="User-Name"] { color: #3a3226 !important; }
+  html[data-omx-page-theme="oled"] body,
+  html[data-omx-page-theme="oled"] [data-testid="primaryColumn"],
+  html[data-omx-page-theme="oled"] [data-testid="sidebarColumn"],
+  html[data-omx-page-theme="oled"] header[role="banner"] { background: #000 !important; }
+
+  /* 引用推文弱化 */
+  article [data-testid="tweet"] [data-testid="tweetText"] { opacity: .82; }
 `;
 
 const FOR_YOU_RE = /^(For you|为你|為你|为你推荐|推薦|推荐|おすすめ|추천)/i;
@@ -71,6 +93,8 @@ function apply(): void {
   root.setAttribute('data-omx-nav', s.layout.navDensity);
   root.setAttribute('data-omx-hide-metrics', s.layout.hideMetrics ? '1' : '0');
   root.setAttribute('data-omx-hide-suggested', s.filter.hideSuggestedContent ? '1' : '0');
+  root.setAttribute('data-omx-focus', s.reading.focusMode ? '1' : '0');
+  root.setAttribute('data-omx-page-theme', s.reading.theme);
   if (!s.filter.hideForYouTimeline) {
     for (const el of document.querySelectorAll('[data-omx-foryou]')) el.removeAttribute('data-omx-foryou');
   } else {

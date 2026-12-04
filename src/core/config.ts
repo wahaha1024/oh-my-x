@@ -12,6 +12,8 @@ export const DEFAULT_SETTINGS: Settings = {
     lineHeight: 1.6,
     fontFamily: 'system',
     contentWidth: 600,
+    theme: 'follow',
+    focusMode: false,
   },
   filter: {
     ads: true,
@@ -23,6 +25,9 @@ export const DEFAULT_SETTINGS: Settings = {
     hideForYouTimeline: false,
     hideGrokTweets: false,
     hideSuggestedContent: false,
+    retweets: 'show',
+    quoteTweets: 'show',
+    highlightWords: [],
   },
   download: {
     enabled: true,

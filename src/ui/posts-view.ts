@@ -1,10 +1,12 @@
+import { getSettings } from '../core/config';
 import { t } from '../core/i18n';
+import { getHiddenStats } from '../features/filter';
 import { deletePost, exportAll, getAllPosts, importAll, putPost } from '../core/store';
 import { escapeHtml, formatRelativeTime } from '../core/utils';
 import type { PostRecord } from '../core/types';
 import { toast } from './overlay';
 
-type Filter = 'all' | 'favorite' | 'pinned' | 'quick' | 'note';
+type Filter = 'all' | 'favorite' | 'pinned' | 'quick' | 'note' | 'readLater';
 type Sort = 'captured' | 'author';
 
 let filter: Filter = 'all';
@@ -16,6 +18,7 @@ function matches(post: PostRecord): boolean {
   if (filter === 'pinned' && !post.pinned) return false;
   if (filter === 'quick' && !post.quickGone) return false;
   if (filter === 'note' && !post.note) return false;
+  if (filter === 'readLater' && !post.readLater) return false;
   if (!query) return true;
   const q = query.toLowerCase();
   return (
@@ -34,6 +37,23 @@ function sortPosts(posts: PostRecord[]): PostRecord[] {
   });
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** 在记录视图里高亮关键词（不改 X 页面 DOM）。 */
+function highlightText(text: string): string {
+  let html = escapeHtml(text);
+  const words = getSettings().filter.highlightWords;
+  for (const word of words) {
+    const w = word.trim();
+    if (!w) continue;
+    const re = new RegExp(escapeRegExp(escapeHtml(w)), 'gi');
+    html = html.replace(re, (m) => `<mark class="omx-mark">${m}</mark>`);
+  }
+  return html;
+}
+
 function itemElement(post: PostRecord, refresh: () => void): HTMLElement {
   const item = document.createElement('div');
   item.className = 'omx-item';
@@ -44,7 +64,7 @@ function itemElement(post: PostRecord, refresh: () => void): HTMLElement {
         <span class="omx-handle">@${escapeHtml(post.handle)}</span>
         <span class="omx-time">${formatRelativeTime(post.capturedAt)}</span>
       </div>
-      <p class="omx-text">${escapeHtml(post.text)}</p>
+      <p class="omx-text">${highlightText(post.text)}</p>
       ${post.note ? `<div class="omx-note">${escapeHtml(post.note)}</div>` : ''}
     </div>
     <div class="omx-item-actions">
@@ -81,6 +101,14 @@ function itemElement(post: PostRecord, refresh: () => void): HTMLElement {
 
 export async function renderPostsView(): Promise<HTMLElement> {
   const wrap = document.createElement('div');
+  const totalHidden = Object.values(getHiddenStats()).reduce((a, b) => a + b, 0);
+  if (totalHidden > 0) {
+    const stat = document.createElement('div');
+    stat.className = 'omx-row-hint';
+    stat.style.marginBottom = '6px';
+    stat.textContent = t('posts.hiddenStats', { n: totalHidden });
+    wrap.appendChild(stat);
+  }
   const list = document.createElement('div');
   const count = document.createElement('div');
   count.className = 'omx-row-hint';
@@ -103,6 +131,7 @@ export async function renderPostsView(): Promise<HTMLElement> {
     ['pinned', t('posts.filter.pinned')],
     ['quick', t('posts.filter.quick')],
     ['note', t('posts.filter.note')],
+    ['readLater', t('posts.filter.readLater')],
   ];
   for (const [key, label] of filterDefs) {
     const chip = document.createElement('button');

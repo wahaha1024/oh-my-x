@@ -1,5 +1,6 @@
 import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
+import { putPost } from '../core/store';
 import { downloadArticleMedia } from '../features/download';
 import { captureArticle } from '../features/screenshot';
 import { toast } from './overlay';
@@ -24,10 +25,51 @@ function makeButton(attr: string, label: string, title: string, handler: () => v
   return btn;
 }
 
+function articleMeta(article: HTMLElement): { id: string; handle: string; text: string; url: string } {
+  const link = article.querySelector<HTMLAnchorElement>('a[href*="/status/"]');
+  const id = link?.href.match(/\/status\/(\d+)/)?.[1] || String(Date.now());
+  const nameNode = article.querySelector<HTMLElement>('[data-testid="User-Name"]');
+  const handle = nameNode?.innerText.match(/@([A-Za-z0-9_]+)/)?.[1] || '';
+  const text = article.querySelector<HTMLElement>('[data-testid="tweetText"]')?.innerText || '';
+  return { id, handle, text, url: link?.href || '' };
+}
+
+async function saveReadLater(article: HTMLElement): Promise<void> {
+  const m = articleMeta(article);
+  await putPost({
+    id: m.id,
+    author: m.handle,
+    handle: m.handle,
+    text: m.text,
+    createdAt: Date.now(),
+    capturedAt: Date.now(),
+    source: 'saved',
+    url: m.url,
+    media: [],
+    favorite: false,
+    pinned: false,
+    note: '',
+    readLater: true,
+  });
+  toast(t('action.savedReadLater'));
+}
+
+function copyToClipboard(value: string): void {
+  navigator.clipboard?.writeText(value).then(
+    () => toast(t('action.copied')),
+    () => toast(t('action.copyFailed')),
+  );
+}
+
 function inject(article: HTMLElement): void {
   const settings = getSettings();
   const bar = article.querySelector<HTMLElement>('[role="group"]');
   if (!bar) return;
+  if (!article.querySelector('[data-omx-save]')) {
+    bar.appendChild(makeButton('data-omx-save', '⏱', t('action.readLater'), () => void saveReadLater(article)));
+    bar.appendChild(makeButton('data-omx-copytext', '⧉', t('action.copyText'), () => copyToClipboard(articleMeta(article).text)));
+    bar.appendChild(makeButton('data-omx-copylink', '🔗', t('action.copyLink'), () => copyToClipboard(articleMeta(article).url)));
+  }
   if (settings.download.enabled && !article.querySelector(`[${DOWNLOAD_ATTR}]`)) {
     bar.appendChild(
       makeButton(DOWNLOAD_ATTR, '⤓', t('action.download'), async () => {

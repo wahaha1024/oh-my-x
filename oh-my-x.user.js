@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.3.7
+// @version      0.4.0
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -39,6 +39,12 @@
     theme: "auto",
     language: "zh-CN",
     badge: { left: -1, top: -1 },
+    reading: {
+      fontSize: 15,
+      lineHeight: 1.6,
+      fontFamily: "system",
+      contentWidth: 600
+    },
     filter: {
       ads: true,
       adultSpam: true,
@@ -150,6 +156,15 @@
   function resetSettings() {
     saveSettings(structuredClone(DEFAULT_SETTINGS));
     return getSettings();
+  }
+  function exportSettings() {
+    return JSON.stringify({ version: 1, exportedAt: Date.now(), settings: getSettings() }, null, 2);
+  }
+  function importSettings(json) {
+    const parsed = JSON.parse(json);
+    const next = merge(DEFAULT_SETTINGS, parsed.settings);
+    saveSettings(next);
+    return next;
   }
 
   // src/core/network.ts
@@ -740,6 +755,15 @@ ${handle}`.toLowerCase();
   z-index: 2147483001;
 }
 
+.omx-health {
+  padding: 6px 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--omx-warn);
+  background: rgba(216, 160, 61, .12);
+  border-bottom: 1px solid var(--omx-line);
+}
+
 .omx-inline-btn {
   display: inline-flex;
   align-items: center;
@@ -798,7 +822,6 @@ ${handle}`.toLowerCase();
       --omx-left-width: ${layout.leftWidth}px;
       --omx-right-width: ${layout.rightWidth}px;
       --omx-center-width: ${layout.centerWidth}px;
-      --omx-content-width: ${layout.contentWidth}px;
       --omx-right-gap: ${layout.rightGap}px;
       --omx-image-scale: ${layout.imageScale};
     }
@@ -847,14 +870,6 @@ ${handle}`.toLowerCase();
       min-width: 0 !important;
       max-width: var(--omx-center-width) !important;
     }
-    /* Content max width: lets the post column be wider than the text column,
-       with the text column centred inside it. */
-    [data-testid="primaryColumn"] > div:first-child > div:last-child {
-      max-width: min(var(--omx-content-width), var(--omx-center-width)) !important;
-      margin-left: auto !important;
-      margin-right: auto !important;
-    }
-
     /* Right sidebar. */
     [data-testid="sidebarColumn"] {
       flex: 0 0 var(--omx-right-width) !important;
@@ -893,6 +908,42 @@ ${handle}`.toLowerCase();
   `;
     const style = document.createElement("style");
     style.id = LAYOUT_STYLE_ID;
+    style.textContent = css;
+    (document.head || document.documentElement).appendChild(style);
+  }
+  var READING_STYLE_ID = "omx-reading-style";
+  var FONT_STACKS = {
+    system: '-apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
+    pingfang: '"PingFang SC", "Microsoft YaHei", sans-serif',
+    yahei: '"Microsoft YaHei", "PingFang SC", sans-serif',
+    noto: '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif',
+    serif: 'Georgia, "Songti SC", "SimSun", serif'
+  };
+  function applyReading(reading) {
+    const old = document.getElementById(READING_STYLE_ID);
+    if (old) old.remove();
+    const family = FONT_STACKS[reading.fontFamily] ?? FONT_STACKS.system;
+    const css = `
+    :root {
+      --omx-reading-font-size: ${reading.fontSize}px;
+      --omx-reading-line-height: ${reading.lineHeight};
+      --omx-reading-font-family: ${family};
+      --omx-reading-content-width: ${reading.contentWidth}px;
+    }
+    [data-testid="tweetText"] {
+      font-size: var(--omx-reading-font-size) !important;
+      line-height: var(--omx-reading-line-height) !important;
+      font-family: var(--omx-reading-font-family) !important;
+    }
+    [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
+    [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: var(--omx-reading-content-width) !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
+    }
+  `;
+    const style = document.createElement("style");
+    style.id = READING_STYLE_ID;
     style.textContent = css;
     (document.head || document.documentElement).appendChild(style);
   }
@@ -1294,6 +1345,12 @@ ${handle}`.toLowerCase();
     void cleanupTimer;
   }
 
+  // src/features/reading.ts
+  function startReading() {
+    applyReading(getSettings().reading);
+    onSettingsChange((settings) => applyReading(settings.reading));
+  }
+
   // src/features/x-tweaks.ts
   var STYLE_ID2 = "omx-tweaks-style";
   var CSS = `
@@ -1398,6 +1455,21 @@ ${handle}`.toLowerCase();
     "posts.import": "导入 JSON",
     "posts.cleared": "记录已清空",
     "settings.section.general": "常规",
+    "settings.section.reading": "阅读排版",
+    "settings.search": "搜索设置…",
+    "settings.reading.fontSize": "正文字号",
+    "settings.reading.lineHeight": "行高",
+    "settings.reading.fontFamily": "正文字体",
+    "settings.reading.font.system": "系统默认",
+    "settings.reading.font.serif": "衬线（宋体）",
+    "settings.reading.contentWidth": "正文宽度",
+    "settings.preset.reading": "阅读模式",
+    "settings.preset.minimal": "极简模式",
+    "settings.preset.default": "默认",
+    "settings.io.export": "导出设置",
+    "settings.io.import": "导入设置",
+    "settings.io.failed": "设置文件无效",
+    "health.warning": "X 界面可能已改版，部分布局或排版未生效。",
     "settings.section.filter": "过滤净化",
     "settings.section.download": "媒体下载",
     "settings.section.screenshot": "帖子截图",
@@ -1504,6 +1576,21 @@ ${handle}`.toLowerCase();
     "posts.import": "Import JSON",
     "posts.cleared": "Records cleared",
     "settings.section.general": "General",
+    "settings.section.reading": "Reading",
+    "settings.search": "Search settings…",
+    "settings.reading.fontSize": "Text size",
+    "settings.reading.lineHeight": "Line height",
+    "settings.reading.fontFamily": "Text font",
+    "settings.reading.font.system": "System",
+    "settings.reading.font.serif": "Serif",
+    "settings.reading.contentWidth": "Text width",
+    "settings.preset.reading": "Reading mode",
+    "settings.preset.minimal": "Minimal mode",
+    "settings.preset.default": "Default",
+    "settings.io.export": "Export settings",
+    "settings.io.import": "Import settings",
+    "settings.io.failed": "Invalid settings file",
+    "health.warning": "The X UI may have changed; some layout or typography is inactive.",
     "settings.section.filter": "Filtering",
     "settings.section.download": "Downloads",
     "settings.section.screenshot": "Screenshots",
@@ -1963,6 +2050,36 @@ ${handle}`.toLowerCase();
   }
 
   // src/ui/settings-view.ts
+  function applyPreset(name) {
+    if (name === "default") {
+      resetSettings();
+      location.reload();
+      return;
+    }
+    const cur = getSettings();
+    if (name === "reading") {
+      saveSettings({
+        ...cur,
+        reading: { fontSize: 16, lineHeight: 1.75, fontFamily: "system", contentWidth: 620 },
+        layout: { ...cur.layout, enabled: true, hideSidebar: true, hideMetrics: true }
+      });
+    } else {
+      saveSettings({
+        ...cur,
+        reading: { fontSize: 15, lineHeight: 1.6, fontFamily: "system", contentWidth: 600 },
+        layout: { ...cur.layout, enabled: true, hideSidebar: true, hideLeft: true, hideMetrics: true },
+        filter: {
+          ...cur.filter,
+          ads: true,
+          adultSpam: true,
+          hideSuggestedContent: true,
+          hideGrokTweets: true,
+          hideForYouTimeline: true
+        }
+      });
+    }
+    location.reload();
+  }
   function section(title) {
     const el = document.createElement("div");
     el.className = "omx-section";
@@ -2052,6 +2169,91 @@ ${handle}`.toLowerCase();
   function renderSettingsView() {
     const s = getSettings();
     const wrap = document.createElement("div");
+    const btn = (label, fn) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "omx-btn";
+      b.textContent = label;
+      b.addEventListener("click", fn);
+      return b;
+    };
+    const tools = document.createElement("div");
+    tools.className = "omx-section omx-tools";
+    const search = document.createElement("input");
+    search.type = "search";
+    search.className = "omx-input";
+    search.placeholder = t("settings.search");
+    search.style.marginBottom = "8px";
+    search.addEventListener("input", () => {
+      const q = search.value.trim().toLowerCase();
+      wrap.querySelectorAll(".omx-section").forEach((sec) => {
+        if (sec === tools) return;
+        let any = false;
+        sec.querySelectorAll(".omx-row, .omx-textarea, .omx-layout-editor").forEach((row) => {
+          const match = !q || (row.textContent || "").toLowerCase().includes(q);
+          row.style.display = match ? "" : "none";
+          if (match) any = true;
+        });
+        const title = sec.querySelector(".omx-section-title")?.textContent?.toLowerCase() || "";
+        if (q && title.includes(q)) {
+          sec.querySelectorAll(".omx-row, .omx-textarea, .omx-layout-editor").forEach((row) => {
+            row.style.display = "";
+          });
+          any = true;
+        }
+        sec.style.display = any ? "" : "none";
+      });
+    });
+    const presetRow = document.createElement("div");
+    presetRow.className = "omx-toolbar";
+    presetRow.append(
+      btn(t("settings.preset.reading"), () => applyPreset("reading")),
+      btn(t("settings.preset.minimal"), () => applyPreset("minimal")),
+      btn(t("settings.preset.default"), () => applyPreset("default"))
+    );
+    const ioRow = document.createElement("div");
+    ioRow.className = "omx-toolbar";
+    ioRow.append(
+      btn(t("settings.io.export"), () => {
+        const blob = new Blob([exportSettings()], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `oh-my-x-settings-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 3e3);
+      }),
+      btn(t("settings.io.import"), () => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = "application/json";
+        input.addEventListener("change", async () => {
+          const file = input.files?.[0];
+          if (!file) return;
+          try {
+            importSettings(await file.text());
+            location.reload();
+          } catch {
+            window.alert(t("settings.io.failed"));
+          }
+        });
+        input.click();
+      })
+    );
+    tools.append(search, presetRow, ioRow);
+    const reading = section(t("settings.section.reading"));
+    reading.append(
+      rangeRow(t("settings.reading.fontSize"), s.reading.fontSize, 13, 22, 1, (v) => `${v}px`, (v) => patchSection("reading", { fontSize: v })),
+      rangeRow(t("settings.reading.lineHeight"), s.reading.lineHeight, 1.3, 2.2, 0.05, (v) => v.toFixed(2), (v) => patchSection("reading", { lineHeight: v })),
+      selectRow(t("settings.reading.fontFamily"), s.reading.fontFamily, [
+        ["system", t("settings.reading.font.system")],
+        ["pingfang", "PingFang SC"],
+        ["yahei", "Microsoft YaHei"],
+        ["noto", "Noto Sans SC"],
+        ["serif", t("settings.reading.font.serif")]
+      ], (v) => patchSection("reading", { fontFamily: v })),
+      rangeRow(t("settings.reading.contentWidth"), s.reading.contentWidth, 420, 900, 10, (v) => `${v}px`, (v) => patchSection("reading", { contentWidth: v }))
+    );
     const general = section(t("settings.section.general"));
     general.append(
       switchRow(t("settings.enabled"), s.enabled, (v) => updateSettings({ enabled: v })),
@@ -2137,12 +2339,12 @@ ${handle}`.toLowerCase();
       ], (v) => patchSection("layout", { align: v })),
       rangeRow(t("settings.layout.left"), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection("layout", { leftWidth: v })),
       rangeRow(t("settings.layout.center"), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => {
-        const cur = getSettings().layout;
-        const linked = cur.contentWidth === cur.centerWidth;
-        patchSection("layout", linked ? { centerWidth: v, contentWidth: v } : { centerWidth: v });
+        const cur = getSettings();
+        const linked = cur.reading.contentWidth === cur.layout.centerWidth;
+        patchSection("layout", { centerWidth: v });
+        if (linked) patchSection("reading", { contentWidth: v });
       }),
       rangeRow(t("settings.layout.right"), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection("layout", { rightWidth: v })),
-      rangeRow(t("settings.layout.content"), s.layout.contentWidth, 320, 1400, 10, (v) => `${v}px`, (v) => patchSection("layout", { contentWidth: v })),
       rangeRow(t("settings.layout.image"), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection("layout", { imageScale: v })),
       switchRow(t("settings.layout.fullMedia"), s.layout.fullWidthMedia, (v) => patchSection("layout", { fullWidthMedia: v })),
       selectRow(t("settings.layout.navDensity"), s.layout.navDensity, [
@@ -2164,7 +2366,7 @@ ${handle}`.toLowerCase();
       resetSettings();
       location.reload();
     });
-    wrap.append(general, filter2, download, screenshot, posts, layout, reset);
+    wrap.append(tools, general, reading, filter2, download, screenshot, posts, layout, reset);
     return wrap;
   }
 
@@ -2267,6 +2469,18 @@ ${handle}`.toLowerCase();
       void renderBody();
     }
   }
+  function installHealthCheck() {
+    window.setTimeout(() => {
+      if (!panel) return;
+      const ok = !!document.querySelector('[data-testid="primaryColumn"]');
+      if (!ok && !panel.querySelector(".omx-health")) {
+        const warn = document.createElement("div");
+        warn.className = "omx-health";
+        warn.textContent = t("health.warning");
+        panel.insertBefore(warn, panel.firstChild);
+      }
+    }, 1e4);
+  }
   function mountOverlay() {
     if (document.getElementById(ROOT_ID)) {
       root = document.getElementById(ROOT_ID);
@@ -2365,6 +2579,7 @@ ${handle}`.toLowerCase();
     renderTabs();
     onSettingsChange(() => setTheme());
     void renderBody();
+    installHealthCheck();
   }
 
   // src/features/download.ts
@@ -3715,6 +3930,7 @@ ${handle}`.toLowerCase();
     startFiltering();
     startPostCapture();
     startLayout();
+    startReading();
     startXTweaks();
     startInlineButtons();
     registerMenus();

@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.4.0
+// @version      0.5.0
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -43,7 +43,9 @@
       fontSize: 15,
       lineHeight: 1.6,
       fontFamily: "system",
-      contentWidth: 600
+      contentWidth: 600,
+      theme: "follow",
+      focusMode: false
     },
     filter: {
       ads: true,
@@ -54,7 +56,10 @@
       excludeWords: [],
       hideForYouTimeline: false,
       hideGrokTweets: false,
-      hideSuggestedContent: false
+      hideSuggestedContent: false,
+      retweets: "show",
+      quoteTweets: "show",
+      highlightWords: []
     },
     download: {
       enabled: true,
@@ -627,6 +632,7 @@ ${handle}`.toLowerCase();
   word-break: break-word;
 }
 .omx-note { margin-top: 4px; color: var(--omx-accent); font-size: 11px; }
+.omx-mark { background: rgba(240, 160, 75, .35); color: inherit; border-radius: 2px; padding: 0 1px; }
 .omx-item-actions { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
 .omx-icon-btn {
   appearance: none;
@@ -763,6 +769,16 @@ ${handle}`.toLowerCase();
   background: rgba(216, 160, 61, .12);
   border-bottom: 1px solid var(--omx-line);
 }
+
+.omx-hidden-placeholder {
+  padding: 6px 16px;
+  font-size: 12px;
+  color: #71767b;
+  background: rgba(127, 127, 127, .08);
+  border-bottom: 1px solid rgba(127, 127, 127, .2);
+  cursor: pointer;
+}
+.omx-hidden-placeholder:hover { color: #1d9bf0; }
 
 .omx-inline-btn {
   display: inline-flex;
@@ -1035,6 +1051,26 @@ ${handle}`.toLowerCase();
   var PROMOTED_LABELS = ["Promoted", "推广", "廣告", "广告", "Ad", "プロモーション", "프로모션"];
   var FILTERED_IDS = /* @__PURE__ */ new Set();
   var HIDDEN_NODES = /* @__PURE__ */ new WeakSet();
+  var hiddenStats = {};
+  var REASON_LABEL = {
+    ad: "广告",
+    "adult-spam": "黄推",
+    "network-adult-spam": "黄推",
+    "custom-word": "关键词",
+    grok: "Grok",
+    retweet: "转推",
+    quote: "引用"
+  };
+  function getHiddenStats() {
+    return { ...hiddenStats };
+  }
+  function isRetweet(article) {
+    const ctx = article.querySelector('[data-testid="socialContext"]');
+    return /retweeted|转推了|轉推了|转发|リポスト|리트윗/i.test(ctx?.textContent || "");
+  }
+  function hasQuote(article) {
+    return article.querySelectorAll('[data-testid="tweetText"]').length > 1;
+  }
   function cellOf(article) {
     return article.closest('[data-testid="cellInnerDiv"]') || article.closest("article");
   }
@@ -1043,6 +1079,20 @@ ${handle}`.toLowerCase();
     HIDDEN_NODES.add(cell);
     cell.setAttribute(HIDDEN_ATTR, reason);
     cell.style.setProperty("display", "none", "important");
+    hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
+    const parent = cell.parentElement;
+    if (parent && !cell.previousElementSibling?.classList.contains("omx-hidden-placeholder")) {
+      const ph = document.createElement("div");
+      ph.className = "omx-hidden-placeholder";
+      ph.textContent = `已隐藏（${REASON_LABEL[reason] || reason}），点击查看`;
+      ph.addEventListener("click", () => {
+        cell.style.removeProperty("display");
+        cell.removeAttribute(HIDDEN_ATTR);
+        HIDDEN_NODES.delete(cell);
+        ph.remove();
+      });
+      parent.insertBefore(ph, cell);
+    }
   }
   function tweetIdOf(article) {
     const link = article.querySelector('a[href*="/status/"]');
@@ -1088,6 +1138,8 @@ ${handle}`.toLowerCase();
     const handle = handleOf2(article);
     if (settings.filter.ads && isPromotedCell(article)) return "ad";
     if (settings.filter.hideGrokTweets && article.querySelector('a[href^="/i/grok/share/"]')) return "grok";
+    if (settings.filter.retweets === "hide" && isRetweet(article)) return "retweet";
+    if (settings.filter.quoteTweets === "hide" && hasQuote(article)) return "quote";
     if (matchesCustomBlock(text, handle)) return "custom-word";
     if (settings.filter.adultSpam && domAdultSpam(text, handle)) return "adult-spam";
     return "";
@@ -1376,6 +1428,28 @@ ${handle}`.toLowerCase();
   }
 
   [data-omx-foryou="1"] { display: none !important; }
+
+  /* 专注模式：只留时间线 */
+  html[data-omx-focus="1"] [data-testid="sidebarColumn"] { display: none !important; }
+  html[data-omx-focus="1"] header[role="banner"] { width: 88px !important; }
+  html[data-omx-focus="1"] header[role="banner"] nav a span,
+  html[data-omx-focus="1"] header[role="banner"] nav [dir="ltr"] span { display: none !important; }
+  html[data-omx-focus="1"] [data-testid="SideNav_NewTweet_Button"] { display: none !important; }
+
+  /* 页面主题 */
+  html[data-omx-page-theme="paper"] body,
+  html[data-omx-page-theme="paper"] [data-testid="primaryColumn"],
+  html[data-omx-page-theme="paper"] [data-testid="sidebarColumn"],
+  html[data-omx-page-theme="paper"] header[role="banner"] { background: #f5f0e6 !important; }
+  html[data-omx-page-theme="paper"] [data-testid="tweetText"],
+  html[data-omx-page-theme="paper"] [data-testid="User-Name"] { color: #3a3226 !important; }
+  html[data-omx-page-theme="oled"] body,
+  html[data-omx-page-theme="oled"] [data-testid="primaryColumn"],
+  html[data-omx-page-theme="oled"] [data-testid="sidebarColumn"],
+  html[data-omx-page-theme="oled"] header[role="banner"] { background: #000 !important; }
+
+  /* 引用推文弱化 */
+  article [data-testid="tweet"] [data-testid="tweetText"] { opacity: .82; }
 `;
   var FOR_YOU_RE = /^(For you|为你|為你|为你推荐|推薦|推荐|おすすめ|추천)/i;
   function installCss() {
@@ -1407,6 +1481,8 @@ ${handle}`.toLowerCase();
     root2.setAttribute("data-omx-nav", s.layout.navDensity);
     root2.setAttribute("data-omx-hide-metrics", s.layout.hideMetrics ? "1" : "0");
     root2.setAttribute("data-omx-hide-suggested", s.filter.hideSuggestedContent ? "1" : "0");
+    root2.setAttribute("data-omx-focus", s.reading.focusMode ? "1" : "0");
+    root2.setAttribute("data-omx-page-theme", s.reading.theme);
     if (!s.filter.hideForYouTimeline) {
       for (const el of document.querySelectorAll("[data-omx-foryou]")) el.removeAttribute("data-omx-foryou");
     } else {
@@ -1439,6 +1515,8 @@ ${handle}`.toLowerCase();
     "posts.filter.pinned": "置顶",
     "posts.filter.quick": "快速消失",
     "posts.filter.note": "有备注",
+    "posts.filter.readLater": "稍后读",
+    "posts.hiddenStats": "本次已隐藏 {n} 条内容",
     "posts.sort.captured": "最近抓取",
     "posts.sort.viewed": "最近浏览",
     "posts.sort.author": "按作者",
@@ -1463,6 +1541,11 @@ ${handle}`.toLowerCase();
     "settings.reading.font.system": "系统默认",
     "settings.reading.font.serif": "衬线（宋体）",
     "settings.reading.contentWidth": "正文宽度",
+    "settings.reading.theme": "页面主题",
+    "settings.reading.theme.follow": "跟随 X",
+    "settings.reading.theme.paper": "纸张（暖色）",
+    "settings.reading.theme.oled": "OLED 纯黑",
+    "settings.reading.focus": "专注模式",
     "settings.preset.reading": "阅读模式",
     "settings.preset.minimal": "极简模式",
     "settings.preset.default": "默认",
@@ -1490,6 +1573,11 @@ ${handle}`.toLowerCase();
     "settings.filter.whitelist": "账号白名单（每行一个 @handle）",
     "settings.filter.blockWords": "屏蔽词（每行一个）",
     "settings.filter.excludeWords": "排除词（命中即隐藏）",
+    "settings.filter.retweets": "转推",
+    "settings.filter.quotes": "引用推文",
+    "settings.filter.highlight": "高亮词（每行一个）",
+    "settings.mode.show": "显示",
+    "settings.mode.hide": "隐藏",
     "settings.filter.forYou": "隐藏「为你」时间线（默认「正在关注」+ 最新）",
     "settings.filter.grok": "隐藏 Grok 推文",
     "settings.filter.suggested": "隐藏推荐内容",
@@ -1535,6 +1623,11 @@ ${handle}`.toLowerCase();
     "action.screenshot": "保存帖子截图",
     "action.copy": "复制正文",
     "action.copied": "已复制",
+    "action.copyFailed": "复制失败",
+    "action.readLater": "稍后读",
+    "action.savedReadLater": "已加入稍后读",
+    "action.copyText": "复制文本",
+    "action.copyLink": "复制链接",
     "action.downloading": "正在下载 {n} 个媒体…",
     "action.done": "完成",
     "action.failed": "失败",
@@ -1560,6 +1653,8 @@ ${handle}`.toLowerCase();
     "posts.filter.pinned": "Pinned",
     "posts.filter.quick": "Quick-gone",
     "posts.filter.note": "With note",
+    "posts.filter.readLater": "Read later",
+    "posts.hiddenStats": "{n} items hidden this session",
     "posts.sort.captured": "Recently captured",
     "posts.sort.viewed": "Recently viewed",
     "posts.sort.author": "By author",
@@ -1584,6 +1679,11 @@ ${handle}`.toLowerCase();
     "settings.reading.font.system": "System",
     "settings.reading.font.serif": "Serif",
     "settings.reading.contentWidth": "Text width",
+    "settings.reading.theme": "Page theme",
+    "settings.reading.theme.follow": "Follow X",
+    "settings.reading.theme.paper": "Paper (warm)",
+    "settings.reading.theme.oled": "OLED black",
+    "settings.reading.focus": "Focus mode",
     "settings.preset.reading": "Reading mode",
     "settings.preset.minimal": "Minimal mode",
     "settings.preset.default": "Default",
@@ -1611,6 +1711,11 @@ ${handle}`.toLowerCase();
     "settings.filter.whitelist": "Whitelist (one @handle per line)",
     "settings.filter.blockWords": "Block words (one per line)",
     "settings.filter.excludeWords": "Exclude words (hide on match)",
+    "settings.filter.retweets": "Retweets",
+    "settings.filter.quotes": "Quote tweets",
+    "settings.filter.highlight": "Highlight words (one per line)",
+    "settings.mode.show": "Show",
+    "settings.mode.hide": "Hide",
     "settings.filter.forYou": "Hide the For you timeline (default to Following)",
     "settings.filter.grok": "Hide Grok tweets",
     "settings.filter.suggested": "Hide suggested content",
@@ -1656,6 +1761,11 @@ ${handle}`.toLowerCase();
     "action.screenshot": "Save post screenshot",
     "action.copy": "Copy text",
     "action.copied": "Copied",
+    "action.copyFailed": "Copy failed",
+    "action.readLater": "Read later",
+    "action.savedReadLater": "Saved to read later",
+    "action.copyText": "Copy text",
+    "action.copyLink": "Copy link",
     "action.downloading": "Downloading {n} media…",
     "action.done": "Done",
     "action.failed": "Failed",
@@ -1687,6 +1797,7 @@ ${handle}`.toLowerCase();
     if (filter === "pinned" && !post.pinned) return false;
     if (filter === "quick" && !post.quickGone) return false;
     if (filter === "note" && !post.note) return false;
+    if (filter === "readLater" && !post.readLater) return false;
     if (!query) return true;
     const q = query.toLowerCase();
     return post.text.toLowerCase().includes(q) || post.author.toLowerCase().includes(q) || post.handle.toLowerCase().includes(q) || post.note.toLowerCase().includes(q);
@@ -1698,6 +1809,20 @@ ${handle}`.toLowerCase();
       return b.capturedAt - a.capturedAt;
     });
   }
+  function escapeRegExp(value) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  function highlightText(text) {
+    let html = escapeHtml(text);
+    const words = getSettings().filter.highlightWords;
+    for (const word of words) {
+      const w = word.trim();
+      if (!w) continue;
+      const re = new RegExp(escapeRegExp(escapeHtml(w)), "gi");
+      html = html.replace(re, (m) => `<mark class="omx-mark">${m}</mark>`);
+    }
+    return html;
+  }
   function itemElement(post, refresh) {
     const item = document.createElement("div");
     item.className = "omx-item";
@@ -1708,7 +1833,7 @@ ${handle}`.toLowerCase();
         <span class="omx-handle">@${escapeHtml(post.handle)}</span>
         <span class="omx-time">${formatRelativeTime(post.capturedAt)}</span>
       </div>
-      <p class="omx-text">${escapeHtml(post.text)}</p>
+      <p class="omx-text">${highlightText(post.text)}</p>
       ${post.note ? `<div class="omx-note">${escapeHtml(post.note)}</div>` : ""}
     </div>
     <div class="omx-item-actions">
@@ -1744,6 +1869,14 @@ ${handle}`.toLowerCase();
   }
   async function renderPostsView() {
     const wrap = document.createElement("div");
+    const totalHidden = Object.values(getHiddenStats()).reduce((a, b) => a + b, 0);
+    if (totalHidden > 0) {
+      const stat = document.createElement("div");
+      stat.className = "omx-row-hint";
+      stat.style.marginBottom = "6px";
+      stat.textContent = t("posts.hiddenStats", { n: totalHidden });
+      wrap.appendChild(stat);
+    }
     const list = document.createElement("div");
     const count = document.createElement("div");
     count.className = "omx-row-hint";
@@ -1763,7 +1896,8 @@ ${handle}`.toLowerCase();
       ["favorite", t("posts.filter.favorite")],
       ["pinned", t("posts.filter.pinned")],
       ["quick", t("posts.filter.quick")],
-      ["note", t("posts.filter.note")]
+      ["note", t("posts.filter.note")],
+      ["readLater", t("posts.filter.readLater")]
     ];
     for (const [key, label] of filterDefs) {
       const chip = document.createElement("button");
@@ -2060,13 +2194,13 @@ ${handle}`.toLowerCase();
     if (name === "reading") {
       saveSettings({
         ...cur,
-        reading: { fontSize: 16, lineHeight: 1.75, fontFamily: "system", contentWidth: 620 },
+        reading: { ...cur.reading, fontSize: 16, lineHeight: 1.75, fontFamily: "system", contentWidth: 620 },
         layout: { ...cur.layout, enabled: true, hideSidebar: true, hideMetrics: true }
       });
     } else {
       saveSettings({
         ...cur,
-        reading: { fontSize: 15, lineHeight: 1.6, fontFamily: "system", contentWidth: 600 },
+        reading: { ...cur.reading, fontSize: 15, lineHeight: 1.6, fontFamily: "system", contentWidth: 600 },
         layout: { ...cur.layout, enabled: true, hideSidebar: true, hideLeft: true, hideMetrics: true },
         filter: {
           ...cur.filter,
@@ -2252,7 +2386,13 @@ ${handle}`.toLowerCase();
         ["noto", "Noto Sans SC"],
         ["serif", t("settings.reading.font.serif")]
       ], (v) => patchSection("reading", { fontFamily: v })),
-      rangeRow(t("settings.reading.contentWidth"), s.reading.contentWidth, 420, 900, 10, (v) => `${v}px`, (v) => patchSection("reading", { contentWidth: v }))
+      rangeRow(t("settings.reading.contentWidth"), s.reading.contentWidth, 420, 900, 10, (v) => `${v}px`, (v) => patchSection("reading", { contentWidth: v })),
+      selectRow(t("settings.reading.theme"), s.reading.theme, [
+        ["follow", t("settings.reading.theme.follow")],
+        ["paper", t("settings.reading.theme.paper")],
+        ["oled", t("settings.reading.theme.oled")]
+      ], (v) => patchSection("reading", { theme: v })),
+      switchRow(t("settings.reading.focus"), s.reading.focusMode, (v) => patchSection("reading", { focusMode: v }))
     );
     const general = section(t("settings.section.general"));
     general.append(
@@ -2284,7 +2424,16 @@ ${handle}`.toLowerCase();
       ], (v) => patchSection("filter", { adultSpamLevel: v })),
       textAreaRow(t("settings.filter.whitelist"), s.filter.whitelist.join("\n"), (v) => patchSection("filter", { whitelist: v })),
       textAreaRow(t("settings.filter.blockWords"), s.filter.customBlockWords.join("\n"), (v) => patchSection("filter", { customBlockWords: v })),
-      textAreaRow(t("settings.filter.excludeWords"), s.filter.excludeWords.join("\n"), (v) => patchSection("filter", { excludeWords: v }))
+      textAreaRow(t("settings.filter.excludeWords"), s.filter.excludeWords.join("\n"), (v) => patchSection("filter", { excludeWords: v })),
+      selectRow(t("settings.filter.retweets"), s.filter.retweets, [
+        ["show", t("settings.mode.show")],
+        ["hide", t("settings.mode.hide")]
+      ], (v) => patchSection("filter", { retweets: v })),
+      selectRow(t("settings.filter.quotes"), s.filter.quoteTweets, [
+        ["show", t("settings.mode.show")],
+        ["hide", t("settings.mode.hide")]
+      ], (v) => patchSection("filter", { quoteTweets: v })),
+      textAreaRow(t("settings.filter.highlight"), s.filter.highlightWords.join("\n"), (v) => patchSection("filter", { highlightWords: v }))
     );
     const download = section(t("settings.section.download"));
     download.append(
@@ -3854,10 +4003,48 @@ ${handle}`.toLowerCase();
     });
     return btn;
   }
+  function articleMeta(article) {
+    const link = article.querySelector('a[href*="/status/"]');
+    const id = link?.href.match(/\/status\/(\d+)/)?.[1] || String(Date.now());
+    const nameNode = article.querySelector('[data-testid="User-Name"]');
+    const handle = nameNode?.innerText.match(/@([A-Za-z0-9_]+)/)?.[1] || "";
+    const text = article.querySelector('[data-testid="tweetText"]')?.innerText || "";
+    return { id, handle, text, url: link?.href || "" };
+  }
+  async function saveReadLater(article) {
+    const m = articleMeta(article);
+    await putPost({
+      id: m.id,
+      author: m.handle,
+      handle: m.handle,
+      text: m.text,
+      createdAt: Date.now(),
+      capturedAt: Date.now(),
+      source: "saved",
+      url: m.url,
+      media: [],
+      favorite: false,
+      pinned: false,
+      note: "",
+      readLater: true
+    });
+    toast(t("action.savedReadLater"));
+  }
+  function copyToClipboard(value) {
+    navigator.clipboard?.writeText(value).then(
+      () => toast(t("action.copied")),
+      () => toast(t("action.copyFailed"))
+    );
+  }
   function inject(article) {
     const settings = getSettings();
     const bar = article.querySelector('[role="group"]');
     if (!bar) return;
+    if (!article.querySelector("[data-omx-save]")) {
+      bar.appendChild(makeButton("data-omx-save", "⏱", t("action.readLater"), () => void saveReadLater(article)));
+      bar.appendChild(makeButton("data-omx-copytext", "⧉", t("action.copyText"), () => copyToClipboard(articleMeta(article).text)));
+      bar.appendChild(makeButton("data-omx-copylink", "🔗", t("action.copyLink"), () => copyToClipboard(articleMeta(article).url)));
+    }
     if (settings.download.enabled && !article.querySelector(`[${DOWNLOAD_ATTR}]`)) {
       bar.appendChild(
         makeButton(DOWNLOAD_ATTR, "⤓", t("action.download"), async () => {

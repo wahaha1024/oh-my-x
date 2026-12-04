@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.5.0
+// @version      0.6.0
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -38,6 +38,7 @@
     enabled: true,
     theme: "auto",
     language: "zh-CN",
+    hotkeys: false,
     badge: { left: -1, top: -1 },
     reading: {
       fontSize: 15,
@@ -46,6 +47,14 @@
       contentWidth: 600,
       theme: "follow",
       focusMode: false
+    },
+    appearance: {
+      customCss: "",
+      radius: 16,
+      density: "comfortable",
+      borders: true,
+      accent: "#1d9bf0",
+      avatar: "circle"
     },
     filter: {
       ads: true,
@@ -633,6 +642,27 @@ ${handle}`.toLowerCase();
 }
 .omx-note { margin-top: 4px; color: var(--omx-accent); font-size: 11px; }
 .omx-mark { background: rgba(240, 160, 75, .35); color: inherit; border-radius: 2px; padding: 0 1px; }
+
+.omx-backtop {
+  position: fixed;
+  right: 18px;
+  bottom: 150px;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--omx-line-strong);
+  background: var(--omx-surface);
+  color: var(--omx-accent);
+  font-size: 18px;
+  cursor: pointer;
+  opacity: .55;
+  box-shadow: 0 6px 20px rgba(0,0,0,.28);
+  z-index: 2147482999;
+  transition: opacity .15s ease;
+}
+.omx-backtop:hover { opacity: 1; }
 .omx-item-actions { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
 .omx-icon-btn {
   appearance: none;
@@ -963,6 +993,35 @@ ${handle}`.toLowerCase();
     style.textContent = css;
     (document.head || document.documentElement).appendChild(style);
   }
+  var APPEARANCE_STYLE_ID = "omx-appearance-style";
+  var CUSTOM_CSS_ID = "omx-custom-css";
+  function applyAppearance(a) {
+    const old = document.getElementById(APPEARANCE_STYLE_ID);
+    if (old) old.remove();
+    const css = `
+    :root { --omx-ui-accent: ${a.accent}; }
+    [data-testid="tweetPhoto"] img,
+    [data-testid="tweetPhoto"] video { border-radius: ${a.radius}px !important; }
+    ${a.density === "compact" ? '[data-testid="cellInnerDiv"] article { padding-top: 8px !important; padding-bottom: 8px !important; }' : ""}
+    ${a.borders ? "" : '[data-testid="cellInnerDiv"] { border-bottom: 0 !important; }'}
+    [data-testid="Tweet-User-Avatar"] img,
+    [data-testid="UserAvatar-Container"] img { border-radius: ${a.avatar === "rounded" ? "12px" : "50%"} !important; }
+    [data-testid="primaryColumn"] a[href]:not([role="link"]) { color: var(--omx-ui-accent); }
+    [data-testid="primaryColumn"] [role="tab"][aria-selected="true"] { color: var(--omx-ui-accent) !important; }
+  `;
+    const style = document.createElement("style");
+    style.id = APPEARANCE_STYLE_ID;
+    style.textContent = css;
+    (document.head || document.documentElement).appendChild(style);
+    const custom = document.getElementById(CUSTOM_CSS_ID);
+    if (custom) custom.remove();
+    if (a.customCss.trim()) {
+      const s = document.createElement("style");
+      s.id = CUSTOM_CSS_ID;
+      s.textContent = a.customCss;
+      (document.head || document.documentElement).appendChild(s);
+    }
+  }
 
   // src/core/utils.ts
   function throttle(fn, wait) {
@@ -1238,10 +1297,17 @@ ${handle}`.toLowerCase();
     });
   }
 
+  // src/features/appearance.ts
+  function startAppearance() {
+    applyAppearance(getSettings().appearance);
+    onSettingsChange((settings) => applyAppearance(settings.appearance));
+  }
+
   // src/core/store.ts
   var DB_NAME = "oh-my-x";
-  var DB_VERSION = 1;
+  var DB_VERSION = 2;
   var STORE_POSTS = "posts";
+  var STORE_DOWNLOADS = "downloads";
   var dbPromise = null;
   function openDb() {
     if (dbPromise) return dbPromise;
@@ -1253,6 +1319,9 @@ ${handle}`.toLowerCase();
           const store = db.createObjectStore(STORE_POSTS, { keyPath: "id" });
           store.createIndex("capturedAt", "capturedAt");
           store.createIndex("author", "author");
+        }
+        if (!db.objectStoreNames.contains(STORE_DOWNLOADS)) {
+          db.createObjectStore(STORE_DOWNLOADS, { keyPath: "url" });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -1300,6 +1369,15 @@ ${handle}`.toLowerCase();
         await deletePost(p.id);
       }
     }
+  }
+  async function recordDownload(url, postId, name) {
+    const db = await openDb();
+    await new Promise((resolve, reject) => {
+      const t2 = db.transaction(STORE_DOWNLOADS, "readwrite");
+      t2.objectStore(STORE_DOWNLOADS).put({ url, postId, name, at: Date.now() });
+      t2.oncomplete = () => resolve();
+      t2.onerror = () => reject(t2.error);
+    });
   }
   async function exportAll() {
     const all = await getAllPosts();
@@ -1534,7 +1612,19 @@ ${handle}`.toLowerCase();
     "posts.cleared": "记录已清空",
     "settings.section.general": "常规",
     "settings.section.reading": "阅读排版",
+    "settings.section.appearance": "外观",
+    "settings.appearance.density": "密度",
+    "settings.appearance.density.comfortable": "舒适",
+    "settings.appearance.density.compact": "紧凑",
+    "settings.appearance.borders": "显示分隔线",
+    "settings.appearance.radius": "图片圆角",
+    "settings.appearance.avatar": "头像形状",
+    "settings.appearance.avatar.circle": "圆形",
+    "settings.appearance.avatar.rounded": "圆角方形",
+    "settings.appearance.accent": "强调色",
+    "settings.appearance.customCss": "自定义 CSS",
     "settings.search": "搜索设置…",
+    "settings.hotkeys": "浏览快捷键（d 下载 / s 截图）",
     "settings.reading.fontSize": "正文字号",
     "settings.reading.lineHeight": "行高",
     "settings.reading.fontFamily": "正文字体",
@@ -1628,6 +1718,8 @@ ${handle}`.toLowerCase();
     "action.savedReadLater": "已加入稍后读",
     "action.copyText": "复制文本",
     "action.copyLink": "复制链接",
+    "action.backTop": "回到顶部",
+    "action.translate": "翻译",
     "action.downloading": "正在下载 {n} 个媒体…",
     "action.done": "完成",
     "action.failed": "失败",
@@ -1672,7 +1764,19 @@ ${handle}`.toLowerCase();
     "posts.cleared": "Records cleared",
     "settings.section.general": "General",
     "settings.section.reading": "Reading",
+    "settings.section.appearance": "Appearance",
+    "settings.appearance.density": "Density",
+    "settings.appearance.density.comfortable": "Comfortable",
+    "settings.appearance.density.compact": "Compact",
+    "settings.appearance.borders": "Show dividers",
+    "settings.appearance.radius": "Media radius",
+    "settings.appearance.avatar": "Avatar shape",
+    "settings.appearance.avatar.circle": "Circle",
+    "settings.appearance.avatar.rounded": "Rounded",
+    "settings.appearance.accent": "Accent color",
+    "settings.appearance.customCss": "Custom CSS",
     "settings.search": "Search settings…",
+    "settings.hotkeys": "Browsing hotkeys (d download / s screenshot)",
     "settings.reading.fontSize": "Text size",
     "settings.reading.lineHeight": "Line height",
     "settings.reading.fontFamily": "Text font",
@@ -1766,6 +1870,8 @@ ${handle}`.toLowerCase();
     "action.savedReadLater": "Saved to read later",
     "action.copyText": "Copy text",
     "action.copyLink": "Copy link",
+    "action.backTop": "Back to top",
+    "action.translate": "Translate",
     "action.downloading": "Downloading {n} media…",
     "action.done": "Done",
     "action.failed": "Failed",
@@ -2300,6 +2406,37 @@ ${handle}`.toLowerCase();
     wrap.append(labelEl, area);
     return wrap;
   }
+  function rawTextAreaRow(label, value, onChange) {
+    const wrap = document.createElement("div");
+    const labelEl = document.createElement("div");
+    labelEl.className = "omx-row-hint";
+    labelEl.textContent = label;
+    const area = document.createElement("textarea");
+    area.className = "omx-textarea";
+    area.value = value;
+    area.addEventListener("change", () => onChange(area.value));
+    wrap.append(labelEl, area);
+    return wrap;
+  }
+  function colorRow(label, value, onChange) {
+    const row = document.createElement("div");
+    row.className = "omx-row";
+    const labelEl = document.createElement("span");
+    labelEl.className = "omx-row-label";
+    labelEl.textContent = label;
+    const input = document.createElement("input");
+    input.type = "color";
+    input.value = value;
+    input.style.width = "40px";
+    input.style.height = "26px";
+    input.style.padding = "0";
+    input.style.border = "1px solid var(--omx-line)";
+    input.style.background = "transparent";
+    input.style.borderRadius = "4px";
+    input.addEventListener("change", () => onChange(input.value));
+    row.append(labelEl, input);
+    return row;
+  }
   function renderSettingsView() {
     const s = getSettings();
     const wrap = document.createElement("div");
@@ -2394,6 +2531,21 @@ ${handle}`.toLowerCase();
       ], (v) => patchSection("reading", { theme: v })),
       switchRow(t("settings.reading.focus"), s.reading.focusMode, (v) => patchSection("reading", { focusMode: v }))
     );
+    const appearance = section(t("settings.section.appearance"));
+    appearance.append(
+      selectRow(t("settings.appearance.density"), s.appearance.density, [
+        ["comfortable", t("settings.appearance.density.comfortable")],
+        ["compact", t("settings.appearance.density.compact")]
+      ], (v) => patchSection("appearance", { density: v })),
+      switchRow(t("settings.appearance.borders"), s.appearance.borders, (v) => patchSection("appearance", { borders: v })),
+      rangeRow(t("settings.appearance.radius"), s.appearance.radius, 0, 24, 1, (v) => `${v}px`, (v) => patchSection("appearance", { radius: v })),
+      selectRow(t("settings.appearance.avatar"), s.appearance.avatar, [
+        ["circle", t("settings.appearance.avatar.circle")],
+        ["rounded", t("settings.appearance.avatar.rounded")]
+      ], (v) => patchSection("appearance", { avatar: v })),
+      colorRow(t("settings.appearance.accent"), s.appearance.accent, (v) => patchSection("appearance", { accent: v })),
+      rawTextAreaRow(t("settings.appearance.customCss"), s.appearance.customCss, (v) => patchSection("appearance", { customCss: v }))
+    );
     const general = section(t("settings.section.general"));
     general.append(
       switchRow(t("settings.enabled"), s.enabled, (v) => updateSettings({ enabled: v })),
@@ -2408,7 +2560,8 @@ ${handle}`.toLowerCase();
       ], (v) => {
         updateSettings({ language: v });
         location.reload();
-      })
+      }),
+      switchRow(t("settings.hotkeys"), s.hotkeys, (v) => updateSettings({ hotkeys: v }))
     );
     const filter2 = section(t("settings.section.filter"));
     filter2.append(
@@ -2515,7 +2668,7 @@ ${handle}`.toLowerCase();
       resetSettings();
       location.reload();
     });
-    wrap.append(tools, general, reading, filter2, download, screenshot, posts, layout, reset);
+    wrap.append(tools, general, reading, appearance, filter2, download, screenshot, posts, layout, reset);
     return wrap;
   }
 
@@ -2722,7 +2875,19 @@ ${handle}`.toLowerCase();
       togglePanel();
     });
     root.append(panel, badge);
+    const backTop = document.createElement("button");
+    backTop.type = "button";
+    backTop.className = "omx-backtop";
+    backTop.textContent = "↑";
+    backTop.title = t("action.backTop");
+    backTop.setAttribute("aria-label", t("action.backTop"));
+    backTop.hidden = true;
+    backTop.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+    window.addEventListener("scroll", () => {
+      backTop.hidden = window.scrollY < 600;
+    }, { passive: true });
     document.body.appendChild(root);
+    document.body.appendChild(backTop);
     applyBadgePos();
     setTheme();
     renderTabs();
@@ -2816,8 +2981,10 @@ ${handle}`.toLowerCase();
     if (!settings.download.enabled) return 0;
     const items = mediaFromArticle(article);
     const jobs = buildJobs(article, items);
+    const postId = postIdOf(article);
     for (const job of jobs) {
       await saveUrl(job);
+      void recordDownload(job.url, postId, job.name);
     }
     return jobs.length;
   }
@@ -4044,6 +4211,16 @@ ${handle}`.toLowerCase();
       bar.appendChild(makeButton("data-omx-save", "⏱", t("action.readLater"), () => void saveReadLater(article)));
       bar.appendChild(makeButton("data-omx-copytext", "⧉", t("action.copyText"), () => copyToClipboard(articleMeta(article).text)));
       bar.appendChild(makeButton("data-omx-copylink", "🔗", t("action.copyLink"), () => copyToClipboard(articleMeta(article).url)));
+      bar.appendChild(
+        makeButton("data-omx-translate", "译", t("action.translate"), () => {
+          const text = articleMeta(article).text;
+          window.open(
+            `https://translate.google.com/?sl=auto&tl=zh-CN&text=${encodeURIComponent(text)}&op=translate`,
+            "_blank",
+            "noopener"
+          );
+        })
+      );
     }
     if (settings.download.enabled && !article.querySelector(`[${DOWNLOAD_ATTR}]`)) {
       bar.appendChild(
@@ -4068,6 +4245,33 @@ ${handle}`.toLowerCase();
         })
       );
     }
+  }
+  function startHotkeys() {
+    let last = null;
+    document.addEventListener(
+      "mouseover",
+      (event) => {
+        const article = event.target.closest?.('article[data-testid="tweet"]');
+        if (article) last = article;
+      },
+      true
+    );
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (!getSettings().hotkeys) return;
+        if (event.altKey || event.ctrlKey || event.metaKey || isTypingTarget(event.target)) return;
+        if (!last) return;
+        if (event.key === "d") {
+          event.preventDefault();
+          void downloadArticleMedia(last);
+        } else if (event.key === "s") {
+          event.preventDefault();
+          void captureArticle(last);
+        }
+      },
+      true
+    );
   }
   function startInlineButtons() {
     const scan2 = () => {
@@ -4118,8 +4322,10 @@ ${handle}`.toLowerCase();
     startPostCapture();
     startLayout();
     startReading();
+    startAppearance();
     startXTweaks();
     startInlineButtons();
+    startHotkeys();
     registerMenus();
     bindHotkey();
   }

@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.6.0
+// @version      0.7.0
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -77,6 +77,7 @@
       gifs: true,
       zip: false,
       longPressSelect: true,
+      lightbox: true,
       filenameTemplate: "{author}_{postId}_{index}",
       silent: false
     },
@@ -138,14 +139,14 @@
     try {
       if (typeof GM_setValue === "function") GM_setValue(STORAGE_KEY, next);
       else localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch (err) {
-      console.error("[Oh My X] failed to persist settings", err);
+    } catch (err2) {
+      console.error("[Oh My X] failed to persist settings", err2);
     }
     for (const fn of listeners) {
       try {
         fn(next);
-      } catch (err) {
-        console.error("[Oh My X] settings listener failed", err);
+      } catch (err2) {
+        console.error("[Oh My X] settings listener failed", err2);
       }
     }
   }
@@ -362,8 +363,8 @@ ${handle}`.toLowerCase();
       for (const sink of sinks) {
         try {
           sink(tweet);
-        } catch (err) {
-          console.error("[Oh My X] tweet sink failed", err);
+        } catch (err2) {
+          console.error("[Oh My X] tweet sink failed", err2);
         }
       }
     }
@@ -663,6 +664,35 @@ ${handle}`.toLowerCase();
   transition: opacity .15s ease;
 }
 .omx-backtop:hover { opacity: 1; }
+
+.omx-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483002;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: rgba(0, 0, 0, .92);
+  cursor: grab;
+}
+.omx-lightbox[hidden] { display: none; }
+.omx-lb-img {
+  max-width: 92vw;
+  max-height: 92vh;
+  user-select: none;
+  transition: transform .08s linear;
+}
+.omx-lb-hint {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 12px;
+  color: rgba(255, 255, 255, .7);
+  font-family: var(--omx-font);
+  pointer-events: none;
+}
 .omx-item-actions { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
 .omx-icon-btn {
   appearance: none;
@@ -1356,8 +1386,8 @@ ${handle}`.toLowerCase();
     if (all.length <= max) return;
     const removable = all.filter((p) => !p.pinned && !p.favorite).sort((a, b) => a.capturedAt - b.capturedAt);
     const overflow = all.length - max;
-    for (let i = 0; i < Math.min(overflow, removable.length); i += 1) {
-      await deletePost(removable[i].id);
+    for (let i2 = 0; i2 < Math.min(overflow, removable.length); i2 += 1) {
+      await deletePost(removable[i2].id);
     }
   }
   async function autoClean(days) {
@@ -1437,8 +1467,8 @@ ${handle}`.toLowerCase();
     for (const record of records) {
       try {
         await putPost(record);
-      } catch (err) {
-        console.error("[Oh My X] failed to store post", err);
+      } catch (err2) {
+        console.error("[Oh My X] failed to store post", err2);
       }
     }
     await trimPosts(settings.maxRecords);
@@ -1546,8 +1576,8 @@ ${handle}`.toLowerCase();
       if (!forYou) continue;
       forYou.setAttribute("data-omx-foryou", "1");
       if (forYou.getAttribute("aria-selected") === "true") {
-        const index = tabs.indexOf(forYou);
-        const next = tabs[index + 1] ?? tabs[index - 1];
+        const index2 = tabs.indexOf(forYou);
+        const next = tabs[index2 + 1] ?? tabs[index2 - 1];
         if (next && next !== forYou) next.click();
       }
       break;
@@ -1677,6 +1707,7 @@ ${handle}`.toLowerCase();
     "settings.download.gifs": "GIF",
     "settings.download.zip": "打包 ZIP",
     "settings.download.longPress": "长按选择媒体",
+    "settings.download.lightbox": "图片灯箱（缩放/拖拽/旋转）",
     "settings.download.template": "文件名模板",
     "settings.download.silent": "静默下载（不显示提示）",
     "settings.screenshot.enabled": "启用帖子截图",
@@ -1829,6 +1860,7 @@ ${handle}`.toLowerCase();
     "settings.download.gifs": "GIFs",
     "settings.download.zip": "Pack as ZIP",
     "settings.download.longPress": "Long-press to select media",
+    "settings.download.lightbox": "Image lightbox (zoom/drag/rotate)",
     "settings.download.template": "Filename template",
     "settings.download.silent": "Silent download",
     "settings.screenshot.enabled": "Enable post screenshot",
@@ -2092,8 +2124,8 @@ ${handle}`.toLowerCase();
         for (const post of shown) {
           list.appendChild(itemElement(post, () => void refresh()));
         }
-      } catch (err) {
-        console.error("[Oh My X] failed to load posts", err);
+      } catch (err2) {
+        console.error("[Oh My X] failed to load posts", err2);
         count.textContent = "";
         const empty = document.createElement("div");
         empty.className = "omx-empty";
@@ -2166,7 +2198,7 @@ ${handle}`.toLowerCase();
     const d2 = document.createElement("div");
     d2.className = "omx-divider";
     stage.append(left.el, d1, center.el, d2, right.el, gap.el);
-    let drag = null;
+    let drag2 = null;
     let pending2 = null;
     let saveTimer = null;
     function flashSave() {
@@ -2205,18 +2237,18 @@ ${handle}`.toLowerCase();
       const W = stage.clientWidth || 344;
       if (showRight) {
         const sum = (showLeft ? l : 0) + c + r || 1;
-        const scale = W / sum;
-        if (showLeft) left.el.style.flex = `0 0 ${(l * scale).toFixed(2)}px`;
-        center.el.style.flex = `0 0 ${(c * scale).toFixed(2)}px`;
-        right.el.style.flex = `0 0 ${(r * scale).toFixed(2)}px`;
+        const scale2 = W / sum;
+        if (showLeft) left.el.style.flex = `0 0 ${(l * scale2).toFixed(2)}px`;
+        center.el.style.flex = `0 0 ${(c * scale2).toFixed(2)}px`;
+        right.el.style.flex = `0 0 ${(r * scale2).toFixed(2)}px`;
         left.val.textContent = `${Math.round(l)}px`;
         center.val.textContent = `${Math.round(c)}px`;
         right.val.textContent = `${Math.round(r)}px`;
       } else {
         const sum = (showLeft ? l : 0) + c + MAX_RIGHT_GAP || 1;
-        const scale = W / sum;
-        if (showLeft) left.el.style.flex = `0 0 ${(l * scale).toFixed(2)}px`;
-        gap.el.style.flex = `0 0 ${(g * scale).toFixed(2)}px`;
+        const scale2 = W / sum;
+        if (showLeft) left.el.style.flex = `0 0 ${(l * scale2).toFixed(2)}px`;
+        gap.el.style.flex = `0 0 ${(g * scale2).toFixed(2)}px`;
         center.el.style.flex = "1 1 auto";
         left.val.textContent = `${Math.round(l)}px`;
         center.val.textContent = `${Math.round(c)}px`;
@@ -2227,7 +2259,7 @@ ${handle}`.toLowerCase();
       return (event) => {
         event.preventDefault();
         const s = getSettings().layout;
-        drag = {
+        drag2 = {
           which,
           startX: event.clientX,
           left: s.leftWidth,
@@ -2244,37 +2276,37 @@ ${handle}`.toLowerCase();
     d1.addEventListener("pointerdown", startDrag(1));
     d2.addEventListener("pointerdown", startDrag(2));
     stage.addEventListener("pointermove", (event) => {
-      if (!drag) return;
+      if (!drag2) return;
       const s = getSettings().layout;
       const showRight = !s.hideSidebar;
-      const dx = (event.clientX - drag.startX) / drag.scale;
-      if (Math.abs(event.clientX - drag.startX) > 4) drag.moved = true;
-      if (drag.which === 1) {
-        const pair = drag.left + drag.center;
-        const newLeft = clamp(drag.left + dx, MIN_LEFT, pair - MIN_CENTER);
-        drag.left = Math.round(newLeft);
-        drag.center = Math.round(pair - newLeft);
-        scheduleSave({ leftWidth: drag.left, centerWidth: drag.center });
-        render({ left: drag.left, center: drag.center, right: drag.right, gap: drag.gap });
+      const dx = (event.clientX - drag2.startX) / drag2.scale;
+      if (Math.abs(event.clientX - drag2.startX) > 4) drag2.moved = true;
+      if (drag2.which === 1) {
+        const pair = drag2.left + drag2.center;
+        const newLeft = clamp(drag2.left + dx, MIN_LEFT, pair - MIN_CENTER);
+        drag2.left = Math.round(newLeft);
+        drag2.center = Math.round(pair - newLeft);
+        scheduleSave({ leftWidth: drag2.left, centerWidth: drag2.center });
+        render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       } else if (showRight) {
-        const pair = drag.center + drag.right;
-        const newRight = clamp(drag.right - dx, MIN_RIGHT, pair - MIN_CENTER);
-        drag.right = Math.round(newRight);
-        drag.center = Math.round(pair - newRight);
-        scheduleSave({ centerWidth: drag.center, rightWidth: drag.right });
-        render({ left: drag.left, center: drag.center, right: drag.right, gap: drag.gap });
+        const pair = drag2.center + drag2.right;
+        const newRight = clamp(drag2.right - dx, MIN_RIGHT, pair - MIN_CENTER);
+        drag2.right = Math.round(newRight);
+        drag2.center = Math.round(pair - newRight);
+        scheduleSave({ centerWidth: drag2.center, rightWidth: drag2.right });
+        render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       } else {
         const rect = stage.getBoundingClientRect();
         const gapEditorPx = rect.right - event.clientX;
-        const gapPx = gapEditorPx / drag.scale;
-        drag.gap = Math.round(clamp(gapPx, 0, MAX_RIGHT_GAP));
-        scheduleSave({ rightGap: drag.gap });
-        render({ left: drag.left, center: drag.center, right: drag.right, gap: drag.gap });
+        const gapPx = gapEditorPx / drag2.scale;
+        drag2.gap = Math.round(clamp(gapPx, 0, MAX_RIGHT_GAP));
+        scheduleSave({ rightGap: drag2.gap });
+        render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       }
     });
     const endDrag = () => {
-      if (!drag) return;
-      drag = null;
+      if (!drag2) return;
+      drag2 = null;
       d1.classList.remove("is-dragging");
       d2.classList.remove("is-dragging");
       flashSave();
@@ -2283,7 +2315,7 @@ ${handle}`.toLowerCase();
     stage.addEventListener("pointerup", endDrag);
     stage.addEventListener("pointercancel", endDrag);
     onSettingsChange(() => {
-      if (!drag) render();
+      if (!drag2) render();
     });
     requestAnimationFrame(() => render());
     return wrap;
@@ -2346,7 +2378,7 @@ ${handle}`.toLowerCase();
     row.append(labelEl, sw);
     return row;
   }
-  function rangeRow(label, value, min, max, step, format, onChange) {
+  function rangeRow(label, value, min, max, step2, format, onChange) {
     const row = document.createElement("div");
     row.className = "omx-row";
     const labelEl = document.createElement("span");
@@ -2357,7 +2389,7 @@ ${handle}`.toLowerCase();
     input.className = "omx-range";
     input.min = String(min);
     input.max = String(max);
-    input.step = String(step);
+    input.step = String(step2);
     input.value = String(value);
     const out = document.createElement("span");
     out.className = "omx-range-value";
@@ -2595,6 +2627,7 @@ ${handle}`.toLowerCase();
       switchRow(t("settings.download.videos"), s.download.videos, (v) => patchSection("download", { videos: v })),
       switchRow(t("settings.download.gifs"), s.download.gifs, (v) => patchSection("download", { gifs: v })),
       switchRow(t("settings.download.longPress"), s.download.longPressSelect, (v) => patchSection("download", { longPressSelect: v })),
+      switchRow(t("settings.download.lightbox"), s.download.lightbox, (v) => patchSection("download", { lightbox: v })),
       switchRow(t("settings.download.silent"), s.download.silent, (v) => patchSection("download", { silent: v }))
     );
     const screenshot = section(t("settings.section.screenshot"));
@@ -2657,18 +2690,18 @@ ${handle}`.toLowerCase();
       switchRow(t("settings.layout.metrics"), s.layout.hideMetrics, (v) => patchSection("layout", { hideMetrics: v })),
       gapRow
     );
-    const reset = document.createElement("button");
-    reset.type = "button";
-    reset.className = "omx-btn";
-    reset.dataset.variant = "danger";
-    reset.textContent = t("settings.reset");
-    reset.style.marginTop = "6px";
-    reset.addEventListener("click", () => {
+    const reset2 = document.createElement("button");
+    reset2.type = "button";
+    reset2.className = "omx-btn";
+    reset2.dataset.variant = "danger";
+    reset2.textContent = t("settings.reset");
+    reset2.style.marginTop = "6px";
+    reset2.addEventListener("click", () => {
       if (!window.confirm(t("settings.reset"))) return;
       resetSettings();
       location.reload();
     });
-    wrap.append(tools, general, reading, appearance, filter2, download, screenshot, posts, layout, reset);
+    wrap.append(tools, general, reading, appearance, filter2, download, screenshot, posts, layout, reset2);
     return wrap;
   }
 
@@ -2805,14 +2838,14 @@ ${handle}`.toLowerCase();
     version.textContent = `v${typeof GM_info !== "undefined" && GM_info?.script?.version || "0.1.0"}`;
     const spacer = document.createElement("span");
     spacer.className = "omx-spacer";
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "omx-btn";
-    close.dataset.variant = "ghost";
-    close.textContent = "×";
-    close.setAttribute("aria-label", t("badge.close"));
-    close.addEventListener("click", () => togglePanel(false));
-    head.append(title, version, spacer, close);
+    const close2 = document.createElement("button");
+    close2.type = "button";
+    close2.className = "omx-btn";
+    close2.dataset.variant = "ghost";
+    close2.textContent = "×";
+    close2.setAttribute("aria-label", t("badge.close"));
+    close2.addEventListener("click", () => togglePanel(false));
+    head.append(title, version, spacer, close2);
     tabsEl = document.createElement("div");
     tabsEl.className = "omx-tabs";
     tabsEl.setAttribute("role", "tablist");
@@ -2825,13 +2858,13 @@ ${handle}`.toLowerCase();
     badge.textContent = "X";
     badge.title = t("badge.open");
     badge.setAttribute("aria-label", t("badge.open"));
-    let drag = null;
+    let drag2 = null;
     let suppressClick = false;
     badge.addEventListener("pointerdown", (event) => {
       if (event.pointerType === "mouse" && event.button !== 0) return;
       if (!root) return;
       const r = root.getBoundingClientRect();
-      drag = { startX: event.clientX, startY: event.clientY, left: r.left, top: r.top, moved: false };
+      drag2 = { startX: event.clientX, startY: event.clientY, left: r.left, top: r.top, moved: false };
       try {
         badge.setPointerCapture(event.pointerId);
       } catch {
@@ -2839,22 +2872,22 @@ ${handle}`.toLowerCase();
       badge.classList.add("omx-dragging");
     });
     badge.addEventListener("pointermove", (event) => {
-      if (!drag || !root) return;
-      const dx = event.clientX - drag.startX;
-      const dy = event.clientY - drag.startY;
-      if (!drag.moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
-      drag.moved = true;
-      const left = clamp(drag.left + dx, 4, window.innerWidth - 48);
-      const top = clamp(drag.top + dy, 4, window.innerHeight - 48);
+      if (!drag2 || !root) return;
+      const dx = event.clientX - drag2.startX;
+      const dy = event.clientY - drag2.startY;
+      if (!drag2.moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+      drag2.moved = true;
+      const left = clamp(drag2.left + dx, 4, window.innerWidth - 48);
+      const top = clamp(drag2.top + dy, 4, window.innerHeight - 48);
       root.style.left = `${left}px`;
       root.style.top = `${top}px`;
       root.style.right = "";
       root.style.bottom = "";
     });
     const endDrag = () => {
-      if (!drag) return;
+      if (!drag2) return;
       badge.classList.remove("omx-dragging");
-      if (drag.moved && root) {
+      if (drag2.moved && root) {
         suppressClick = true;
         patchSection("badge", {
           left: Math.round(parseFloat(root.style.left)),
@@ -2862,7 +2895,7 @@ ${handle}`.toLowerCase();
         });
         positionPanel();
       }
-      drag = null;
+      drag2 = null;
     };
     badge.addEventListener("pointerup", endDrag);
     badge.addEventListener("pointercancel", endDrag);
@@ -2896,6 +2929,713 @@ ${handle}`.toLowerCase();
     installHealthCheck();
   }
 
+  // node_modules/fflate/esm/browser.js
+  var u8 = Uint8Array;
+  var u16 = Uint16Array;
+  var i32 = Int32Array;
+  var fleb = new u8([
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    1,
+    1,
+    2,
+    2,
+    2,
+    2,
+    3,
+    3,
+    3,
+    3,
+    4,
+    4,
+    4,
+    4,
+    5,
+    5,
+    5,
+    5,
+    0,
+    /* unused */
+    0,
+    0,
+    /* impossible */
+    0
+  ]);
+  var fdeb = new u8([
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    2,
+    2,
+    3,
+    3,
+    4,
+    4,
+    5,
+    5,
+    6,
+    6,
+    7,
+    7,
+    8,
+    8,
+    9,
+    9,
+    10,
+    10,
+    11,
+    11,
+    12,
+    12,
+    13,
+    13,
+    /* unused */
+    0,
+    0
+  ]);
+  var clim = new u8([16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]);
+  var freb = function(eb, start2) {
+    var b = new u16(31);
+    for (var i2 = 0; i2 < 31; ++i2) {
+      b[i2] = start2 += 1 << eb[i2 - 1];
+    }
+    var r = new i32(b[30]);
+    for (var i2 = 1; i2 < 30; ++i2) {
+      for (var j = b[i2]; j < b[i2 + 1]; ++j) {
+        r[j] = j - b[i2] << 5 | i2;
+      }
+    }
+    return { b, r };
+  };
+  var _a = freb(fleb, 2);
+  var fl = _a.b;
+  var revfl = _a.r;
+  fl[28] = 258, revfl[258] = 28;
+  var _b = freb(fdeb, 0);
+  var fd = _b.b;
+  var revfd = _b.r;
+  var rev = new u16(32768);
+  for (i = 0; i < 32768; ++i) {
+    x = (i & 43690) >> 1 | (i & 21845) << 1;
+    x = (x & 52428) >> 2 | (x & 13107) << 2;
+    x = (x & 61680) >> 4 | (x & 3855) << 4;
+    rev[i] = ((x & 65280) >> 8 | (x & 255) << 8) >> 1;
+  }
+  var x;
+  var i;
+  var hMap = (function(cd, mb, r) {
+    var s = cd.length;
+    var i2 = 0;
+    var l = new u16(mb);
+    for (; i2 < s; ++i2) {
+      if (cd[i2])
+        ++l[cd[i2] - 1];
+    }
+    var le = new u16(mb);
+    for (i2 = 1; i2 < mb; ++i2) {
+      le[i2] = le[i2 - 1] + l[i2 - 1] << 1;
+    }
+    var co;
+    if (r) {
+      co = new u16(1 << mb);
+      var rvb = 15 - mb;
+      for (i2 = 0; i2 < s; ++i2) {
+        if (cd[i2]) {
+          var sv = i2 << 4 | cd[i2];
+          var r_1 = mb - cd[i2];
+          var v = le[cd[i2] - 1]++ << r_1;
+          for (var m = v | (1 << r_1) - 1; v <= m; ++v) {
+            co[rev[v] >> rvb] = sv;
+          }
+        }
+      }
+    } else {
+      co = new u16(s);
+      for (i2 = 0; i2 < s; ++i2) {
+        if (cd[i2]) {
+          co[i2] = rev[le[cd[i2] - 1]++] >> 15 - cd[i2];
+        }
+      }
+    }
+    return co;
+  });
+  var flt = new u8(288);
+  for (i = 0; i < 144; ++i)
+    flt[i] = 8;
+  var i;
+  for (i = 144; i < 256; ++i)
+    flt[i] = 9;
+  var i;
+  for (i = 256; i < 280; ++i)
+    flt[i] = 7;
+  var i;
+  for (i = 280; i < 288; ++i)
+    flt[i] = 8;
+  var i;
+  var fdt = new u8(32);
+  for (i = 0; i < 32; ++i)
+    fdt[i] = 5;
+  var i;
+  var flm = /* @__PURE__ */ hMap(flt, 9, 0);
+  var fdm = /* @__PURE__ */ hMap(fdt, 5, 0);
+  var shft = function(p) {
+    return (p + 7) / 8 | 0;
+  };
+  var slc = function(v, s, e) {
+    if (s == null || s < 0)
+      s = 0;
+    if (e == null || e > v.length)
+      e = v.length;
+    return new u8(v.subarray(s, e));
+  };
+  var ec = [
+    "unexpected EOF",
+    "invalid block type",
+    "invalid length/literal",
+    "invalid distance",
+    "stream finished",
+    "no stream handler",
+    ,
+    // determined by compression function
+    "no callback",
+    "invalid UTF-8 data",
+    "extra field too long",
+    "date not in range 1980-2099",
+    "filename too long",
+    "stream finishing",
+    "invalid zip data"
+    // determined by unknown compression method
+  ];
+  var err = function(ind, msg, nt) {
+    var e = new Error(msg || ec[ind]);
+    e.code = ind;
+    if (Error.captureStackTrace)
+      Error.captureStackTrace(e, err);
+    if (!nt)
+      throw e;
+    return e;
+  };
+  var wbits = function(d, p, v) {
+    v <<= p & 7;
+    var o = p / 8 | 0;
+    d[o] |= v;
+    d[o + 1] |= v >> 8;
+  };
+  var wbits16 = function(d, p, v) {
+    v <<= p & 7;
+    var o = p / 8 | 0;
+    d[o] |= v;
+    d[o + 1] |= v >> 8;
+    d[o + 2] |= v >> 16;
+  };
+  var hTree = function(d, mb) {
+    var t2 = [];
+    for (var i2 = 0; i2 < d.length; ++i2) {
+      if (d[i2])
+        t2.push({ s: i2, f: d[i2] });
+    }
+    var s = t2.length;
+    var t22 = t2.slice();
+    if (!s)
+      return { t: et, l: 0 };
+    if (s == 1) {
+      var v = new u8(t2[0].s + 1);
+      v[t2[0].s] = 1;
+      return { t: v, l: 1 };
+    }
+    t2.sort(function(a, b) {
+      return a.f - b.f;
+    });
+    t2.push({ s: -1, f: 25001 });
+    var l = t2[0], r = t2[1], i0 = 0, i1 = 1, i22 = 2;
+    t2[0] = { s: -1, f: l.f + r.f, l, r };
+    while (i1 != s - 1) {
+      l = t2[t2[i0].f < t2[i22].f ? i0++ : i22++];
+      r = t2[i0 != i1 && t2[i0].f < t2[i22].f ? i0++ : i22++];
+      t2[i1++] = { s: -1, f: l.f + r.f, l, r };
+    }
+    var maxSym = t22[0].s;
+    for (var i2 = 1; i2 < s; ++i2) {
+      if (t22[i2].s > maxSym)
+        maxSym = t22[i2].s;
+    }
+    var tr = new u16(maxSym + 1);
+    var mbt = ln(t2[i1 - 1], tr, 0);
+    if (mbt > mb) {
+      var i2 = 0, dt = 0;
+      var lft = mbt - mb, cst = 1 << lft;
+      t22.sort(function(a, b) {
+        return tr[b.s] - tr[a.s] || a.f - b.f;
+      });
+      for (; i2 < s; ++i2) {
+        var i2_1 = t22[i2].s;
+        if (tr[i2_1] > mb) {
+          dt += cst - (1 << mbt - tr[i2_1]);
+          tr[i2_1] = mb;
+        } else
+          break;
+      }
+      dt >>= lft;
+      while (dt > 0) {
+        var i2_2 = t22[i2].s;
+        if (tr[i2_2] < mb)
+          dt -= 1 << mb - tr[i2_2]++ - 1;
+        else
+          ++i2;
+      }
+      for (; i2 >= 0 && dt; --i2) {
+        var i2_3 = t22[i2].s;
+        if (tr[i2_3] == mb) {
+          --tr[i2_3];
+          ++dt;
+        }
+      }
+      mbt = mb;
+    }
+    return { t: new u8(tr), l: mbt };
+  };
+  var ln = function(n, l, d) {
+    return n.s == -1 ? Math.max(ln(n.l, l, d + 1), ln(n.r, l, d + 1)) : l[n.s] = d;
+  };
+  var lc = function(c) {
+    var s = c.length;
+    while (s && !c[--s])
+      ;
+    var cl = new u16(++s);
+    var cli = 0, cln = c[0], cls = 1;
+    var w = function(v) {
+      cl[cli++] = v;
+    };
+    for (var i2 = 1; i2 <= s; ++i2) {
+      if (c[i2] == cln && i2 != s)
+        ++cls;
+      else {
+        if (!cln && cls > 2) {
+          for (; cls > 138; cls -= 138)
+            w(32754);
+          if (cls > 2) {
+            w(cls > 10 ? cls - 11 << 5 | 28690 : cls - 3 << 5 | 12305);
+            cls = 0;
+          }
+        } else if (cls > 3) {
+          w(cln), --cls;
+          for (; cls > 6; cls -= 6)
+            w(8304);
+          if (cls > 2)
+            w(cls - 3 << 5 | 8208), cls = 0;
+        }
+        while (cls--)
+          w(cln);
+        cls = 1;
+        cln = c[i2];
+      }
+    }
+    return { c: cl.subarray(0, cli), n: s };
+  };
+  var clen = function(cf, cl) {
+    var l = 0;
+    for (var i2 = 0; i2 < cl.length; ++i2)
+      l += cf[i2] * cl[i2];
+    return l;
+  };
+  var wfblk = function(out, pos, dat) {
+    var s = dat.length;
+    var o = shft(pos + 2);
+    out[o] = s & 255;
+    out[o + 1] = s >> 8;
+    out[o + 2] = out[o] ^ 255;
+    out[o + 3] = out[o + 1] ^ 255;
+    for (var i2 = 0; i2 < s; ++i2)
+      out[o + i2 + 4] = dat[i2];
+    return (o + 4 + s) * 8;
+  };
+  var wblk = function(dat, out, final, syms, lf, df, eb, li, bs, bl, p) {
+    wbits(out, p++, final);
+    ++lf[256];
+    var _a2 = hTree(lf, 15), dlt = _a2.t, mlb = _a2.l;
+    var _b2 = hTree(df, 15), ddt = _b2.t, mdb = _b2.l;
+    var _c = lc(dlt), lclt = _c.c, nlc = _c.n;
+    var _d = lc(ddt), lcdt = _d.c, ndc = _d.n;
+    var lcfreq = new u16(19);
+    for (var i2 = 0; i2 < lclt.length; ++i2)
+      ++lcfreq[lclt[i2] & 31];
+    for (var i2 = 0; i2 < lcdt.length; ++i2)
+      ++lcfreq[lcdt[i2] & 31];
+    var _e = hTree(lcfreq, 7), lct = _e.t, mlcb = _e.l;
+    var nlcc = 19;
+    for (; nlcc > 4 && !lct[clim[nlcc - 1]]; --nlcc)
+      ;
+    var flen = bl + 5 << 3;
+    var ftlen = clen(lf, flt) + clen(df, fdt) + eb;
+    var dtlen = clen(lf, dlt) + clen(df, ddt) + eb + 14 + 3 * nlcc + clen(lcfreq, lct) + 2 * lcfreq[16] + 3 * lcfreq[17] + 7 * lcfreq[18];
+    if (bs >= 0 && flen <= ftlen && flen <= dtlen)
+      return wfblk(out, p, dat.subarray(bs, bs + bl));
+    var lm, ll, dm, dl;
+    wbits(out, p, 1 + (dtlen < ftlen)), p += 2;
+    if (dtlen < ftlen) {
+      lm = hMap(dlt, mlb, 0), ll = dlt, dm = hMap(ddt, mdb, 0), dl = ddt;
+      var llm = hMap(lct, mlcb, 0);
+      wbits(out, p, nlc - 257);
+      wbits(out, p + 5, ndc - 1);
+      wbits(out, p + 10, nlcc - 4);
+      p += 14;
+      for (var i2 = 0; i2 < nlcc; ++i2)
+        wbits(out, p + 3 * i2, lct[clim[i2]]);
+      p += 3 * nlcc;
+      var lcts = [lclt, lcdt];
+      for (var it = 0; it < 2; ++it) {
+        var clct = lcts[it];
+        for (var i2 = 0; i2 < clct.length; ++i2) {
+          var len = clct[i2] & 31;
+          wbits(out, p, llm[len]), p += lct[len];
+          if (len > 15)
+            wbits(out, p, clct[i2] >> 5 & 127), p += clct[i2] >> 12;
+        }
+      }
+    } else {
+      lm = flm, ll = flt, dm = fdm, dl = fdt;
+    }
+    for (var i2 = 0; i2 < li; ++i2) {
+      var sym = syms[i2];
+      if (sym > 255) {
+        var len = sym >> 18 & 31;
+        wbits16(out, p, lm[len + 257]), p += ll[len + 257];
+        if (len > 7)
+          wbits(out, p, sym >> 23 & 31), p += fleb[len];
+        var dst = sym & 31;
+        wbits16(out, p, dm[dst]), p += dl[dst];
+        if (dst > 3)
+          wbits16(out, p, sym >> 5 & 8191), p += fdeb[dst];
+      } else {
+        wbits16(out, p, lm[sym]), p += ll[sym];
+      }
+    }
+    wbits16(out, p, lm[256]);
+    return p + ll[256];
+  };
+  var deo = /* @__PURE__ */ new i32([65540, 131080, 131088, 131104, 262176, 1048704, 1048832, 2114560, 2117632]);
+  var et = /* @__PURE__ */ new u8(0);
+  var dflt = function(dat, lvl, plvl, pre, post, st) {
+    var s = st.z || dat.length;
+    var o = new u8(pre + s + 5 * (1 + Math.ceil(s / 7e3)) + post);
+    var w = o.subarray(pre, o.length - post);
+    var lst = st.l;
+    var pos = (st.r || 0) & 7;
+    if (lvl) {
+      if (pos)
+        w[0] = st.r >> 3;
+      var opt = deo[lvl - 1];
+      var n = opt >> 13, c = opt & 8191;
+      var msk_1 = (1 << plvl) - 1;
+      var prev = st.p || new u16(32768), head = st.h || new u16(msk_1 + 1);
+      var bs1_1 = Math.ceil(plvl / 3), bs2_1 = 2 * bs1_1;
+      var hsh = function(i3) {
+        return (dat[i3] ^ dat[i3 + 1] << bs1_1 ^ dat[i3 + 2] << bs2_1) & msk_1;
+      };
+      var syms = new i32(25e3);
+      var lf = new u16(288), df = new u16(32);
+      var lc_1 = 0, eb = 0, i2 = st.i || 0, li = 0, wi = st.w || 0, bs = 0;
+      for (; i2 + 2 < s; ++i2) {
+        var hv = hsh(i2);
+        var imod = i2 & 32767, pimod = head[hv];
+        prev[imod] = pimod;
+        head[hv] = imod;
+        if (wi <= i2) {
+          var rem = s - i2;
+          if ((lc_1 > 7e3 || li > 24576) && (rem > 423 || !lst)) {
+            pos = wblk(dat, w, 0, syms, lf, df, eb, li, bs, i2 - bs, pos);
+            li = lc_1 = eb = 0, bs = i2;
+            for (var j = 0; j < 286; ++j)
+              lf[j] = 0;
+            for (var j = 0; j < 30; ++j)
+              df[j] = 0;
+          }
+          var l = 2, d = 0, ch_1 = c, dif = imod - pimod & 32767;
+          if (rem > 2 && hv == hsh(i2 - dif)) {
+            var maxn = Math.min(n, rem) - 1;
+            var maxd = Math.min(32767, i2);
+            var ml = Math.min(258, rem);
+            while (dif <= maxd && --ch_1 && imod != pimod) {
+              if (dat[i2 + l] == dat[i2 + l - dif]) {
+                var nl = 0;
+                for (; nl < ml && dat[i2 + nl] == dat[i2 + nl - dif]; ++nl)
+                  ;
+                if (nl > l) {
+                  l = nl, d = dif;
+                  if (nl > maxn)
+                    break;
+                  var mmd = Math.min(dif, nl - 2);
+                  var md = 0;
+                  for (var j = 0; j < mmd; ++j) {
+                    var ti = i2 - dif + j & 32767;
+                    var pti = prev[ti];
+                    var cd = ti - pti & 32767;
+                    if (cd > md)
+                      md = cd, pimod = ti;
+                  }
+                }
+              }
+              imod = pimod, pimod = prev[imod];
+              dif += imod - pimod & 32767;
+            }
+          }
+          if (d) {
+            syms[li++] = 268435456 | revfl[l] << 18 | revfd[d];
+            var lin = revfl[l] & 31, din = revfd[d] & 31;
+            eb += fleb[lin] + fdeb[din];
+            ++lf[257 + lin];
+            ++df[din];
+            wi = i2 + l;
+            ++lc_1;
+          } else {
+            syms[li++] = dat[i2];
+            ++lf[dat[i2]];
+          }
+        }
+      }
+      for (i2 = Math.max(i2, wi); i2 < s; ++i2) {
+        syms[li++] = dat[i2];
+        ++lf[dat[i2]];
+      }
+      pos = wblk(dat, w, lst, syms, lf, df, eb, li, bs, i2 - bs, pos);
+      if (!lst) {
+        st.r = pos & 7 | w[pos / 8 | 0] << 3;
+        pos -= 7;
+        st.h = head, st.p = prev, st.i = i2, st.w = wi;
+      }
+    } else {
+      for (var i2 = st.w || 0; i2 < s + lst; i2 += 65535) {
+        var e = i2 + 65535;
+        if (e >= s) {
+          w[pos / 8 | 0] = lst;
+          e = s;
+        }
+        pos = wfblk(w, pos + 1, dat.subarray(i2, e));
+      }
+      st.i = s;
+    }
+    return slc(o, 0, pre + shft(pos) + post);
+  };
+  var crct = /* @__PURE__ */ (function() {
+    var t2 = new Int32Array(256);
+    for (var i2 = 0; i2 < 256; ++i2) {
+      var c = i2, k = 9;
+      while (--k)
+        c = (c & 1 && -306674912) ^ c >>> 1;
+      t2[i2] = c;
+    }
+    return t2;
+  })();
+  var crc = function() {
+    var c = -1;
+    return {
+      p: function(d) {
+        var cr = c;
+        for (var i2 = 0; i2 < d.length; ++i2)
+          cr = crct[cr & 255 ^ d[i2]] ^ cr >>> 8;
+        c = cr;
+      },
+      d: function() {
+        return ~c;
+      }
+    };
+  };
+  var dopt = function(dat, opt, pre, post, st) {
+    if (!st) {
+      st = { l: 1 };
+      if (opt.dictionary) {
+        var dict = opt.dictionary.subarray(-32768);
+        var newDat = new u8(dict.length + dat.length);
+        newDat.set(dict);
+        newDat.set(dat, dict.length);
+        dat = newDat;
+        st.w = dict.length;
+      }
+    }
+    return dflt(dat, opt.level == null ? 6 : opt.level, opt.mem == null ? st.l ? Math.ceil(Math.max(8, Math.min(13, Math.log(dat.length))) * 1.5) : 20 : 12 + opt.mem, pre, post, st);
+  };
+  var mrg = function(a, b) {
+    var o = {};
+    for (var k in a)
+      o[k] = a[k];
+    for (var k in b)
+      o[k] = b[k];
+    return o;
+  };
+  var wbytes = function(d, b, v) {
+    for (; v; ++b)
+      d[b] = v, v >>>= 8;
+  };
+  function deflateSync(data, opts) {
+    return dopt(data, opts || {}, 0, 0);
+  }
+  var fltn = function(d, p, t2, o) {
+    for (var k in d) {
+      var val = d[k], n = p + k, op = o;
+      if (Array.isArray(val))
+        op = mrg(o, val[1]), val = val[0];
+      if (ArrayBuffer.isView(val))
+        t2[n] = [val, op];
+      else {
+        t2[n += "/"] = [new u8(0), op];
+        fltn(val, n, t2, o);
+      }
+    }
+  };
+  var te = typeof TextEncoder != "undefined" && /* @__PURE__ */ new TextEncoder();
+  var td = typeof TextDecoder != "undefined" && /* @__PURE__ */ new TextDecoder();
+  var tds = 0;
+  try {
+    td.decode(et, { stream: true });
+    tds = 1;
+  } catch (e) {
+  }
+  function strToU8(str, latin1) {
+    if (latin1) {
+      var ar_1 = new u8(str.length);
+      for (var i2 = 0; i2 < str.length; ++i2)
+        ar_1[i2] = str.charCodeAt(i2);
+      return ar_1;
+    }
+    if (te)
+      return te.encode(str);
+    var l = str.length;
+    var ar = new u8(str.length + (str.length >> 1));
+    var ai = 0;
+    var w = function(v) {
+      ar[ai++] = v;
+    };
+    for (var i2 = 0; i2 < l; ++i2) {
+      if (ai + 5 > ar.length) {
+        var n = new u8(ai + 8 + (l - i2 << 1));
+        n.set(ar);
+        ar = n;
+      }
+      var c = str.charCodeAt(i2);
+      if (c < 128 || latin1)
+        w(c);
+      else if (c < 2048)
+        w(192 | c >> 6), w(128 | c & 63);
+      else if (c > 55295 && c < 57344)
+        c = 65536 + (c & 1023 << 10) | str.charCodeAt(++i2) & 1023, w(240 | c >> 18), w(128 | c >> 12 & 63), w(128 | c >> 6 & 63), w(128 | c & 63);
+      else
+        w(224 | c >> 12), w(128 | c >> 6 & 63), w(128 | c & 63);
+    }
+    return slc(ar, 0, ai);
+  }
+  var exfl = function(ex) {
+    var le = 0;
+    if (ex) {
+      for (var k in ex) {
+        var l = ex[k].length;
+        if (l > 65535)
+          err(9);
+        le += l + 4;
+      }
+    }
+    return le;
+  };
+  var wzh = function(d, b, f, fn, u, c, ce, co) {
+    var fl2 = fn.length, ex = f.extra, col = co && co.length;
+    var exl = exfl(ex);
+    wbytes(d, b, ce != null ? 33639248 : 67324752), b += 4;
+    if (ce != null)
+      d[b++] = 20, d[b++] = f.os;
+    d[b] = 20, b += 2;
+    d[b++] = f.flag << 1 | (c < 0 && 8), d[b++] = u && 8;
+    d[b++] = f.compression & 255, d[b++] = f.compression >> 8;
+    var dt = new Date(f.mtime == null ? Date.now() : f.mtime), y = dt.getFullYear() - 1980;
+    if (y < 0 || y > 119)
+      err(10);
+    wbytes(d, b, y << 25 | dt.getMonth() + 1 << 21 | dt.getDate() << 16 | dt.getHours() << 11 | dt.getMinutes() << 5 | dt.getSeconds() >> 1), b += 4;
+    if (c != -1) {
+      wbytes(d, b, f.crc);
+      wbytes(d, b + 4, c < 0 ? -c - 2 : c);
+      wbytes(d, b + 8, f.size);
+    }
+    wbytes(d, b + 12, fl2);
+    wbytes(d, b + 14, exl), b += 16;
+    if (ce != null) {
+      wbytes(d, b, col);
+      wbytes(d, b + 6, f.attrs);
+      wbytes(d, b + 10, ce), b += 14;
+    }
+    d.set(fn, b);
+    b += fl2;
+    if (exl) {
+      for (var k in ex) {
+        var exf = ex[k], l = exf.length;
+        wbytes(d, b, +k);
+        wbytes(d, b + 2, l);
+        d.set(exf, b + 4), b += 4 + l;
+      }
+    }
+    if (col)
+      d.set(co, b), b += col;
+    return b;
+  };
+  var wzf = function(o, b, c, d, e) {
+    wbytes(o, b, 101010256);
+    wbytes(o, b + 8, c);
+    wbytes(o, b + 10, c);
+    wbytes(o, b + 12, d);
+    wbytes(o, b + 16, e);
+  };
+  function zipSync(data, opts) {
+    if (!opts)
+      opts = {};
+    var r = {};
+    var files = [];
+    fltn(data, "", r, opts);
+    var o = 0;
+    var tot = 0;
+    for (var fn in r) {
+      var _a2 = r[fn], file = _a2[0], p = _a2[1];
+      var compression = p.level == 0 ? 0 : 8;
+      var f = strToU8(fn), s = f.length;
+      var com = p.comment, m = com && strToU8(com), ms = m && m.length;
+      var exl = exfl(p.extra);
+      if (s > 65535)
+        err(11);
+      var d = compression ? deflateSync(file, p) : file, l = d.length;
+      var c = crc();
+      c.p(file);
+      files.push(mrg(p, {
+        size: file.length,
+        crc: c.d(),
+        c: d,
+        f,
+        m,
+        u: s != fn.length || m && com.length != ms,
+        o,
+        compression
+      }));
+      o += 30 + s + exl + l;
+      tot += 76 + 2 * (s + exl) + (ms || 0) + l;
+    }
+    var out = new u8(tot + 22), oe = o, cdl = tot - o;
+    for (var i2 = 0; i2 < files.length; ++i2) {
+      var f = files[i2];
+      wzh(out, f.o, f, f.f, f.u, f.c.length);
+      var badd = 30 + f.f.length + exfl(f.extra);
+      out.set(f.c, f.o + badd);
+      wzh(out, o, f, f.f, f.u, f.c.length, f.o, f.m), o += 16 + badd + (f.m ? f.m.length : 0);
+    }
+    wzf(out, o, files.length, cdl, oe);
+    return out;
+  }
+
   // src/features/download.ts
   function absolute(url) {
     try {
@@ -2907,12 +3647,12 @@ ${handle}`.toLowerCase();
   function mediaFromArticle(article) {
     const out = [];
     const photos = article.querySelectorAll('[data-testid="tweetPhoto"] img');
-    photos.forEach((img, index) => {
+    photos.forEach((img, index2) => {
       const src = img.src;
       if (!src) return;
       const high = src.replace(/[?&]name=[^&]+/, "?name=orig").replace(/&name=[^&]+/, "&name=orig");
       out.push({ kind: "image", url: absolute(high), thumb: src, ext: "jpg" });
-      void index;
+      void index2;
     });
     const videos = article.querySelectorAll("video");
     videos.forEach((video) => {
@@ -2937,11 +3677,11 @@ ${handle}`.toLowerCase();
     const allowed = items.filter(
       (m) => m.kind === "image" ? settings.images : m.kind === "video" ? settings.videos : settings.gifs
     );
-    return allowed.map((item, index) => {
+    return allowed.map((item, index2) => {
       const base = renderFilename(settings.filenameTemplate, {
         author,
         postId,
-        index: index + 1,
+        index: index2 + 1,
         kind: item.kind,
         date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)
       });
@@ -2966,6 +3706,35 @@ ${handle}`.toLowerCase();
       resolve();
     });
   }
+  function fetchArrayBuffer(url) {
+    return new Promise((resolve) => {
+      if (typeof GM_xmlhttpRequest !== "function") {
+        resolve(null);
+        return;
+      }
+      GM_xmlhttpRequest({
+        method: "GET",
+        url,
+        responseType: "arraybuffer",
+        onload: (res) => {
+          try {
+            resolve(new Uint8Array(res.response));
+          } catch {
+            resolve(null);
+          }
+        },
+        onerror: () => resolve(null)
+      });
+    });
+  }
+  function saveBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 4e3);
+  }
   function fallbackDownload(job) {
     const a = document.createElement("a");
     a.href = job.url;
@@ -2982,6 +3751,19 @@ ${handle}`.toLowerCase();
     const items = mediaFromArticle(article);
     const jobs = buildJobs(article, items);
     const postId = postIdOf(article);
+    if (settings.download.zip && jobs.length > 1) {
+      const files = {};
+      for (const job of jobs) {
+        const data = await fetchArrayBuffer(job.url);
+        if (data) files[job.name] = data;
+      }
+      if (Object.keys(files).length > 0) {
+        const zipped = zipSync(files);
+        saveBlob(new Blob([zipped], { type: "application/zip" }), safeFilename(`${postId}.zip`));
+        for (const job of jobs) void recordDownload(job.url, postId, job.name);
+        return jobs.length;
+      }
+    }
     for (const job of jobs) {
       await saveUrl(job);
       void recordDownload(job.url, postId, job.name);
@@ -3177,18 +3959,18 @@ ${handle}`.toLowerCase();
     function draw(domNode, options) {
       options = options || {};
       return toSvg(domNode, options).then(util.makeImage).then(function(image) {
-        const scale = typeof options.scale !== "number" ? 1 : options.scale;
-        const canvas = newCanvas(domNode, scale);
+        const scale2 = typeof options.scale !== "number" ? 1 : options.scale;
+        const canvas = newCanvas(domNode, scale2);
         const ctx = canvas.getContext("2d");
         ctx.msImageSmoothingEnabled = false;
         ctx.imageSmoothingEnabled = false;
         if (image) {
-          ctx.scale(scale, scale);
+          ctx.scale(scale2, scale2);
           ctx.drawImage(image, 0, 0);
         }
         return canvas;
       });
-      function newCanvas(node, scale) {
+      function newCanvas(node, scale2) {
         let width = options.width || util.width(node);
         let height = options.height || util.height(node);
         if (util.isDimensionMissing(width)) {
@@ -3198,8 +3980,8 @@ ${handle}`.toLowerCase();
           height = width / 2;
         }
         const canvas = document.createElement("canvas");
-        canvas.width = width * scale;
-        canvas.height = height * scale;
+        canvas.width = width * scale2;
+        canvas.height = height * scale2;
         if (options.bgcolor) {
           const ctx = canvas.getContext("2d");
           ctx.fillStyle = options.bgcolor;
@@ -3500,8 +4282,8 @@ ${handle}`.toLowerCase();
           const binaryString = atob(canvas.toDataURL().split(",")[1]);
           const length = binaryString.length;
           const binaryArray = new Uint8Array(length);
-          for (let i = 0; i < length; i++) {
-            binaryArray[i] = binaryString.charCodeAt(i);
+          for (let i2 = 0; i2 < length; i2++) {
+            binaryArray[i2] = binaryString.charCodeAt(i2);
           }
           resolve(
             new Blob([binaryArray], {
@@ -3686,8 +4468,8 @@ ${handle}`.toLowerCase();
       function asArray(arrayLike) {
         const array = [];
         const length = arrayLike.length;
-        for (let i = 0; i < length; i++) {
-          array.push(arrayLike[i]);
+        for (let i2 = 0; i2 < length; i2++) {
+          array.push(arrayLike[i2]);
         }
         return array;
       }
@@ -3759,9 +4541,9 @@ ${handle}`.toLowerCase();
         if (nothingToInline()) {
           return Promise.resolve(string);
         }
-        return Promise.resolve(string).then(readUrls).then(function(urls) {
+        return Promise.resolve(string).then(readUrls).then(function(urls2) {
           let done = Promise.resolve(string);
-          urls.forEach(function(url) {
+          urls2.forEach(function(url) {
             done = done.then(function(prefix) {
               return inline(prefix, url, baseUrl, get);
             });
@@ -3999,7 +4781,7 @@ ${handle}`.toLowerCase();
       }
       function computeTagKey(tagHierarchy2) {
         if (options.styleCaching === "relaxed") {
-          return tagHierarchy2.filter((_, i, a) => i === 0 || i === a.length - 1).join(">");
+          return tagHierarchy2.filter((_, i2, a) => i2 === 0 || i2 === a.length - 1).join(">");
         }
         return tagHierarchy2.join(">");
       }
@@ -4131,13 +4913,13 @@ ${handle}`.toLowerCase();
     const { author, postId } = postMeta(article);
     const base = safeFilename(`x_${author}_${postId}`);
     const width = article.clientWidth || 600;
-    const scale = Math.max(1, Math.min(4, options.scale));
+    const scale2 = Math.max(1, Math.min(4, options.scale));
     const baseOptions = {
-      width: width * scale,
-      height: article.offsetHeight * scale,
+      width: width * scale2,
+      height: article.offsetHeight * scale2,
       bgcolor: getComputedStyle(document.body).backgroundColor || "#ffffff",
       style: {
-        transform: `scale(${scale})`,
+        transform: `scale(${scale2})`,
         transformOrigin: "top left",
         width: `${width}px`
       },
@@ -4238,8 +5020,8 @@ ${handle}`.toLowerCase();
           toast(t("action.capturing"));
           try {
             await captureArticle(article);
-          } catch (err) {
-            console.error("[Oh My X] screenshot failed", err);
+          } catch (err2) {
+            console.error("[Oh My X] screenshot failed", err2);
             toast(t("action.captureFailed"));
           }
         })
@@ -4273,6 +5055,35 @@ ${handle}`.toLowerCase();
       true
     );
   }
+  function startLongPress() {
+    let timer = null;
+    const clear = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        const s = getSettings().download;
+        if (!s.longPressSelect || s.lightbox) return;
+        const img = event.target.closest?.('[data-testid="tweetPhoto"] img');
+        if (!img) return;
+        const url = img.src.replace(/[?&]name=[^&]+/, "?name=orig");
+        timer = setTimeout(() => {
+          timer = null;
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = safeFilename(`x_${Date.now()}.jpg`);
+          a.click();
+        }, 500);
+      },
+      true
+    );
+    document.addEventListener("pointerup", clear, true);
+    document.addEventListener("pointercancel", clear, true);
+  }
   function startInlineButtons() {
     const scan2 = () => {
       const articles = document.querySelectorAll('article[data-testid="tweet"], article[role="article"]');
@@ -4282,6 +5093,126 @@ ${handle}`.toLowerCase();
     const observer2 = new MutationObserver(() => scan2());
     observer2.observe(document.documentElement, { childList: true, subtree: true });
     onSettingsChange(() => scan2());
+  }
+
+  // src/ui/lightbox.ts
+  var overlay = null;
+  var imgEl = null;
+  var urls = [];
+  var index = 0;
+  var scale = 1;
+  var rot = 0;
+  var tx2 = 0;
+  var ty = 0;
+  var drag = null;
+  function applyTransform() {
+    if (!imgEl) return;
+    imgEl.style.transform = `translate(${tx2}px, ${ty}px) scale(${scale}) rotate(${rot}deg)`;
+  }
+  function show() {
+    if (!imgEl || urls.length === 0) return;
+    imgEl.src = urls[index];
+  }
+  function reset() {
+    scale = 1;
+    rot = 0;
+    tx2 = 0;
+    ty = 0;
+    applyTransform();
+  }
+  function step(delta) {
+    if (urls.length < 2) return;
+    index = (index + delta + urls.length) % urls.length;
+    reset();
+    show();
+  }
+  function ensure() {
+    if (overlay) return;
+    overlay = document.createElement("div");
+    overlay.className = "omx-lightbox";
+    overlay.hidden = true;
+    imgEl = document.createElement("img");
+    imgEl.className = "omx-lb-img";
+    overlay.appendChild(imgEl);
+    const hint = document.createElement("div");
+    hint.className = "omx-lb-hint";
+    hint.textContent = "滚轮缩放 · 拖拽平移 · R 旋转 · ←/→ 切换 · Esc 关闭";
+    overlay.appendChild(hint);
+    overlay.addEventListener("click", (event) => {
+      if (event.target === overlay) close();
+    });
+    overlay.addEventListener(
+      "wheel",
+      (event) => {
+        event.preventDefault();
+        scale = Math.min(6, Math.max(0.3, scale + (event.deltaY < 0 ? 0.15 : -0.15)));
+        applyTransform();
+      },
+      { passive: false }
+    );
+    overlay.addEventListener("pointerdown", (event) => {
+      if (!imgEl) return;
+      drag = { x: event.clientX, y: event.clientY, tx: tx2, ty };
+      overlay?.setPointerCapture(event.pointerId);
+    });
+    overlay.addEventListener("pointermove", (event) => {
+      if (!drag) return;
+      tx2 = drag.tx + (event.clientX - drag.x);
+      ty = drag.ty + (event.clientY - drag.y);
+      applyTransform();
+    });
+    overlay.addEventListener("pointerup", () => {
+      drag = null;
+    });
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (!overlay || overlay.hidden) return;
+        if (event.key === "Escape") close();
+        else if (event.key === "r" || event.key === "R") {
+          rot = (rot + 90) % 360;
+          applyTransform();
+        } else if (event.key === "ArrowLeft") step(-1);
+        else if (event.key === "ArrowRight") step(1);
+      },
+      true
+    );
+    document.body.appendChild(overlay);
+  }
+  function open2(list, start2) {
+    ensure();
+    if (!overlay) return;
+    urls = list;
+    index = Math.max(0, Math.min(start2, list.length - 1));
+    reset();
+    show();
+    overlay.hidden = false;
+  }
+  function close() {
+    if (overlay) overlay.hidden = true;
+  }
+  function imagesOf(article) {
+    const imgs = article.querySelectorAll('[data-testid="tweetPhoto"] img');
+    return Array.from(imgs).map((img) => img.src.replace(/[?&]name=[^&]+/, "?name=orig").replace(/&name=[^&]+/, "&name=orig")).filter(Boolean);
+  }
+  function startLightbox() {
+    document.addEventListener(
+      "click",
+      (event) => {
+        if (!getSettings().download.lightbox) return;
+        const img = event.target.closest?.('[data-testid="tweetPhoto"] img');
+        if (!img) return;
+        const article = img.closest("article");
+        if (!article) return;
+        const list = imagesOf(article);
+        if (list.length === 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const start2 = Math.max(0, list.indexOf(img.src.replace(/[?&]name=[^&]+/, "?name=orig").replace(/&name=[^&]+/, "&name=orig")));
+        open2(list, start2);
+      },
+      true
+    );
   }
 
   // src/main.ts
@@ -4326,6 +5257,8 @@ ${handle}`.toLowerCase();
     startXTweaks();
     startInlineButtons();
     startHotkeys();
+    startLongPress();
+    startLightbox();
     registerMenus();
     bindHotkey();
   }

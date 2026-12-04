@@ -341,6 +341,12 @@ export function renderSettingsView(): HTMLElement {
       ['hide', t('settings.mode.hide')],
     ], (v) => patchSection('filter', { quoteTweets: v })),
     textAreaRow(t('settings.filter.highlight'), s.filter.highlightWords.join('\n'), (v) => patchSection('filter', { highlightWords: v })),
+    selectRow<'0' | '5' | '20' | '100'>(t('settings.filter.minEngagement'), String(s.filter.minEngagement) as '0' | '5' | '20' | '100', [
+      ['0', t('settings.mode.off')],
+      ['5', '5+'],
+      ['20', '20+'],
+      ['100', '100+'],
+    ], (v) => patchSection('filter', { minEngagement: Number(v) })),
   );
 
   const download = section(t('settings.section.download'));

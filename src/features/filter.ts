@@ -17,6 +17,7 @@ const REASON_LABEL: Record<string, string> = {
   grok: 'Grok',
   retweet: '转推',
   quote: '引用',
+  'low-engagement': '低互动',
 };
 
 export function getHiddenStats(): Record<string, number> {
@@ -31,6 +32,26 @@ function isRetweet(article: Element): boolean {
 function hasQuote(article: Element): boolean {
   // 引用推文块会额外包含一个推文正文容器。
   return article.querySelectorAll('[data-testid="tweetText"]').length > 1;
+}
+
+function parseCount(text: string): number {
+  const m = text.trim().match(/^([\d.]+)\s*([KkMm万億亿]?)/);
+  if (!m) return 0;
+  let n = parseFloat(m[1]);
+  const unit = m[2].toLowerCase();
+  if (unit === 'k') n *= 1e3;
+  else if (unit === 'm') n *= 1e6;
+  else if (unit === '万') n *= 1e4;
+  else if (unit === '亿') n *= 1e8;
+  return Math.round(n);
+}
+
+function engagementOf(article: Element): number {
+  let total = 0;
+  for (const node of article.querySelectorAll<HTMLElement>('[role="group"] [data-testid="app-text-transition-container"]')) {
+    total += parseCount(node.textContent || '');
+  }
+  return total;
 }
 
 function cellOf(article: Element): HTMLElement | null {
@@ -114,6 +135,7 @@ function shouldHide(article: Element): string {
   if (settings.filter.hideGrokTweets && article.querySelector('a[href^="/i/grok/share/"]')) return 'grok';
   if (settings.filter.retweets === 'hide' && isRetweet(article)) return 'retweet';
   if (settings.filter.quoteTweets === 'hide' && hasQuote(article)) return 'quote';
+  if (settings.filter.minEngagement > 0 && engagementOf(article) < settings.filter.minEngagement) return 'low-engagement';
   if (matchesCustomBlock(text, handle)) return 'custom-word';
 
   if (settings.filter.adultSpam && domAdultSpam(text, handle)) return 'adult-spam';

@@ -436,6 +436,10 @@ const BASE_CSS = `
 }
 .omx-inline-btn:hover { color: var(--omx-accent); background: var(--omx-surface-2); }
 
+@media (max-width: 700px) {
+  .omx-panel { position: fixed; inset: 8px; width: auto; max-height: none; bottom: 8px; }
+  .omx-lb-img { max-width: 100vw; max-height: 100vh; }
+}
 @media (max-width: 520px) {
   #${ROOT_ID} { left: 10px; bottom: 10px; }
   .omx-panel { width: calc(100vw - 20px); }

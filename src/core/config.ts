@@ -37,6 +37,7 @@ export const DEFAULT_SETTINGS: Settings = {
     retweets: 'show',
     quoteTweets: 'show',
     highlightWords: [],
+    minEngagement: 0,
   },
   download: {
     enabled: true,

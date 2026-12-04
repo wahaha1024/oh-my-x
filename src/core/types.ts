@@ -40,6 +40,7 @@ export interface FilterSettings {
   retweets: RetweetMode;
   quoteTweets: QuoteMode;
   highlightWords: string[];
+  minEngagement: number;
 }
 
 export interface DownloadSettings {

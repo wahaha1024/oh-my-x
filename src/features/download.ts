@@ -1,4 +1,5 @@
 import { getSettings } from '../core/config';
+import { recordDownload } from '../core/store';
 import { safeFilename, renderFilename } from '../core/utils';
 import type { MediaItem } from '../core/types';
 
@@ -98,8 +99,10 @@ export async function downloadArticleMedia(article: Element): Promise<number> {
   if (!settings.download.enabled) return 0;
   const items = mediaFromArticle(article);
   const jobs = buildJobs(article, items);
+  const postId = postIdOf(article);
   for (const job of jobs) {
     await saveUrl(job);
+    void recordDownload(job.url, postId, job.name);
   }
   return jobs.length;
 }

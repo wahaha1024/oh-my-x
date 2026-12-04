@@ -4,11 +4,12 @@ import { installStyles } from './core/styles';
 import { isTypingTarget, onReady } from './core/utils';
 import { startFiltering } from './features/filter';
 import { startLayout } from './features/layout';
+import { startAppearance } from './features/appearance';
 import { startPostCapture } from './features/posts';
 import { startReading } from './features/reading';
 import { startXTweaks } from './features/x-tweaks';
 import { mountOverlay, togglePanel, toast } from './ui/overlay';
-import { startInlineButtons } from './ui/inline';
+import { startHotkeys, startInlineButtons } from './ui/inline';
 
 function registerMenus(): void {
   if (typeof GM_registerMenuCommand !== 'function') return;
@@ -52,8 +53,10 @@ function start(): void {
   startPostCapture();
   startLayout();
   startReading();
+  startAppearance();
   startXTweaks();
   startInlineButtons();
+  startHotkeys();
   registerMenus();
   bindHotkey();
 }

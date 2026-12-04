@@ -236,7 +236,19 @@ export function mountOverlay(): void {
   });
 
   root.append(panel, badge);
+
+  const backTop = document.createElement('button');
+  backTop.type = 'button';
+  backTop.className = 'omx-backtop';
+  backTop.textContent = '↑';
+  backTop.title = t('action.backTop');
+  backTop.setAttribute('aria-label', t('action.backTop'));
+  backTop.hidden = true;
+  backTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+  window.addEventListener('scroll', () => { backTop.hidden = window.scrollY < 600; }, { passive: true });
+
   document.body.appendChild(root);
+  document.body.appendChild(backTop);
 
   applyBadgePos();
   setTheme();

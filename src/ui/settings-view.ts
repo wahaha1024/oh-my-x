@@ -147,6 +147,39 @@ function textAreaRow(label: string, value: string, onChange: (value: string[]) =
   return wrap;
 }
 
+function rawTextAreaRow(label: string, value: string, onChange: (value: string) => void): HTMLElement {
+  const wrap = document.createElement('div');
+  const labelEl = document.createElement('div');
+  labelEl.className = 'omx-row-hint';
+  labelEl.textContent = label;
+  const area = document.createElement('textarea');
+  area.className = 'omx-textarea';
+  area.value = value;
+  area.addEventListener('change', () => onChange(area.value));
+  wrap.append(labelEl, area);
+  return wrap;
+}
+
+function colorRow(label: string, value: string, onChange: (value: string) => void): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'omx-row';
+  const labelEl = document.createElement('span');
+  labelEl.className = 'omx-row-label';
+  labelEl.textContent = label;
+  const input = document.createElement('input');
+  input.type = 'color';
+  input.value = value;
+  input.style.width = '40px';
+  input.style.height = '26px';
+  input.style.padding = '0';
+  input.style.border = '1px solid var(--omx-line)';
+  input.style.background = 'transparent';
+  input.style.borderRadius = '4px';
+  input.addEventListener('change', () => onChange(input.value));
+  row.append(labelEl, input);
+  return row;
+}
+
 export function renderSettingsView(): HTMLElement {
   const s = getSettings();
   const wrap = document.createElement('div');
@@ -250,6 +283,22 @@ export function renderSettingsView(): HTMLElement {
     switchRow(t('settings.reading.focus'), s.reading.focusMode, (v) => patchSection('reading', { focusMode: v })),
   );
 
+  const appearance = section(t('settings.section.appearance'));
+  appearance.append(
+    selectRow<'comfortable' | 'compact'>(t('settings.appearance.density'), s.appearance.density, [
+      ['comfortable', t('settings.appearance.density.comfortable')],
+      ['compact', t('settings.appearance.density.compact')],
+    ], (v) => patchSection('appearance', { density: v })),
+    switchRow(t('settings.appearance.borders'), s.appearance.borders, (v) => patchSection('appearance', { borders: v })),
+    rangeRow(t('settings.appearance.radius'), s.appearance.radius, 0, 24, 1, (v) => `${v}px`, (v) => patchSection('appearance', { radius: v })),
+    selectRow<'circle' | 'rounded'>(t('settings.appearance.avatar'), s.appearance.avatar, [
+      ['circle', t('settings.appearance.avatar.circle')],
+      ['rounded', t('settings.appearance.avatar.rounded')],
+    ], (v) => patchSection('appearance', { avatar: v })),
+    colorRow(t('settings.appearance.accent'), s.appearance.accent, (v) => patchSection('appearance', { accent: v })),
+    rawTextAreaRow(t('settings.appearance.customCss'), s.appearance.customCss, (v) => patchSection('appearance', { customCss: v })),
+  );
+
   const general = section(t('settings.section.general'));
   general.append(
     switchRow(t('settings.enabled'), s.enabled, (v) => updateSettings({ enabled: v })),
@@ -265,6 +314,7 @@ export function renderSettingsView(): HTMLElement {
       updateSettings({ language: v });
       location.reload();
     }),
+    switchRow(t('settings.hotkeys'), s.hotkeys, (v) => updateSettings({ hotkeys: v })),
   );
 
   const filter = section(t('settings.section.filter'));
@@ -374,6 +424,6 @@ export function renderSettingsView(): HTMLElement {
     location.reload();
   });
 
-  wrap.append(tools, general, reading, filter, download, screenshot, posts, layout, reset);
+  wrap.append(tools, general, reading, appearance, filter, download, screenshot, posts, layout, reset);
   return wrap;
 }

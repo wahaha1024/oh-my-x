@@ -1,4 +1,4 @@
-import type { FontFamily, LayoutSettings, ReadingSettings, ThemeMode } from './types';
+import type { AppearanceSettings, FontFamily, LayoutSettings, ReadingSettings, ThemeMode } from './types';
 
 export const ROOT_ID = 'omx-root';
 const STYLE_ID = 'omx-style';
@@ -223,6 +223,27 @@ const BASE_CSS = `
 }
 .omx-note { margin-top: 4px; color: var(--omx-accent); font-size: 11px; }
 .omx-mark { background: rgba(240, 160, 75, .35); color: inherit; border-radius: 2px; padding: 0 1px; }
+
+.omx-backtop {
+  position: fixed;
+  right: 18px;
+  bottom: 150px;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--omx-line-strong);
+  background: var(--omx-surface);
+  color: var(--omx-accent);
+  font-size: 18px;
+  cursor: pointer;
+  opacity: .55;
+  box-shadow: 0 6px 20px rgba(0,0,0,.28);
+  z-index: 2147482999;
+  transition: opacity .15s ease;
+}
+.omx-backtop:hover { opacity: 1; }
 .omx-item-actions { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
 .omx-icon-btn {
   appearance: none;
@@ -560,4 +581,37 @@ export function applyReading(reading: ReadingSettings): void {
   style.id = READING_STYLE_ID;
   style.textContent = css;
   (document.head || document.documentElement).appendChild(style);
+}
+
+const APPEARANCE_STYLE_ID = 'omx-appearance-style';
+const CUSTOM_CSS_ID = 'omx-custom-css';
+
+/** 观感：圆角、密度、边框、强调色、头像形状，以及自定义 CSS。 */
+export function applyAppearance(a: AppearanceSettings): void {
+  const old = document.getElementById(APPEARANCE_STYLE_ID);
+  if (old) old.remove();
+  const css = `
+    :root { --omx-ui-accent: ${a.accent}; }
+    [data-testid="tweetPhoto"] img,
+    [data-testid="tweetPhoto"] video { border-radius: ${a.radius}px !important; }
+    ${a.density === 'compact' ? '[data-testid="cellInnerDiv"] article { padding-top: 8px !important; padding-bottom: 8px !important; }' : ''}
+    ${a.borders ? '' : '[data-testid="cellInnerDiv"] { border-bottom: 0 !important; }'}
+    [data-testid="Tweet-User-Avatar"] img,
+    [data-testid="UserAvatar-Container"] img { border-radius: ${a.avatar === 'rounded' ? '12px' : '50%'} !important; }
+    [data-testid="primaryColumn"] a[href]:not([role="link"]) { color: var(--omx-ui-accent); }
+    [data-testid="primaryColumn"] [role="tab"][aria-selected="true"] { color: var(--omx-ui-accent) !important; }
+  `;
+  const style = document.createElement('style');
+  style.id = APPEARANCE_STYLE_ID;
+  style.textContent = css;
+  (document.head || document.documentElement).appendChild(style);
+
+  const custom = document.getElementById(CUSTOM_CSS_ID);
+  if (custom) custom.remove();
+  if (a.customCss.trim()) {
+    const s = document.createElement('style');
+    s.id = CUSTOM_CSS_ID;
+    s.textContent = a.customCss;
+    (document.head || document.documentElement).appendChild(s);
+  }
 }

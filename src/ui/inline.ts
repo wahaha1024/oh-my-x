@@ -1,5 +1,6 @@
 import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
+import { isTypingTarget } from '../core/utils';
 import { putPost } from '../core/store';
 import { downloadArticleMedia } from '../features/download';
 import { captureArticle } from '../features/screenshot';
@@ -69,6 +70,16 @@ function inject(article: HTMLElement): void {
     bar.appendChild(makeButton('data-omx-save', '⏱', t('action.readLater'), () => void saveReadLater(article)));
     bar.appendChild(makeButton('data-omx-copytext', '⧉', t('action.copyText'), () => copyToClipboard(articleMeta(article).text)));
     bar.appendChild(makeButton('data-omx-copylink', '🔗', t('action.copyLink'), () => copyToClipboard(articleMeta(article).url)));
+    bar.appendChild(
+      makeButton('data-omx-translate', '译', t('action.translate'), () => {
+        const text = articleMeta(article).text;
+        window.open(
+          `https://translate.google.com/?sl=auto&tl=zh-CN&text=${encodeURIComponent(text)}&op=translate`,
+          '_blank',
+          'noopener',
+        );
+      }),
+    );
   }
   if (settings.download.enabled && !article.querySelector(`[${DOWNLOAD_ATTR}]`)) {
     bar.appendChild(
@@ -93,6 +104,35 @@ function inject(article: HTMLElement): void {
       }),
     );
   }
+}
+
+/** 浏览快捷键：d 下载、s 截图，作用于最后悬停的推文。默认关闭。 */
+export function startHotkeys(): void {
+  let last: HTMLElement | null = null;
+  document.addEventListener(
+    'mouseover',
+    (event) => {
+      const article = (event.target as Element).closest?.('article[data-testid="tweet"]');
+      if (article) last = article as HTMLElement;
+    },
+    true,
+  );
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (!getSettings().hotkeys) return;
+      if (event.altKey || event.ctrlKey || event.metaKey || isTypingTarget(event.target)) return;
+      if (!last) return;
+      if (event.key === 'd') {
+        event.preventDefault();
+        void downloadArticleMedia(last);
+      } else if (event.key === 's') {
+        event.preventDefault();
+        void captureArticle(last);
+      }
+    },
+    true,
+  );
 }
 
 export function startInlineButtons(): void {

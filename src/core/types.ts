@@ -14,6 +14,15 @@ export interface ReadingSettings {
   focusMode: boolean;
 }
 
+export interface AppearanceSettings {
+  customCss: string;
+  radius: number;
+  density: 'comfortable' | 'compact';
+  borders: boolean;
+  accent: string;
+  avatar: 'circle' | 'rounded';
+}
+
 export type RetweetMode = 'show' | 'hide';
 export type QuoteMode = 'show' | 'hide';
 export type ReadingTheme = 'follow' | 'paper' | 'oled';
@@ -79,8 +88,10 @@ export interface Settings {
   enabled: boolean;
   theme: ThemeMode;
   language: Language;
+  hotkeys: boolean;
   badge: { left: number; top: number };
   reading: ReadingSettings;
+  appearance: AppearanceSettings;
   filter: FilterSettings;
   download: DownloadSettings;
   screenshot: ScreenshotSettings;

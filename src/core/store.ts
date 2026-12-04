@@ -1,8 +1,9 @@
 import type { PostRecord } from './types';
 
 const DB_NAME = 'oh-my-x';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_POSTS = 'posts';
+const STORE_DOWNLOADS = 'downloads';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -16,6 +17,9 @@ function openDb(): Promise<IDBDatabase> {
         const store = db.createObjectStore(STORE_POSTS, { keyPath: 'id' });
         store.createIndex('capturedAt', 'capturedAt');
         store.createIndex('author', 'author');
+      }
+      if (!db.objectStoreNames.contains(STORE_DOWNLOADS)) {
+        db.createObjectStore(STORE_DOWNLOADS, { keyPath: 'url' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -82,6 +86,26 @@ export async function autoClean(days: number): Promise<void> {
       await deletePost(p.id);
     }
   }
+}
+
+export async function recordDownload(url: string, postId: string, name: string): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const t = db.transaction(STORE_DOWNLOADS, 'readwrite');
+    t.objectStore(STORE_DOWNLOADS).put({ url, postId, name, at: Date.now() });
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+  });
+}
+
+export async function isDownloaded(url: string): Promise<boolean> {
+  const db = await openDb();
+  return new Promise<boolean>((resolve) => {
+    const t = db.transaction(STORE_DOWNLOADS, 'readonly');
+    const req = t.objectStore(STORE_DOWNLOADS).get(url);
+    req.onsuccess = () => resolve(!!req.result);
+    req.onerror = () => resolve(false);
+  });
 }
 
 export async function exportAll(): Promise<string> {

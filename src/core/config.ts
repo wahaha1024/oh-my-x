@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
   theme: 'auto',
   language: 'zh-CN',
+  hotkeys: false,
   badge: { left: -1, top: -1 },
   reading: {
     fontSize: 15,
@@ -14,6 +15,14 @@ export const DEFAULT_SETTINGS: Settings = {
     contentWidth: 600,
     theme: 'follow',
     focusMode: false,
+  },
+  appearance: {
+    customCss: '',
+    radius: 16,
+    density: 'comfortable',
+    borders: true,
+    accent: '#1d9bf0',
+    avatar: 'circle',
   },
   filter: {
     ads: true,

@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.8.0
+// @version      0.8.1
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -969,6 +969,10 @@ ${handle}`.toLowerCase();
       width: 100% !important;
       max-width: none !important;
     }
+    /* 隐藏右栏时正文铺满主列，右侧只留 rightGap。 */
+    html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: none !important;
+    }
 
     /* Left nav hidden: center starts at the left edge. */
     html[data-omx-hide-left="1"] header[role="banner"] { display: none !important; }
@@ -1146,16 +1150,6 @@ ${handle}`.toLowerCase();
   var FILTERED_IDS = /* @__PURE__ */ new Set();
   var HIDDEN_NODES = /* @__PURE__ */ new WeakSet();
   var hiddenStats = {};
-  var REASON_LABEL = {
-    ad: "广告",
-    "adult-spam": "黄推",
-    "network-adult-spam": "黄推",
-    "custom-word": "关键词",
-    grok: "Grok",
-    retweet: "转推",
-    quote: "引用",
-    "low-engagement": "低互动"
-  };
   function getHiddenStats() {
     return { ...hiddenStats };
   }
@@ -1193,19 +1187,6 @@ ${handle}`.toLowerCase();
     cell.setAttribute(HIDDEN_ATTR, reason);
     cell.style.setProperty("display", "none", "important");
     hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
-    const parent = cell.parentElement;
-    if (parent && !cell.previousElementSibling?.classList.contains("omx-hidden-placeholder")) {
-      const ph = document.createElement("div");
-      ph.className = "omx-hidden-placeholder";
-      ph.textContent = `已隐藏（${REASON_LABEL[reason] || reason}），点击查看`;
-      ph.addEventListener("click", () => {
-        cell.style.removeProperty("display");
-        cell.removeAttribute(HIDDEN_ATTR);
-        HIDDEN_NODES.delete(cell);
-        ph.remove();
-      });
-      parent.insertBefore(ph, cell);
-    }
   }
   function tweetIdOf(article) {
     const link = article.querySelector('a[href*="/status/"]');

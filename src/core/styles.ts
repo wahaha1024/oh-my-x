@@ -551,6 +551,10 @@ export function applyLayout(layout: LayoutSettings): void {
       width: 100% !important;
       max-width: none !important;
     }
+    /* 隐藏右栏时正文铺满主列，右侧只留 rightGap。 */
+    html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: none !important;
+    }
 
     /* Left nav hidden: center starts at the left edge. */
     html[data-omx-hide-left="1"] header[role="banner"] { display: none !important; }

@@ -9,17 +9,6 @@ const FILTERED_IDS = new Set<string>();
 const HIDDEN_NODES = new WeakSet<HTMLElement>();
 const hiddenStats: Record<string, number> = {};
 
-const REASON_LABEL: Record<string, string> = {
-  ad: '广告',
-  'adult-spam': '黄推',
-  'network-adult-spam': '黄推',
-  'custom-word': '关键词',
-  grok: 'Grok',
-  retweet: '转推',
-  quote: '引用',
-  'low-engagement': '低互动',
-};
-
 export function getHiddenStats(): Record<string, number> {
   return { ...hiddenStats };
 }
@@ -64,21 +53,6 @@ function hideCell(cell: HTMLElement, reason: string): void {
   cell.setAttribute(HIDDEN_ATTR, reason);
   cell.style.setProperty('display', 'none', 'important');
   hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
-
-  // 可恢复占位：点击即可把这条推文放回来。
-  const parent = cell.parentElement;
-  if (parent && !cell.previousElementSibling?.classList.contains('omx-hidden-placeholder')) {
-    const ph = document.createElement('div');
-    ph.className = 'omx-hidden-placeholder';
-    ph.textContent = `已隐藏（${REASON_LABEL[reason] || reason}），点击查看`;
-    ph.addEventListener('click', () => {
-      cell.style.removeProperty('display');
-      cell.removeAttribute(HIDDEN_ATTR);
-      HIDDEN_NODES.delete(cell);
-      ph.remove();
-    });
-    parent.insertBefore(ph, cell);
-  }
 }
 
 function tweetIdOf(article: Element): string {

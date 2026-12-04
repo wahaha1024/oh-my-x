@@ -1,4 +1,4 @@
-import type { LayoutSettings, ThemeMode } from './types';
+import type { FontFamily, LayoutSettings, ReadingSettings, ThemeMode } from './types';
 
 export const ROOT_ID = 'omx-root';
 const STYLE_ID = 'omx-style';
@@ -350,6 +350,15 @@ const BASE_CSS = `
   z-index: 2147483001;
 }
 
+.omx-health {
+  padding: 6px 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--omx-warn);
+  background: rgba(216, 160, 61, .12);
+  border-bottom: 1px solid var(--omx-line);
+}
+
 .omx-inline-btn {
   display: inline-flex;
   align-items: center;
@@ -411,7 +420,6 @@ export function applyLayout(layout: LayoutSettings): void {
       --omx-left-width: ${layout.leftWidth}px;
       --omx-right-width: ${layout.rightWidth}px;
       --omx-center-width: ${layout.centerWidth}px;
-      --omx-content-width: ${layout.contentWidth}px;
       --omx-right-gap: ${layout.rightGap}px;
       --omx-image-scale: ${layout.imageScale};
     }
@@ -460,14 +468,6 @@ export function applyLayout(layout: LayoutSettings): void {
       min-width: 0 !important;
       max-width: var(--omx-center-width) !important;
     }
-    /* Content max width: lets the post column be wider than the text column,
-       with the text column centred inside it. */
-    [data-testid="primaryColumn"] > div:first-child > div:last-child {
-      max-width: min(var(--omx-content-width), var(--omx-center-width)) !important;
-      margin-left: auto !important;
-      margin-right: auto !important;
-    }
-
     /* Right sidebar. */
     [data-testid="sidebarColumn"] {
       flex: 0 0 var(--omx-right-width) !important;
@@ -506,6 +506,47 @@ export function applyLayout(layout: LayoutSettings): void {
   `;
   const style = document.createElement('style');
   style.id = LAYOUT_STYLE_ID;
+  style.textContent = css;
+  (document.head || document.documentElement).appendChild(style);
+}
+
+const READING_STYLE_ID = 'omx-reading-style';
+
+const FONT_STACKS: Record<FontFamily, string> = {
+  system: '-apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
+  pingfang: '"PingFang SC", "Microsoft YaHei", sans-serif',
+  yahei: '"Microsoft YaHei", "PingFang SC", sans-serif',
+  noto: '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif',
+  serif: 'Georgia, "Songti SC", "SimSun", serif',
+};
+
+/** Reading typography: font size / line height / family on post text, plus the
+ *  text column max width. Independent of the layout toggle. */
+export function applyReading(reading: ReadingSettings): void {
+  const old = document.getElementById(READING_STYLE_ID);
+  if (old) old.remove();
+  const family = FONT_STACKS[reading.fontFamily] ?? FONT_STACKS.system;
+  const css = `
+    :root {
+      --omx-reading-font-size: ${reading.fontSize}px;
+      --omx-reading-line-height: ${reading.lineHeight};
+      --omx-reading-font-family: ${family};
+      --omx-reading-content-width: ${reading.contentWidth}px;
+    }
+    [data-testid="tweetText"] {
+      font-size: var(--omx-reading-font-size) !important;
+      line-height: var(--omx-reading-line-height) !important;
+      font-family: var(--omx-reading-font-family) !important;
+    }
+    [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
+    [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: var(--omx-reading-content-width) !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
+    }
+  `;
+  const style = document.createElement('style');
+  style.id = READING_STYLE_ID;
   style.textContent = css;
   (document.head || document.documentElement).appendChild(style);
 }

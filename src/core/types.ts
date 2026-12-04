@@ -3,6 +3,14 @@ export type Language = 'zh-CN' | 'en';
 export type FilterLevel = 'conservative' | 'standard' | 'aggressive';
 export type NavDensity = 'default' | 'comfortable' | 'compact';
 export type LayoutAlign = 'left' | 'center';
+export type FontFamily = 'system' | 'pingfang' | 'yahei' | 'noto' | 'serif';
+
+export interface ReadingSettings {
+  fontSize: number;
+  lineHeight: number;
+  fontFamily: FontFamily;
+  contentWidth: number;
+}
 
 export interface FilterSettings {
   ads: boolean;
@@ -63,6 +71,7 @@ export interface Settings {
   theme: ThemeMode;
   language: Language;
   badge: { left: number; top: number };
+  reading: ReadingSettings;
   filter: FilterSettings;
   download: DownloadSettings;
   screenshot: ScreenshotSettings;

@@ -1,6 +1,45 @@
-import { getSettings, patchSection, resetSettings, updateSettings } from '../core/config';
+import {
+  exportSettings,
+  getSettings,
+  importSettings,
+  patchSection,
+  resetSettings,
+  saveSettings,
+  updateSettings,
+} from '../core/config';
 import { t } from '../core/i18n';
 import { createLayoutEditor } from './layout-editor';
+
+function applyPreset(name: 'reading' | 'minimal' | 'default'): void {
+  if (name === 'default') {
+    resetSettings();
+    location.reload();
+    return;
+  }
+  const cur = getSettings();
+  if (name === 'reading') {
+    saveSettings({
+      ...cur,
+      reading: { fontSize: 16, lineHeight: 1.75, fontFamily: 'system', contentWidth: 620 },
+      layout: { ...cur.layout, enabled: true, hideSidebar: true, hideMetrics: true },
+    });
+  } else {
+    saveSettings({
+      ...cur,
+      reading: { fontSize: 15, lineHeight: 1.6, fontFamily: 'system', contentWidth: 600 },
+      layout: { ...cur.layout, enabled: true, hideSidebar: true, hideLeft: true, hideMetrics: true },
+      filter: {
+        ...cur.filter,
+        ads: true,
+        adultSpam: true,
+        hideSuggestedContent: true,
+        hideGrokTweets: true,
+        hideForYouTimeline: true,
+      },
+    });
+  }
+  location.reload();
+}
 
 function section(title: string): HTMLElement {
   const el = document.createElement('div');
@@ -112,6 +151,99 @@ export function renderSettingsView(): HTMLElement {
   const s = getSettings();
   const wrap = document.createElement('div');
 
+  const btn = (label: string, fn: () => void): HTMLButtonElement => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'omx-btn';
+    b.textContent = label;
+    b.addEventListener('click', fn);
+    return b;
+  };
+
+  // —— 顶部工具条：搜索 + 预设 + 导入导出 ——
+  const tools = document.createElement('div');
+  tools.className = 'omx-section omx-tools';
+
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.className = 'omx-input';
+  search.placeholder = t('settings.search');
+  search.style.marginBottom = '8px';
+  search.addEventListener('input', () => {
+    const q = search.value.trim().toLowerCase();
+    wrap.querySelectorAll<HTMLElement>('.omx-section').forEach((sec) => {
+      if (sec === tools) return;
+      let any = false;
+      sec.querySelectorAll<HTMLElement>('.omx-row, .omx-textarea, .omx-layout-editor').forEach((row) => {
+        const match = !q || (row.textContent || '').toLowerCase().includes(q);
+        row.style.display = match ? '' : 'none';
+        if (match) any = true;
+      });
+      const title = sec.querySelector('.omx-section-title')?.textContent?.toLowerCase() || '';
+      if (q && title.includes(q)) {
+        sec.querySelectorAll<HTMLElement>('.omx-row, .omx-textarea, .omx-layout-editor').forEach((row) => {
+          row.style.display = '';
+        });
+        any = true;
+      }
+      sec.style.display = any ? '' : 'none';
+    });
+  });
+
+  const presetRow = document.createElement('div');
+  presetRow.className = 'omx-toolbar';
+  presetRow.append(
+    btn(t('settings.preset.reading'), () => applyPreset('reading')),
+    btn(t('settings.preset.minimal'), () => applyPreset('minimal')),
+    btn(t('settings.preset.default'), () => applyPreset('default')),
+  );
+
+  const ioRow = document.createElement('div');
+  ioRow.className = 'omx-toolbar';
+  ioRow.append(
+    btn(t('settings.io.export'), () => {
+      const blob = new Blob([exportSettings()], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `oh-my-x-settings-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+    }),
+    btn(t('settings.io.import'), () => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'application/json';
+      input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        try {
+          importSettings(await file.text());
+          location.reload();
+        } catch {
+          window.alert(t('settings.io.failed'));
+        }
+      });
+      input.click();
+    }),
+  );
+
+  tools.append(search, presetRow, ioRow);
+
+  const reading = section(t('settings.section.reading'));
+  reading.append(
+    rangeRow(t('settings.reading.fontSize'), s.reading.fontSize, 13, 22, 1, (v) => `${v}px`, (v) => patchSection('reading', { fontSize: v })),
+    rangeRow(t('settings.reading.lineHeight'), s.reading.lineHeight, 1.3, 2.2, 0.05, (v) => v.toFixed(2), (v) => patchSection('reading', { lineHeight: v })),
+    selectRow<'system' | 'pingfang' | 'yahei' | 'noto' | 'serif'>(t('settings.reading.fontFamily'), s.reading.fontFamily, [
+      ['system', t('settings.reading.font.system')],
+      ['pingfang', 'PingFang SC'],
+      ['yahei', 'Microsoft YaHei'],
+      ['noto', 'Noto Sans SC'],
+      ['serif', t('settings.reading.font.serif')],
+    ], (v) => patchSection('reading', { fontFamily: v })),
+    rangeRow(t('settings.reading.contentWidth'), s.reading.contentWidth, 420, 900, 10, (v) => `${v}px`, (v) => patchSection('reading', { contentWidth: v })),
+  );
+
   const general = section(t('settings.section.general'));
   general.append(
     switchRow(t('settings.enabled'), s.enabled, (v) => updateSettings({ enabled: v })),
@@ -197,13 +329,13 @@ export function renderSettingsView(): HTMLElement {
     rangeRow(t('settings.layout.left'), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection('layout', { leftWidth: v })),
     rangeRow(t('settings.layout.center'), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => {
       // Keep the text column in lockstep with the centre column until the user
-      // deliberately gives the text a different width.
-      const cur = getSettings().layout;
-      const linked = cur.contentWidth === cur.centerWidth;
-      patchSection('layout', linked ? { centerWidth: v, contentWidth: v } : { centerWidth: v });
+      // deliberately gives the text a different width in the reading group.
+      const cur = getSettings();
+      const linked = cur.reading.contentWidth === cur.layout.centerWidth;
+      patchSection('layout', { centerWidth: v });
+      if (linked) patchSection('reading', { contentWidth: v });
     }),
     rangeRow(t('settings.layout.right'), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection('layout', { rightWidth: v })),
-    rangeRow(t('settings.layout.content'), s.layout.contentWidth, 320, 1400, 10, (v) => `${v}px`, (v) => patchSection('layout', { contentWidth: v })),
     rangeRow(t('settings.layout.image'), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection('layout', { imageScale: v })),
     switchRow(t('settings.layout.fullMedia'), s.layout.fullWidthMedia, (v) => patchSection('layout', { fullWidthMedia: v })),
     selectRow<'default' | 'comfortable' | 'compact'>(t('settings.layout.navDensity'), s.layout.navDensity, [
@@ -227,6 +359,6 @@ export function renderSettingsView(): HTMLElement {
     location.reload();
   });
 
-  wrap.append(general, filter, download, screenshot, posts, layout, reset);
+  wrap.append(tools, general, reading, filter, download, screenshot, posts, layout, reset);
   return wrap;
 }

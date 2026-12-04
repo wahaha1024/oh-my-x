@@ -120,6 +120,20 @@ export function togglePanel(force?: boolean): void {
   }
 }
 
+/** After load, if the key X container is missing, surface a hint in the panel. */
+function installHealthCheck(): void {
+  window.setTimeout(() => {
+    if (!panel) return;
+    const ok = !!document.querySelector('[data-testid="primaryColumn"]');
+    if (!ok && !panel.querySelector('.omx-health')) {
+      const warn = document.createElement('div');
+      warn.className = 'omx-health';
+      warn.textContent = t('health.warning');
+      panel.insertBefore(warn, panel.firstChild);
+    }
+  }, 10000);
+}
+
 export function mountOverlay(): void {
   if (document.getElementById(ROOT_ID)) {
     root = document.getElementById(ROOT_ID);
@@ -231,4 +245,5 @@ export function mountOverlay(): void {
   // Language switches reload the page from the settings view itself.
   onSettingsChange(() => setTheme());
   void renderBody();
+  installHealthCheck();
 }

@@ -7,6 +7,12 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'auto',
   language: 'zh-CN',
   badge: { left: -1, top: -1 },
+  reading: {
+    fontSize: 15,
+    lineHeight: 1.6,
+    fontFamily: 'system',
+    contentWidth: 600,
+  },
   filter: {
     ads: true,
     adultSpam: true,
@@ -131,4 +137,15 @@ export function onSettingsChange(fn: Listener): () => void {
 export function resetSettings(): Settings {
   saveSettings(structuredClone(DEFAULT_SETTINGS));
   return getSettings();
+}
+
+export function exportSettings(): string {
+  return JSON.stringify({ version: 1, exportedAt: Date.now(), settings: getSettings() }, null, 2);
+}
+
+export function importSettings(json: string): Settings {
+  const parsed = JSON.parse(json) as { settings?: unknown };
+  const next = merge(DEFAULT_SETTINGS, parsed.settings);
+  saveSettings(next);
+  return next;
 }

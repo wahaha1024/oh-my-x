@@ -551,7 +551,13 @@ export function applyLayout(layout: LayoutSettings): void {
       width: 100% !important;
       max-width: none !important;
     }
-    /* 隐藏右栏时正文铺满主列，右侧只留 rightGap。 */
+    /* 隐藏右栏时正文铺满主列，右侧只留 rightGap。
+       X 的 main 是列向 flex 且 align-items:flex-start，子元素只按内容自然宽度
+       排布，右侧会空出一段；强制拉伸到 main 全宽。 */
+    html[data-omx-hide-sidebar="1"] main[role="main"] > div {
+      align-self: stretch !important;
+      width: 100% !important;
+    }
     html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
       max-width: none !important;
     }

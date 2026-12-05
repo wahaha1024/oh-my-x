@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.8.1
+// @version      0.8.2
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -969,7 +969,13 @@ ${handle}`.toLowerCase();
       width: 100% !important;
       max-width: none !important;
     }
-    /* 隐藏右栏时正文铺满主列，右侧只留 rightGap。 */
+    /* 隐藏右栏时正文铺满主列，右侧只留 rightGap。
+       X 的 main 是列向 flex 且 align-items:flex-start，子元素只按内容自然宽度
+       排布，右侧会空出一段；强制拉伸到 main 全宽。 */
+    html[data-omx-hide-sidebar="1"] main[role="main"] > div {
+      align-self: stretch !important;
+      width: 100% !important;
+    }
     html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
       max-width: none !important;
     }

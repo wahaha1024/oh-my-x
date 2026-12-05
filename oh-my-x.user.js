@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.8.2
+// @version      0.8.3
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1143,6 +1143,15 @@ ${handle}`.toLowerCase();
   }
   function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
+  }
+  function withMediaName(src, name) {
+    try {
+      const url = new URL(src, location.href);
+      url.searchParams.set("name", name);
+      return url.href;
+    } catch {
+      return src;
+    }
   }
   function isTypingTarget(target) {
     if (!(target instanceof HTMLElement)) return false;
@@ -3672,8 +3681,7 @@ ${handle}`.toLowerCase();
     photos.forEach((img, index2) => {
       const src = img.src;
       if (!src) return;
-      const high = src.replace(/[?&]name=[^&]+/, "?name=orig").replace(/&name=[^&]+/, "&name=orig");
-      out.push({ kind: "image", url: absolute(high), thumb: src, ext: "jpg" });
+      out.push({ kind: "image", url: absolute(withMediaName(src, "orig")), thumb: src, ext: "jpg" });
       void index2;
     });
     const videos = article.querySelectorAll("video");
@@ -5092,7 +5100,7 @@ ${handle}`.toLowerCase();
         if (!s.longPressSelect || s.lightbox) return;
         const img = event.target.closest?.('[data-testid="tweetPhoto"] img');
         if (!img) return;
-        const url = img.src.replace(/[?&]name=[^&]+/, "?name=orig");
+        const url = withMediaName(img.src, "orig");
         timer = setTimeout(() => {
           timer = null;
           const a = document.createElement("a");
@@ -5215,7 +5223,7 @@ ${handle}`.toLowerCase();
   }
   function imagesOf(article) {
     const imgs = article.querySelectorAll('[data-testid="tweetPhoto"] img');
-    return Array.from(imgs).map((img) => img.src.replace(/[?&]name=[^&]+/, "?name=orig").replace(/&name=[^&]+/, "&name=orig")).filter(Boolean);
+    return Array.from(imgs).map((img) => withMediaName(img.src, "orig")).filter(Boolean);
   }
   function startLightbox() {
     document.addEventListener(
@@ -5230,7 +5238,7 @@ ${handle}`.toLowerCase();
         if (list.length === 0) return;
         event.preventDefault();
         event.stopPropagation();
-        const start2 = Math.max(0, list.indexOf(img.src.replace(/[?&]name=[^&]+/, "?name=orig").replace(/&name=[^&]+/, "&name=orig")));
+        const start2 = Math.max(0, list.indexOf(withMediaName(img.src, "orig")));
         open2(list, start2);
       },
       true

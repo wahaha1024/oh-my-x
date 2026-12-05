@@ -103,6 +103,19 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/** Safely switch a pbs.twimg.com media URL to a given size variant.
+ *  Naive string replacement breaks URLs that already carry a `format=` param
+ *  (it would produce two question marks). */
+export function withMediaName(src: string, name: 'orig' | 'small' | 'medium'): string {
+  try {
+    const url = new URL(src, location.href);
+    url.searchParams.set('name', name);
+    return url.href;
+  } catch {
+    return src;
+  }
+}
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

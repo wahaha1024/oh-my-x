@@ -1,7 +1,7 @@
 import { zipSync } from 'fflate';
 import { getSettings } from '../core/config';
 import { recordDownload } from '../core/store';
-import { safeFilename, renderFilename } from '../core/utils';
+import { safeFilename, renderFilename, withMediaName } from '../core/utils';
 import type { MediaItem } from '../core/types';
 
 interface DownloadJob {
@@ -23,8 +23,7 @@ export function mediaFromArticle(article: Element): MediaItem[] {
   photos.forEach((img, index) => {
     const src = img.src;
     if (!src) return;
-    const high = src.replace(/[?&]name=[^&]+/, '?name=orig').replace(/&name=[^&]+/, '&name=orig');
-    out.push({ kind: 'image', url: absolute(high), thumb: src, ext: 'jpg' });
+    out.push({ kind: 'image', url: absolute(withMediaName(src, 'orig')), thumb: src, ext: 'jpg' });
     void index;
   });
   const videos = article.querySelectorAll<HTMLVideoElement>('video');

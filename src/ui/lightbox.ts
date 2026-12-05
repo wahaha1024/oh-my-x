@@ -1,4 +1,5 @@
 import { getSettings } from '../core/config';
+import { withMediaName } from '../core/utils';
 
 let overlay: HTMLElement | null = null;
 let imgEl: HTMLImageElement | null = null;
@@ -110,7 +111,7 @@ function close(): void {
 function imagesOf(article: Element): string[] {
   const imgs = article.querySelectorAll<HTMLImageElement>('[data-testid="tweetPhoto"] img');
   return Array.from(imgs)
-    .map((img) => img.src.replace(/[?&]name=[^&]+/, '?name=orig').replace(/&name=[^&]+/, '&name=orig'))
+    .map((img) => withMediaName(img.src, 'orig'))
     .filter(Boolean);
 }
 
@@ -127,7 +128,7 @@ export function startLightbox(): void {
       if (list.length === 0) return;
       event.preventDefault();
       event.stopPropagation();
-      const start = Math.max(0, list.indexOf(img.src.replace(/[?&]name=[^&]+/, '?name=orig').replace(/&name=[^&]+/, '&name=orig')));
+      const start = Math.max(0, list.indexOf(withMediaName(img.src, 'orig')));
       open(list, start);
     },
     true,

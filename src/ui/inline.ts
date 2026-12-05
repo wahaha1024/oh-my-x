@@ -1,6 +1,6 @@
 import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
-import { isTypingTarget, safeFilename } from '../core/utils';
+import { isTypingTarget, safeFilename, withMediaName } from '../core/utils';
 import { putPost } from '../core/store';
 import { downloadArticleMedia } from '../features/download';
 import { captureArticle } from '../features/screenshot';
@@ -151,7 +151,7 @@ export function startLongPress(): void {
       if (!s.longPressSelect || s.lightbox) return;
       const img = (event.target as Element).closest?.('[data-testid="tweetPhoto"] img') as HTMLImageElement | null;
       if (!img) return;
-      const url = img.src.replace(/[?&]name=[^&]+/, '?name=orig');
+      const url = withMediaName(img.src, 'orig');
       timer = setTimeout(() => {
         timer = null;
         const a = document.createElement('a');

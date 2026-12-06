@@ -35,12 +35,7 @@
 (() => {
   // src/core/config.ts
   var STORAGE_KEY = "ohmyx.settings.v1";
-  // Default three-column ratio, from the user's screenshot (total 1225px):
-  // left 264px (21.6%) / center 655px (53.5%) / right 306px (25.0%).
   var DEFAULT_LAYOUT_WIDTHS = { leftWidth: 264, centerWidth: 655, rightWidth: 306, contentWidth: 655 };
-  // Previous defaults (v0.8.3 and earlier): untouched installs that still
-  // hold exactly these values are migrated to DEFAULT_LAYOUT_WIDTHS on
-  // load; a user who customised any width is left alone.
   var OLD_LAYOUT_WIDTHS = { leftWidth: 275, centerWidth: 600, rightWidth: 350, contentWidth: 600 };
   var DEFAULT_SETTINGS = {
     enabled: true,
@@ -157,32 +152,15 @@
       stored = void 0;
     }
     cache = merge(DEFAULT_SETTINGS, stored);
-    // One-time migration for untouched installs: if every width is still
-    // exactly the old default, move to the new 264/655/306 default. This
-    // only runs in memory (cache); the next save persists it. Customised
-    // widths are never touched. The text width lives in reading (see
-    // applyReading), so it migrates too.
     const l = cache.layout;
     if (l.leftWidth === OLD_LAYOUT_WIDTHS.leftWidth && l.centerWidth === OLD_LAYOUT_WIDTHS.centerWidth && l.rightWidth === OLD_LAYOUT_WIDTHS.rightWidth && l.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth && cache.reading.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth) {
       cache.layout = { ...l, ...DEFAULT_LAYOUT_WIDTHS };
       cache.reading = { ...cache.reading, contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth };
     }
-    // v0.9.1 made photos a bit smaller (imageScale 1 -> 0.85, so
-    // multi-photo grids read better); v0.9.5 goes further to 0.7 after
-    // a live preview confirmed 70% is exact on multi- and single-photo
-    // posts; v0.9.7 halves it to 0.5 because 70% still felt too big.
-    // Untouched installs that still hold a Muse-set default (1, 0.85
-    // or 0.7) get the new one. Anyone who moved the "图片缩放" slider
-    // keeps their value.
     if (l.imageScale === 1 || l.imageScale === 0.85 || l.imageScale === 0.7) {
       cache.layout = { ...cache.layout, imageScale: 0.5 };
     }
-    // v0.8.6 briefly made fullWidth (both side columns hidden) the
-    // default. v0.8.7 restores the three-column view by default: if the
-    // stored settings never recorded a fullWidth choice, the "on" came
-    // from that default, so turn it off. Anyone who toggled the switch
-    // themselves keeps their choice (their stored value wins).
-    if (!stored || !isObject(stored.layout) || !("fullWidth" in stored.layout)) {
+    if (!isObject(stored) || !isObject(stored.layout) || !("fullWidth" in stored.layout)) {
       cache.layout = { ...cache.layout, fullWidth: false };
     }
     return cache;
@@ -1092,16 +1070,9 @@ ${handle}`.toLowerCase();
       root2.removeAttribute("data-omx-full-media");
       return;
     }
-    // Full-width reading hides both side columns (without overwriting
-    // the stored hideLeft/hideSidebar switches, so turning it off
-    // restores the three-column layout as it was).
     const fullWidth = layout.fullWidth === true;
     const hideSidebar = layout.hideSidebar || fullWidth;
     const hideLeft = layout.hideLeft || fullWidth;
-    // Center fill: with both side columns shown, the middle column takes
-    // whatever width is left between them instead of its fixed width, so
-    // the text uses the whole middle region and no blank is left outside
-    // the three-column block.
     const centerFill = layout.centerFill !== false && !fullWidth && !layout.hideSidebar;
     root2.setAttribute("data-omx-hide-sidebar", hideSidebar ? "1" : "0");
     root2.setAttribute("data-omx-hide-left", hideLeft ? "1" : "0");
@@ -1355,15 +1326,6 @@ ${handle}`.toLowerCase();
     const old = document.getElementById(READING_STYLE_ID);
     if (old) old.remove();
     const family = FONT_STACKS[reading.fontFamily] ?? FONT_STACKS.system;
-    // The text column is capped by --omx-reading-content-width (see the
-    // primaryColumn rule below). If it stays at its old value while
-    // centerWidth grows, the post column widens but the text does not.
-    // With contentFollowCenter on (default) and the right sidebar shown,
-    // the effective text width is always the center width, so widening
-    // the middle column widens the text and adds characters per line.
-    // When the sidebar is hidden, v0.8.1+ already lets the text fill the
-    // column (layout's max-width:none rule), so follow does not apply
-    // there; turn it off for an independent, narrower reading width.
     const follow = reading.contentFollowCenter !== false;
     const effectiveContentWidth = follow && layout && !layout.hideSidebar ? layout.centerWidth : reading.contentWidth;
     const css = `
@@ -1379,7 +1341,7 @@ ${handle}`.toLowerCase();
       font-family: var(--omx-reading-font-family) !important;
     }
     [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
-    ${layout?.fullWidth || (layout && layout.centerFill !== false && !layout.hideSidebar) ? "" : `[data-testid="primaryColumn"] > div:first-child > div:last-child {
+    ${layout?.fullWidth || layout && layout.centerFill !== false && !layout.hideSidebar ? "" : `[data-testid="primaryColumn"] > div:first-child > div:last-child {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;
@@ -1400,15 +1362,12 @@ ${handle}`.toLowerCase();
     style.textContent = css;
     (document.head || document.documentElement).appendChild(style);
   }
-  // Eye-care filter, colors from the "绿黄黑护眼模式" userscript
-  // (green #C7EDCC / yellow #CFB988 / dark #000000, each at its own
-  // opacity, default 0.3). A fixed full-screen tint overlay: green and
-  // yellow use multiply so dark content and video keep their depth,
-  // dark is a plain translucent black. pointer-events:none so it never
-  // blocks clicks; z-index sits below the Oh My X panel (2147482999+)
-  // so the panel itself stays untinted.
   var EYE_CARE_OVERLAY_ID = "omx-eye-care-overlay";
-  var EYE_CARE_COLORS = { green: "#C7EDCC", yellow: "#CFB988", dark: "#000000" };
+  var EYE_CARE_COLORS = {
+    green: "#C7EDCC",
+    yellow: "#CFB988",
+    dark: "#000000"
+  };
   function applyEyeCare() {
     const s = getSettings().eyeCare;
     let el = document.getElementById(EYE_CARE_OVERLAY_ID);
@@ -1426,7 +1385,9 @@ ${handle}`.toLowerCase();
     el.style.backgroundColor = EYE_CARE_COLORS[mode];
     el.style.mixBlendMode = mode === "dark" ? "normal" : "multiply";
     el.style.transition = "background-color 0.2s, opacity 0.2s";
-    el.style.opacity = String(s.opacities && typeof s.opacities[mode] === "number" ? s.opacities[mode] : 0.3);
+    el.style.opacity = String(
+      s.opacities && typeof s.opacities[mode] === "number" ? s.opacities[mode] : 0.3
+    );
   }
   function startEyeCare() {
     applyEyeCare();
@@ -1551,601 +1512,6 @@ ${handle}`.toLowerCase();
     if (!(target instanceof HTMLElement)) return false;
     const tag = target.tagName;
     return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
-  }
-
-  // src/features/filter.ts
-  var HIDDEN_ATTR = "data-omx-hidden";
-  var PROMOTED_LABELS = ["Promoted", "推广", "廣告", "广告", "Ad", "プロモーション", "프로모션"];
-  var FILTERED_IDS = /* @__PURE__ */ new Set();
-  var HIDDEN_NODES = /* @__PURE__ */ new WeakSet();
-  var hiddenStats = {};
-  function getHiddenStats() {
-    return { ...hiddenStats };
-  }
-  function isRetweet(article) {
-    const ctx = article.querySelector('[data-testid="socialContext"]');
-    return /retweeted|转推了|轉推了|转发|リポスト|리트윗/i.test(ctx?.textContent || "");
-  }
-  function hasQuote(article) {
-    return article.querySelectorAll('[data-testid="tweetText"]').length > 1;
-  }
-  function parseCount(text) {
-    const m = text.trim().match(/^([\d.]+)\s*([KkMm万億亿]?)/);
-    if (!m) return 0;
-    let n = parseFloat(m[1]);
-    const unit = m[2].toLowerCase();
-    if (unit === "k") n *= 1e3;
-    else if (unit === "m") n *= 1e6;
-    else if (unit === "万") n *= 1e4;
-    else if (unit === "亿") n *= 1e8;
-    return Math.round(n);
-  }
-  function engagementOf(article) {
-    let total = 0;
-    for (const node of article.querySelectorAll('[role="group"] [data-testid="app-text-transition-container"]')) {
-      total += parseCount(node.textContent || "");
-    }
-    return total;
-  }
-  function cellOf(article) {
-    return article.closest('[data-testid="cellInnerDiv"]') || article.closest("article");
-  }
-  function hideCell(cell, reason) {
-    if (HIDDEN_NODES.has(cell)) return;
-    HIDDEN_NODES.add(cell);
-    cell.setAttribute(HIDDEN_ATTR, reason);
-    cell.style.setProperty("display", "none", "important");
-    hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
-  }
-  function tweetIdOf(article) {
-    const link = article.querySelector('a[href*="/status/"]');
-    const match = link?.href.match(/\/status\/(\d+)/);
-    return match?.[1] ?? "";
-  }
-  function articleText(article) {
-    const node = article.querySelector('[data-testid="tweetText"]');
-    return node?.innerText ?? "";
-  }
-  function handleOf2(article) {
-    const node = article.querySelector('[data-testid="User-Name"]');
-    const match = node?.innerText.match(/@([A-Za-z0-9_]+)/);
-    return match?.[1] ?? "";
-  }
-  function isPromotedCell(article) {
-    if (article.querySelector('[data-testid="placementTracking"]')) return true;
-    const candidates = article.querySelectorAll('[data-testid="socialContext"], span, div');
-    for (const el of Array.from(candidates).slice(0, 40)) {
-      const text = (el.innerText || "").trim();
-      if (text.length > 0 && text.length < 24 && PROMOTED_LABELS.some((label) => text === label || text.includes(label))) {
-        return true;
-      }
-    }
-    return false;
-  }
-  var DOM_ADULT_RE = /(onlyfans|fansly|fanvue|nsfw|porn|18\+|成人|约炮|裸聊|福利姬|门槛|电报|telegram|加我|私信|包养|外围|楼凤|空降|看片|黄片|主页看|点我主页|看我简介)/i;
-  var DOM_CONTACT_RE = /(t\.me\/|https?:\/\/|vx|微信|扫码|二维码|telegram)/i;
-  function domAdultSpam(text, handle) {
-    const settings = getSettings().filter;
-    const whitelist = settings.whitelist.map((h) => h.replace(/^@/, "").toLowerCase());
-    if (whitelist.includes(handle.toLowerCase())) return false;
-    if (!DOM_ADULT_RE.test(text)) return false;
-    if (settings.adultSpamLevel === "aggressive") return true;
-    return DOM_CONTACT_RE.test(text);
-  }
-  function shouldHide(article) {
-    const settings = getSettings();
-    if (!settings.enabled) return "";
-    const id = tweetIdOf(article);
-    if (id && FILTERED_IDS.has(id)) return "network-adult-spam";
-    const text = articleText(article);
-    const handle = handleOf2(article);
-    if (settings.filter.ads && isPromotedCell(article)) return "ad";
-    if (settings.filter.hideGrokTweets && article.querySelector('a[href^="/i/grok/share/"]')) return "grok";
-    if (settings.filter.retweets === "hide" && isRetweet(article)) return "retweet";
-    if (settings.filter.quoteTweets === "hide" && hasQuote(article)) return "quote";
-    if (settings.filter.minEngagement > 0 && engagementOf(article) < settings.filter.minEngagement) return "low-engagement";
-    if (matchesCustomBlock(text, handle)) return "custom-word";
-    if (settings.filter.adultSpam && domAdultSpam(text, handle)) return "adult-spam";
-    return "";
-  }
-  function scan(root2) {
-    const articles = root2.querySelectorAll('article[data-testid="tweet"], article[role="article"]');
-    for (const article of articles) {
-      const reason = shouldHide(article);
-      if (!reason) continue;
-      const cell = cellOf(article);
-      if (cell) hideCell(cell, reason);
-    }
-  }
-  var observer = null;
-  function startFiltering() {
-    const run = debounce(() => scan(document), 120);
-    run();
-    if (observer) observer.disconnect();
-    observer = new MutationObserver((mutations) => {
-      for (const m of mutations) {
-        if (m.addedNodes.length) {
-          run();
-          return;
-        }
-      }
-    });
-    observer.observe(document.documentElement, { childList: true, subtree: true });
-    onTweet((tweet) => {
-      const settings = getSettings();
-      if (!settings.enabled) return;
-      if (tweet.isPromoted && settings.filter.ads) {
-        FILTERED_IDS.add(tweet.id);
-        hideById(tweet.id, "ad");
-        return;
-      }
-      if (tweet.isAdultSpam && settings.filter.adultSpam) {
-        FILTERED_IDS.add(tweet.id);
-        hideById(tweet.id, "adult-spam");
-        return;
-      }
-      if (matchesCustomBlock(tweet.text, tweet.handle)) {
-        FILTERED_IDS.add(tweet.id);
-        hideById(tweet.id, "custom-word");
-      }
-    });
-    onSettingsChange(() => {
-      run();
-    });
-  }
-  function hideById(id, reason) {
-    const links = document.querySelectorAll(`a[href*="/status/${id}"]`);
-    for (const link of links) {
-      const article = link.closest("article");
-      if (!article) continue;
-      const cell = cellOf(article);
-      if (cell) hideCell(cell, reason);
-    }
-  }
-
-  // src/features/layout.ts
-  var ROOT_ATTR = "data-omx-layout-root";
-  function markLayoutRoot() {
-    const header = document.querySelector('header[role="banner"]');
-    const primary = document.querySelector('[data-testid="primaryColumn"]');
-    if (!header || !primary) return;
-    let node = primary;
-    while (node && !node.contains(header)) node = node.parentElement;
-    if (!node) return;
-    const sidebar = document.querySelector('[data-testid="sidebarColumn"]');
-    if (sidebar && !node.contains(sidebar)) {
-      let outer = node;
-      while (outer && outer.parentElement && outer.parentElement !== document.body && outer.parentElement.contains(sidebar)) {
-        outer = outer.parentElement;
-      }
-      if (outer && outer !== document.body && outer !== document.documentElement && outer.contains(sidebar)) {
-        node = outer;
-      }
-    }
-    if (node === document.body || node === document.documentElement) return;
-    for (const el of document.querySelectorAll(`[${ROOT_ATTR}]`)) {
-      if (el !== node) el.removeAttribute(ROOT_ATTR);
-    }
-    if (!node.hasAttribute(ROOT_ATTR)) node.setAttribute(ROOT_ATTR, "1");
-  }
-  function startLayout() {
-    applyLayout(getSettings().layout);
-    markLayoutRoot();
-    const refresh = throttle(() => {
-      if (getSettings().layout.enabled) markLayoutRoot();
-    }, 400);
-    const observer2 = new MutationObserver(refresh);
-    observer2.observe(document.documentElement, { childList: true, subtree: true });
-    onSettingsChange((settings) => {
-      applyLayout(settings.layout);
-      if (settings.layout.enabled) markLayoutRoot();
-    });
-  }
-
-  // src/features/appearance.ts
-  function startAppearance() {
-    applyAppearance(getSettings().appearance);
-    onSettingsChange((settings) => applyAppearance(settings.appearance));
-  }
-
-  // src/features/customJs.ts
-  // Custom JS: user-supplied code (inline, and/or a remote file) that
-  // runs after the script's own setup, for debugging and personal
-  // tweaks. It runs in the userscript sandbox with access to the page
-  // DOM and a small debug handle window.__omx (version, settings, and
-  // the layout/reading appliers). Errors are caught and shown as a
-  // toast so a bad snippet can't break the rest of the script. Only run
-  // code from sources you trust: it executes with the script's full
-  // page access. The remote URL is fetched with GM_xmlhttpRequest, so
-  // it must be on a host the script is allowed to connect to
-  // (raw.githubusercontent.com); other hosts fail the fetch.
-  function exposeDebugHandle() {
-    try {
-      const w = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
-      w.__omx = {
-        version: typeof GM_info !== "undefined" && GM_info?.script?.version || "0.1.0",
-        getSettings,
-        updateSettings,
-        patchSection,
-        applyLayout: () => applyLayout(getSettings().layout),
-        applyReading: () => applyReading(getSettings().reading, getSettings().layout),
-        toast
-      };
-    } catch (err2) {
-      console.error("[Oh My X] failed to expose debug handle", err2);
-    }
-  }
-  // Custom JS runs by injecting a <script> element, NOT new Function:
-  // X's CSP has no 'unsafe-eval', so evaluating a string is blocked
-  // (that is why the first version silently failed on x.com). Inline
-  // scripts are allowed, but the policy also carries a nonce, which
-  // disables 'unsafe-inline' — so the nonce is copied from one of X's
-  // own scripts before injecting. The code runs in the page context
-  // with window.__omx as `omx` (no GM_* APIs inside the snippet) and
-  // reports back through a CustomEvent; if nothing reports back within
-  // 5s (e.g. the script was blocked) it resolves as a failure instead
-  // of claiming success.
-  function runCustomJsCode(code, source) {
-    return new Promise((resolve) => {
-      const w = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
-      const targets = w === window ? [window] : [window, w];
-      const onResult = (e) => {
-        clearTimeout(timer);
-        targets.forEach((t) => t.removeEventListener("omx-customjs-result", onResult));
-        resolve(e.detail || { ok: false, error: "未知错误" });
-      };
-      const timer = setTimeout(() => {
-        targets.forEach((t) => t.removeEventListener("omx-customjs-result", onResult));
-        resolve({ ok: false, error: "未收到执行结果（可能被页面 CSP 拦截）" });
-      }, 5000);
-      targets.forEach((t) => t.addEventListener("omx-customjs-result", onResult));
-      try {
-        const script = document.createElement("script");
-        const nonceEl = document.querySelector("script[nonce]");
-        const nonce = nonceEl ? (nonceEl.getAttribute("nonce") || nonceEl.nonce || "") : "";
-        if (nonce) { script.nonce = nonce; script.setAttribute("nonce", nonce); }
-        const safe = String(code).replace(/<\/script/gi, "<\\/script");
-        script.textContent = ";(function(omx,document,window){try{\n" + safe + "\n}catch(e){window.dispatchEvent(new CustomEvent('omx-customjs-result',{detail:{ok:false,error:String((e&&e.message)||e)}}));return;}window.dispatchEvent(new CustomEvent('omx-customjs-result',{detail:{ok:true}}));})(window.__omx,document,window);";
-        (document.head || document.documentElement).appendChild(script);
-        script.remove();
-      } catch (err2) {
-        clearTimeout(timer);
-        targets.forEach((t) => t.removeEventListener("omx-customjs-result", onResult));
-        console.error("[Oh My X] custom JS failed (" + source + ")", err2);
-        resolve({ ok: false, error: String(err2 && err2.message || err2) });
-      }
-    });
-  }
-  async function runCustomJs(force) {
-    const s = getSettings().customJs;
-    // A manual "Run now" click runs even while the toggle is off; the
-    // automatic run on page load respects the toggle.
-    if (!s || (!s.enabled && !force)) return { ok: false, skipped: true };
-    exposeDebugHandle();
-    const fetchRemote = () => new Promise((resolve) => {
-      const url = (s.url || "").trim();
-      if (!url) return resolve(null);
-      if (typeof GM_xmlhttpRequest !== "function") {
-        toast(t("settings.customJs.urlFailed"));
-        return resolve(null);
-      }
-      GM_xmlhttpRequest({
-        method: "GET",
-        url,
-        timeout: 10000,
-        onload: (res) => {
-          if (res.status >= 200 && res.status < 300) resolve(String(res.responseText || ""));
-          else { toast(t("settings.customJs.urlFailed") + ": HTTP " + res.status); resolve(null); }
-        },
-        onerror: () => { toast(t("settings.customJs.urlFailed")); resolve(null); },
-        ontimeout: () => { toast(t("settings.customJs.urlFailed")); resolve(null); }
-      });
-    });
-    const runInline = async () => {
-      const code = (getSettings().customJs.code || "").trim();
-      if (!code) return { ok: true, ran: false };
-      const r = await runCustomJsCode(code, "inline");
-      return { ok: r.ok, ran: r.ok, error: r.error };
-    };
-    let ran = false;
-    let error = "";
-    const remote = await fetchRemote();
-    if (remote && remote.trim()) {
-      const r = await runCustomJsCode(remote, "remote");
-      if (r.ok) ran = true; else error = r.error || "";
-    }
-    const inline = await runInline();
-    if (inline.ok && inline.ran) ran = true;
-    else if (!inline.ok) error = inline.error || error;
-    if (ran) {
-      toast(t("settings.customJs.ran"));
-      return { ok: true, ran: true };
-    }
-    if (error) {
-      toast(t("settings.customJs.failed") + ": " + error);
-      return { ok: false, error };
-    }
-    return { ok: true, ran: false };
-  }
-  function startCustomJs() {
-    exposeDebugHandle();
-    runCustomJs();
-  }
-
-  // src/core/store.ts
-  var DB_NAME = "oh-my-x";
-  var DB_VERSION = 2;
-  var STORE_POSTS = "posts";
-  var STORE_DOWNLOADS = "downloads";
-  var dbPromise = null;
-  function openDb() {
-    if (dbPromise) return dbPromise;
-    dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_POSTS)) {
-          const store = db.createObjectStore(STORE_POSTS, { keyPath: "id" });
-          store.createIndex("capturedAt", "capturedAt");
-          store.createIndex("author", "author");
-        }
-        if (!db.objectStoreNames.contains(STORE_DOWNLOADS)) {
-          db.createObjectStore(STORE_DOWNLOADS, { keyPath: "url" });
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    return dbPromise;
-  }
-  function tx(mode, fn) {
-    return openDb().then(
-      (db) => new Promise((resolve, reject) => {
-        const t2 = db.transaction(STORE_POSTS, mode);
-        const req = fn(t2.objectStore(STORE_POSTS));
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      })
-    );
-  }
-  async function putPost(record) {
-    await tx("readwrite", (store) => store.put(record));
-  }
-  async function getPost(id) {
-    return tx("readonly", (store) => store.get(id));
-  }
-  async function getAllPosts() {
-    return tx("readonly", (store) => store.getAll());
-  }
-  async function deletePost(id) {
-    await tx("readwrite", (store) => store.delete(id));
-  }
-  async function trimPosts(max) {
-    const all = await getAllPosts();
-    if (all.length <= max) return;
-    const removable = all.filter((p) => !p.pinned && !p.favorite).sort((a, b) => a.capturedAt - b.capturedAt);
-    const overflow = all.length - max;
-    for (let i2 = 0; i2 < Math.min(overflow, removable.length); i2 += 1) {
-      await deletePost(removable[i2].id);
-    }
-  }
-  async function autoClean(days) {
-    if (days <= 0) return;
-    const cutoff = Date.now() - days * 864e5;
-    const all = await getAllPosts();
-    for (const p of all) {
-      if (!p.pinned && !p.favorite && p.capturedAt < cutoff) {
-        await deletePost(p.id);
-      }
-    }
-  }
-  async function recordDownload(url, postId, name) {
-    const db = await openDb();
-    await new Promise((resolve, reject) => {
-      const t2 = db.transaction(STORE_DOWNLOADS, "readwrite");
-      t2.objectStore(STORE_DOWNLOADS).put({ url, postId, name, at: Date.now() });
-      t2.oncomplete = () => resolve();
-      t2.onerror = () => reject(t2.error);
-    });
-  }
-  async function exportAll() {
-    const all = await getAllPosts();
-    return JSON.stringify({ version: 1, exportedAt: Date.now(), posts: all }, null, 2);
-  }
-  async function importAll(json) {
-    const parsed = JSON.parse(json);
-    const posts = Array.isArray(parsed.posts) ? parsed.posts : [];
-    let n = 0;
-    for (const p of posts) {
-      if (p && typeof p.id === "string") {
-        await putPost(p);
-        n += 1;
-      }
-    }
-    return n;
-  }
-
-  // src/features/posts.ts
-  var seen = /* @__PURE__ */ new Map();
-  var pending = /* @__PURE__ */ new Map();
-  function sourceOfPath() {
-    const path = location.pathname;
-    if (path === "/" || path === "/home") return "home";
-    if (path.startsWith("/explore")) return "explore";
-    if (path.startsWith("/search")) return "search";
-    if (path.startsWith("/i/bookmarks")) return "bookmarks";
-    if (path.startsWith("/i/history/likes")) return "likes";
-    if (path.startsWith("/i/history")) return "history";
-    if (path.startsWith("/notifications")) return "notifications";
-    if (path.startsWith("/i/lists")) return "lists";
-    if (/^\/[A-Za-z0-9_]+\/status\//.test(path)) return "detail";
-    if (/^\/[A-Za-z0-9_]+$/.test(path)) return "profile";
-    return "other";
-  }
-  function toRecord(tweet) {
-    return {
-      id: tweet.id,
-      author: tweet.author,
-      handle: tweet.handle,
-      text: tweet.text,
-      createdAt: tweet.createdAt,
-      capturedAt: Date.now(),
-      source: sourceOfPath(),
-      url: `https://x.com/${tweet.handle || "i"}/status/${tweet.id}`,
-      media: tweet.media,
-      favorite: false,
-      pinned: false,
-      note: "",
-      quickGone: false
-    };
-  }
-  var flush = debounce(async () => {
-    const settings = getSettings().posts;
-    if (!settings.enabled) return;
-    const records = Array.from(pending.values());
-    pending.clear();
-    for (const record of records) {
-      try {
-        await putPost(record);
-      } catch (err2) {
-        console.error("[Oh My X] failed to store post", err2);
-      }
-    }
-    await trimPosts(settings.maxRecords);
-  }, 800);
-  function startPostCapture() {
-    onTweet((tweet) => {
-      const settings = getSettings();
-      if (!settings.enabled || !settings.posts.enabled) return;
-      if (settings.filter.ads && tweet.isPromoted) return;
-      if (settings.filter.adultSpam && tweet.isAdultSpam) return;
-      if (sourceOfPath() === "detail" && !settings.posts.recordDetailPage) return;
-      const now = Date.now();
-      const state = seen.get(tweet.id);
-      if (state) {
-        state.lastSeen = now;
-        return;
-      }
-      seen.set(tweet.id, { firstSeen: now, lastSeen: now });
-      if (!pending.has(tweet.id)) pending.set(tweet.id, toRecord(tweet));
-      flush();
-      if (sourceOfPath() === "home") {
-        setTimeout(() => {
-          if (document.querySelector(`a[href*="/status/${tweet.id}"]`)) return;
-          void getPost(tweet.id).then((rec) => {
-            if (rec) void putPost({ ...rec, quickGone: true });
-          });
-        }, 3200);
-      }
-    });
-    const cleanupTimer = setInterval(() => {
-      const settings = getSettings().posts;
-      if (settings.autoCleanDays > 0) void autoClean(settings.autoCleanDays);
-    }, 6 * 60 * 60 * 1e3);
-    void cleanupTimer;
-  }
-
-  // src/features/reading.ts
-  function startReading() {
-    applyReading(getSettings().reading, getSettings().layout);
-    onSettingsChange((settings) => applyReading(settings.reading, settings.layout));
-  }
-
-  // src/features/x-tweaks.ts
-  var STYLE_ID2 = "omx-tweaks-style";
-  var CSS = `
-  html[data-omx-nav="comfortable"] header[role="banner"] nav > a,
-  html[data-omx-nav="comfortable"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
-  html[data-omx-nav="compact"] header[role="banner"] nav > a,
-  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"] {
-    padding-top: 0 !important;
-    padding-bottom: 0 !important;
-  }
-  html[data-omx-nav="compact"] header[role="banner"] nav > a > div,
-  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"] > div {
-    padding-top: 6px !important;
-    padding-bottom: 6px !important;
-  }
-
-  html[data-omx-hide-metrics="1"] [data-testid="tweet"] [role="group"] [data-testid="app-text-transition-container"] {
-    display: none !important;
-  }
-
-  html[data-omx-hide-suggested="1"] [data-testid="primaryColumn"] aside[role="complementary"] {
-    display: none !important;
-  }
-
-  [data-omx-foryou="1"] { display: none !important; }
-
-  /* 专注模式：只留时间线 */
-  html[data-omx-focus="1"] [data-testid="sidebarColumn"] { display: none !important; }
-  html[data-omx-focus="1"] header[role="banner"] { width: 88px !important; }
-  html[data-omx-focus="1"] header[role="banner"] nav a span,
-  html[data-omx-focus="1"] header[role="banner"] nav [dir="ltr"] span { display: none !important; }
-  html[data-omx-focus="1"] [data-testid="SideNav_NewTweet_Button"] { display: none !important; }
-
-  /* 页面主题 */
-  html[data-omx-page-theme="paper"] body,
-  html[data-omx-page-theme="paper"] [data-testid="primaryColumn"],
-  html[data-omx-page-theme="paper"] [data-testid="sidebarColumn"],
-  html[data-omx-page-theme="paper"] header[role="banner"] { background: #f5f0e6 !important; }
-  html[data-omx-page-theme="paper"] [data-testid="tweetText"],
-  html[data-omx-page-theme="paper"] [data-testid="User-Name"] { color: #3a3226 !important; }
-  html[data-omx-page-theme="oled"] body,
-  html[data-omx-page-theme="oled"] [data-testid="primaryColumn"],
-  html[data-omx-page-theme="oled"] [data-testid="sidebarColumn"],
-  html[data-omx-page-theme="oled"] header[role="banner"] { background: #000 !important; }
-
-  /* 引用推文弱化 */
-  article [data-testid="tweet"] [data-testid="tweetText"] { opacity: .82; }
-`;
-  var FOR_YOU_RE = /^(For you|为你|為你|为你推荐|推薦|推荐|おすすめ|추천)/i;
-  function installCss() {
-    if (document.getElementById(STYLE_ID2)) return;
-    const style = document.createElement("style");
-    style.id = STYLE_ID2;
-    style.textContent = CSS;
-    (document.head || document.documentElement).appendChild(style);
-  }
-  function switchToFollowing() {
-    if (!getSettings().filter.hideForYouTimeline) return;
-    if (location.pathname !== "/home" && location.pathname !== "/") return;
-    for (const list of document.querySelectorAll('div[role="tablist"]')) {
-      const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
-      const forYou = tabs.find((tab) => FOR_YOU_RE.test((tab.textContent || "").trim()));
-      if (!forYou) continue;
-      forYou.setAttribute("data-omx-foryou", "1");
-      if (forYou.getAttribute("aria-selected") === "true") {
-        const index2 = tabs.indexOf(forYou);
-        const next = tabs[index2 + 1] ?? tabs[index2 - 1];
-        if (next && next !== forYou) next.click();
-      }
-      break;
-    }
-  }
-  function apply() {
-    const s = getSettings();
-    const root2 = document.documentElement;
-    root2.setAttribute("data-omx-nav", s.layout.navDensity);
-    root2.setAttribute("data-omx-hide-metrics", s.layout.hideMetrics ? "1" : "0");
-    root2.setAttribute("data-omx-hide-suggested", s.filter.hideSuggestedContent ? "1" : "0");
-    root2.setAttribute("data-omx-focus", s.reading.focusMode ? "1" : "0");
-    root2.setAttribute("data-omx-page-theme", s.reading.theme);
-    if (!s.filter.hideForYouTimeline) {
-      for (const el of document.querySelectorAll("[data-omx-foryou]")) el.removeAttribute("data-omx-foryou");
-    } else {
-      switchToFollowing();
-    }
-  }
-  function startXTweaks() {
-    installCss();
-    apply();
-    onSettingsChange(apply);
-    const tick = throttle(() => {
-      if (getSettings().filter.hideForYouTimeline) switchToFollowing();
-    }, 700);
-    const observer2 = new MutationObserver(tick);
-    observer2.observe(document.documentElement, { childList: true, subtree: true });
   }
 
   // src/core/i18n.ts
@@ -2526,6 +1892,249 @@ ${handle}`.toLowerCase();
     return out;
   }
 
+  // src/features/filter.ts
+  var HIDDEN_ATTR = "data-omx-hidden";
+  var PROMOTED_LABELS = ["Promoted", "推广", "廣告", "广告", "Ad", "プロモーション", "프로모션"];
+  var FILTERED_IDS = /* @__PURE__ */ new Set();
+  var HIDDEN_NODES = /* @__PURE__ */ new WeakSet();
+  var hiddenStats = {};
+  function getHiddenStats() {
+    return { ...hiddenStats };
+  }
+  function isRetweet(article) {
+    const ctx = article.querySelector('[data-testid="socialContext"]');
+    return /retweeted|转推了|轉推了|转发|リポスト|리트윗/i.test(ctx?.textContent || "");
+  }
+  function hasQuote(article) {
+    return article.querySelectorAll('[data-testid="tweetText"]').length > 1;
+  }
+  function parseCount(text) {
+    const m = text.trim().match(/^([\d.]+)\s*([KkMm万億亿]?)/);
+    if (!m) return 0;
+    let n = parseFloat(m[1]);
+    const unit = m[2].toLowerCase();
+    if (unit === "k") n *= 1e3;
+    else if (unit === "m") n *= 1e6;
+    else if (unit === "万") n *= 1e4;
+    else if (unit === "亿") n *= 1e8;
+    return Math.round(n);
+  }
+  function engagementOf(article) {
+    let total = 0;
+    for (const node of article.querySelectorAll('[role="group"] [data-testid="app-text-transition-container"]')) {
+      total += parseCount(node.textContent || "");
+    }
+    return total;
+  }
+  function cellOf(article) {
+    return article.closest('[data-testid="cellInnerDiv"]') || article.closest("article");
+  }
+  function hideCell(cell, reason) {
+    if (HIDDEN_NODES.has(cell)) return;
+    HIDDEN_NODES.add(cell);
+    cell.setAttribute(HIDDEN_ATTR, reason);
+    cell.style.setProperty("display", "none", "important");
+    hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
+  }
+  function tweetIdOf(article) {
+    const link = article.querySelector('a[href*="/status/"]');
+    const match = link?.href.match(/\/status\/(\d+)/);
+    return match?.[1] ?? "";
+  }
+  function articleText(article) {
+    const node = article.querySelector('[data-testid="tweetText"]');
+    return node?.innerText ?? "";
+  }
+  function handleOf2(article) {
+    const node = article.querySelector('[data-testid="User-Name"]');
+    const match = node?.innerText.match(/@([A-Za-z0-9_]+)/);
+    return match?.[1] ?? "";
+  }
+  function isPromotedCell(article) {
+    if (article.querySelector('[data-testid="placementTracking"]')) return true;
+    const candidates = article.querySelectorAll('[data-testid="socialContext"], span, div');
+    for (const el of Array.from(candidates).slice(0, 40)) {
+      const text = (el.innerText || "").trim();
+      if (text.length > 0 && text.length < 24 && PROMOTED_LABELS.some((label) => text === label || text.includes(label))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  var DOM_ADULT_RE = /(onlyfans|fansly|fanvue|nsfw|porn|18\+|成人|约炮|裸聊|福利姬|门槛|电报|telegram|加我|私信|包养|外围|楼凤|空降|看片|黄片|主页看|点我主页|看我简介)/i;
+  var DOM_CONTACT_RE = /(t\.me\/|https?:\/\/|vx|微信|扫码|二维码|telegram)/i;
+  function domAdultSpam(text, handle) {
+    const settings = getSettings().filter;
+    const whitelist = settings.whitelist.map((h) => h.replace(/^@/, "").toLowerCase());
+    if (whitelist.includes(handle.toLowerCase())) return false;
+    if (!DOM_ADULT_RE.test(text)) return false;
+    if (settings.adultSpamLevel === "aggressive") return true;
+    return DOM_CONTACT_RE.test(text);
+  }
+  function shouldHide(article) {
+    const settings = getSettings();
+    if (!settings.enabled) return "";
+    const id = tweetIdOf(article);
+    if (id && FILTERED_IDS.has(id)) return "network-adult-spam";
+    const text = articleText(article);
+    const handle = handleOf2(article);
+    if (settings.filter.ads && isPromotedCell(article)) return "ad";
+    if (settings.filter.hideGrokTweets && article.querySelector('a[href^="/i/grok/share/"]')) return "grok";
+    if (settings.filter.retweets === "hide" && isRetweet(article)) return "retweet";
+    if (settings.filter.quoteTweets === "hide" && hasQuote(article)) return "quote";
+    if (settings.filter.minEngagement > 0 && engagementOf(article) < settings.filter.minEngagement) return "low-engagement";
+    if (matchesCustomBlock(text, handle)) return "custom-word";
+    if (settings.filter.adultSpam && domAdultSpam(text, handle)) return "adult-spam";
+    return "";
+  }
+  function scan(root2) {
+    const articles = root2.querySelectorAll('article[data-testid="tweet"], article[role="article"]');
+    for (const article of articles) {
+      const reason = shouldHide(article);
+      if (!reason) continue;
+      const cell = cellOf(article);
+      if (cell) hideCell(cell, reason);
+    }
+  }
+  var observer = null;
+  function startFiltering() {
+    const run = debounce(() => scan(document), 120);
+    run();
+    if (observer) observer.disconnect();
+    observer = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.addedNodes.length) {
+          run();
+          return;
+        }
+      }
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    onTweet((tweet) => {
+      const settings = getSettings();
+      if (!settings.enabled) return;
+      if (tweet.isPromoted && settings.filter.ads) {
+        FILTERED_IDS.add(tweet.id);
+        hideById(tweet.id, "ad");
+        return;
+      }
+      if (tweet.isAdultSpam && settings.filter.adultSpam) {
+        FILTERED_IDS.add(tweet.id);
+        hideById(tweet.id, "adult-spam");
+        return;
+      }
+      if (matchesCustomBlock(tweet.text, tweet.handle)) {
+        FILTERED_IDS.add(tweet.id);
+        hideById(tweet.id, "custom-word");
+      }
+    });
+    onSettingsChange(() => {
+      run();
+    });
+  }
+  function hideById(id, reason) {
+    const links = document.querySelectorAll(`a[href*="/status/${id}"]`);
+    for (const link of links) {
+      const article = link.closest("article");
+      if (!article) continue;
+      const cell = cellOf(article);
+      if (cell) hideCell(cell, reason);
+    }
+  }
+
+  // src/core/store.ts
+  var DB_NAME = "oh-my-x";
+  var DB_VERSION = 2;
+  var STORE_POSTS = "posts";
+  var STORE_DOWNLOADS = "downloads";
+  var dbPromise = null;
+  function openDb() {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_POSTS)) {
+          const store = db.createObjectStore(STORE_POSTS, { keyPath: "id" });
+          store.createIndex("capturedAt", "capturedAt");
+          store.createIndex("author", "author");
+        }
+        if (!db.objectStoreNames.contains(STORE_DOWNLOADS)) {
+          db.createObjectStore(STORE_DOWNLOADS, { keyPath: "url" });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    return dbPromise;
+  }
+  function tx(mode, fn) {
+    return openDb().then(
+      (db) => new Promise((resolve, reject) => {
+        const t2 = db.transaction(STORE_POSTS, mode);
+        const req = fn(t2.objectStore(STORE_POSTS));
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      })
+    );
+  }
+  async function putPost(record) {
+    await tx("readwrite", (store) => store.put(record));
+  }
+  async function getPost(id) {
+    return tx("readonly", (store) => store.get(id));
+  }
+  async function getAllPosts() {
+    return tx("readonly", (store) => store.getAll());
+  }
+  async function deletePost(id) {
+    await tx("readwrite", (store) => store.delete(id));
+  }
+  async function trimPosts(max) {
+    const all = await getAllPosts();
+    if (all.length <= max) return;
+    const removable = all.filter((p) => !p.pinned && !p.favorite).sort((a, b) => a.capturedAt - b.capturedAt);
+    const overflow = all.length - max;
+    for (let i2 = 0; i2 < Math.min(overflow, removable.length); i2 += 1) {
+      await deletePost(removable[i2].id);
+    }
+  }
+  async function autoClean(days) {
+    if (days <= 0) return;
+    const cutoff = Date.now() - days * 864e5;
+    const all = await getAllPosts();
+    for (const p of all) {
+      if (!p.pinned && !p.favorite && p.capturedAt < cutoff) {
+        await deletePost(p.id);
+      }
+    }
+  }
+  async function recordDownload(url, postId, name) {
+    const db = await openDb();
+    await new Promise((resolve, reject) => {
+      const t2 = db.transaction(STORE_DOWNLOADS, "readwrite");
+      t2.objectStore(STORE_DOWNLOADS).put({ url, postId, name, at: Date.now() });
+      t2.oncomplete = () => resolve();
+      t2.onerror = () => reject(t2.error);
+    });
+  }
+  async function exportAll() {
+    const all = await getAllPosts();
+    return JSON.stringify({ version: 1, exportedAt: Date.now(), posts: all }, null, 2);
+  }
+  async function importAll(json) {
+    const parsed = JSON.parse(json);
+    const posts = Array.isArray(parsed.posts) ? parsed.posts : [];
+    let n = 0;
+    for (const p of posts) {
+      if (p && typeof p.id === "string") {
+        await putPost(p);
+        n += 1;
+      }
+    }
+    return n;
+  }
+
   // src/ui/posts-view.ts
   var filter = "all";
   var sort = "captured";
@@ -2750,8 +2359,6 @@ ${handle}`.toLowerCase();
   var MAX_LEFT = 500;
   var MAX_CENTER = 1400;
   var MAX_RIGHT = 700;
-  // Drag snapping: coarse drag snaps to 5px so a small mouse move no
-  // longer overshoots by a few px; Shift held = 1px fine adjustment.
   var DRAG_STEP = 5;
   var DRAG_FINE_STEP = 1;
   var DRAG_KEY_STEP = 10;
@@ -2764,11 +2371,6 @@ ${handle}`.toLowerCase();
     const stage = document.createElement("div");
     stage.className = "omx-stage";
     wrap.append(hint, stage);
-    // Manual entry for one lane: typing a number changes only that lane
-    // (the others stay put); dragging a divider keeps the dragged pair's
-    // sum constant instead. The text width lives in reading (see
-    // applyReading), so a center change also syncs reading.contentWidth
-    // when "content follows center" is on and the sidebar is shown.
     function centerPatch(centerWidth) {
       const follow = getSettings().reading.contentFollowCenter !== false;
       return follow ? { centerWidth, contentWidth: centerWidth } : { centerWidth };
@@ -2778,11 +2380,6 @@ ${handle}`.toLowerCase();
       const follow = s.reading.contentFollowCenter !== false;
       return follow && !s.layout.hideSidebar ? { contentWidth: centerWidth } : null;
     }
-    // Center fill: with both side columns shown, the middle column's
-    // width is whatever the viewport leaves between them. The stored
-    // centerWidth is kept as the fixed width to return to when fill is
-    // switched off (e.g. by typing a center number or dragging the
-    // center slider below).
     function isCenterFill() {
       const s = getSettings().layout;
       return s.centerFill !== false && !s.fullWidth && !s.hideSidebar;
@@ -2797,13 +2394,14 @@ ${handle}`.toLowerCase();
     }
     function commitWidth(key, raw) {
       const v = Math.round(Number(raw));
-      if (!Number.isFinite(v)) { render(); return; }
+      if (!Number.isFinite(v)) {
+        render();
+        return;
+      }
       if (key === "left") patchSection("layout", { leftWidth: clamp(v, MIN_LEFT, MAX_LEFT) });
       else if (key === "right") patchSection("layout", { rightWidth: clamp(v, MIN_RIGHT, MAX_RIGHT) });
       else if (key === "center") {
         const c = clamp(v, MIN_CENTER, MAX_CENTER);
-        // Typing an explicit center width turns center fill off, or the
-        // number would have no visible effect.
         patchSection("layout", { ...centerPatch(c), centerFill: false });
         const rp = centerReadingPatch(c);
         if (rp) patchSection("reading", rp);
@@ -2825,8 +2423,15 @@ ${handle}`.toLowerCase();
       num.addEventListener("click", (event) => event.stopPropagation());
       num.addEventListener("change", () => commitWidth(key, num.value));
       num.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") { event.preventDefault(); commitWidth(key, num.value); num.blur(); }
-        if (event.key === "Escape") { num.value = String(currentWidth(key)); num.blur(); }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commitWidth(key, num.value);
+          num.blur();
+        }
+        if (event.key === "Escape") {
+          num.value = String(currentWidth(key));
+          num.blur();
+        }
         event.stopPropagation();
       });
       const val = document.createElement("div");
@@ -2921,8 +2526,6 @@ ${handle}`.toLowerCase();
     }
     function render(override) {
       const s = getSettings().layout;
-      // Full-width mode makes the three lane widths irrelevant; dim the
-      // editor and block dragging until it is switched off again.
       wrap.style.opacity = s.fullWidth ? ".45" : "";
       stage.style.pointerEvents = s.fullWidth ? "none" : "";
       const l = override?.left ?? s.leftWidth;
@@ -2937,12 +2540,10 @@ ${handle}`.toLowerCase();
       gap.el.style.display = showRight ? "none" : "";
       d2.style.display = "";
       const W = stage.clientWidth || 344;
-      // Show px + share of the three columns, e.g. "655px · 53.5%".
-      // Don't overwrite a number box the user is typing in.
       const total = (showLeft ? l : 0) + c + (showRight ? r : 0) || 1;
-      const pct = (v) => `${((v / total) * 100).toFixed(1)}%`;
+      const pct = (v) => `${(v / total * 100).toFixed(1)}%`;
       const setLane = (lane, v) => {
-        if (document.activeElement !== lane.num) lane.num.value = String(Math.round(v));
+        if (lane.num && document.activeElement !== lane.num) lane.num.value = String(Math.round(v));
         lane.val.textContent = `${Math.round(v)}px · ${pct(v)}`;
       };
       if (showRight) {
@@ -2988,50 +2589,59 @@ ${handle}`.toLowerCase();
     }
     d1.addEventListener("pointerdown", startDrag(1));
     d2.addEventListener("pointerdown", startDrag(2));
-    // Snap helper: coarse drag snaps to DRAG_STEP so a 1px mouse move
-    // (about 3.5px at the editor's scale) no longer overshoots; Shift
-    // held while dragging gives 1px fine adjustment.
-    const snap = (v, step) => Math.round(v / step) * step;
+    const snap = (v, step2) => Math.round(v / step2) * step2;
     const applyDragDelta = (which, dx, fine) => {
       const s = getSettings().layout;
       const showRight = !s.hideSidebar;
-      const step = fine ? DRAG_FINE_STEP : DRAG_STEP;
+      const step2 = fine ? DRAG_FINE_STEP : DRAG_STEP;
       if (which === 1) {
         if (isCenterFill()) {
-          // Center fill: dragging the left divider only resizes the left
-          // column; the center adapts to the remaining viewport width.
-          const newLeft = clamp(snap(drag2.left + dx, step), MIN_LEFT, window.innerWidth - MIN_CENTER - drag2.right - 32);
-          drag2.left = Math.round(newLeft);
+          const newLeft2 = clamp(
+            snap(drag2.left + dx, step2),
+            MIN_LEFT,
+            window.innerWidth - MIN_CENTER - drag2.right - 32
+          );
+          drag2.left = Math.round(newLeft2);
           scheduleSave({ leftWidth: drag2.left });
-          render({ left: drag2.left, center: Math.max(MIN_CENTER, window.innerWidth - drag2.left - drag2.right - 32), right: drag2.right, gap: drag2.gap });
+          render({
+            left: drag2.left,
+            center: Math.max(MIN_CENTER, window.innerWidth - drag2.left - drag2.right - 32),
+            right: drag2.right,
+            gap: drag2.gap
+          });
           return;
         }
         const pair = drag2.left + drag2.center;
-        const newLeft = clamp(snap(drag2.left + dx, step), MIN_LEFT, pair - MIN_CENTER);
+        const newLeft = clamp(snap(drag2.left + dx, step2), MIN_LEFT, pair - MIN_CENTER);
         drag2.left = Math.round(newLeft);
         drag2.center = Math.round(pair - newLeft);
         scheduleSave({ leftWidth: drag2.left, ...centerPatch(drag2.center) }, centerReadingPatch(drag2.center));
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       } else if (showRight) {
         if (isCenterFill()) {
-          // Center fill: dragging the right divider only resizes the
-          // right column; the center adapts.
-          const newRight = clamp(snap(drag2.right - dx, step), MIN_RIGHT, window.innerWidth - MIN_CENTER - drag2.left - 32);
-          drag2.right = Math.round(newRight);
+          const newRight2 = clamp(
+            snap(drag2.right - dx, step2),
+            MIN_RIGHT,
+            window.innerWidth - MIN_CENTER - drag2.left - 32
+          );
+          drag2.right = Math.round(newRight2);
           scheduleSave({ rightWidth: drag2.right });
-          render({ left: drag2.left, center: Math.max(MIN_CENTER, window.innerWidth - drag2.left - drag2.right - 32), right: drag2.right, gap: drag2.gap });
+          render({
+            left: drag2.left,
+            center: Math.max(MIN_CENTER, window.innerWidth - drag2.left - drag2.right - 32),
+            right: drag2.right,
+            gap: drag2.gap
+          });
           return;
         }
         const pair = drag2.center + drag2.right;
-        const newRight = clamp(snap(drag2.right - dx, step), MIN_RIGHT, pair - MIN_CENTER);
+        const newRight = clamp(snap(drag2.right - dx, step2), MIN_RIGHT, pair - MIN_CENTER);
         drag2.right = Math.round(newRight);
         drag2.center = Math.round(pair - newRight);
         scheduleSave({ ...centerPatch(drag2.center), rightWidth: drag2.right }, centerReadingPatch(drag2.center));
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       } else {
-        // Sidebar hidden: d2 drags the right gap. Moving right by dx
-        // shrinks the gap by dx.
-        drag2.gap = Math.round(clamp(snap(drag2.gap - dx, step), 0, MAX_RIGHT_GAP));
+        drag2.gap = Math.round(clamp(snap(drag2.gap - dx, step2), 0, MAX_RIGHT_GAP));
         scheduleSave({ rightGap: drag2.gap });
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       }
@@ -3042,13 +2652,20 @@ ${handle}`.toLowerCase();
       if (Math.abs(event.clientX - drag2.startX) > 4) drag2.moved = true;
       applyDragDelta(drag2.which, dx, event.shiftKey);
     });
-    // Keyboard: focus a divider, ArrowLeft/Right moves it ±10px
-    // (Shift: ±1px). Double-click resets all three columns to default.
     const keyAdjust = (which, event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault();
       const s = getSettings().layout;
-      drag2 = { which, startX: 0, left: s.leftWidth, center: s.centerWidth, right: s.rightWidth, gap: s.rightGap, scale: scaleFor(!s.hideLeft, !s.hideSidebar), moved: true };
+      drag2 = {
+        which,
+        startX: 0,
+        left: s.leftWidth,
+        center: s.centerWidth,
+        right: s.rightWidth,
+        gap: s.rightGap,
+        scale: scaleFor(!s.hideLeft, !s.hideSidebar),
+        moved: true
+      };
       const delta = (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? DRAG_FINE_STEP : DRAG_KEY_STEP);
       applyDragDelta(which, delta, event.shiftKey);
       flashSave();
@@ -3158,15 +2775,13 @@ ${handle}`.toLowerCase();
       out.textContent = format(Number(input.value));
     });
     input.addEventListener("change", () => onChange(Number(input.value)));
-    // Lets the settings view refresh this slider when the same value
-    // changes elsewhere (e.g. dragging the layout editor dividers):
-    // without this the slider keeps showing its initial value.
-    row.syncValue = (v) => {
+    const rangeRowEl = row;
+    rangeRowEl.syncValue = (v) => {
       if (document.activeElement !== input) input.value = String(v);
       out.textContent = format(v);
     };
     row.append(labelEl, input, out);
-    return row;
+    return rangeRowEl;
   }
   function selectRow(label, value, options, onChange) {
     const row = document.createElement("div");
@@ -3236,12 +2851,6 @@ ${handle}`.toLowerCase();
     row.append(labelEl, input);
     return row;
   }
-  // The Custom JS editor, shared by the settings section and the
-  // dedicated "Custom JS" tab. Both edit the same stored settings, so
-  // either one can drive debugging directly in the panel: type code (or
-  // a remote URL), hit Run, and the page updates without a script
-  // reinstall. onRun, when given, fires after a manual run (the tab
-  // uses it to show a run status line).
   function buildCustomJsSection(onRun) {
     const s = getSettings();
     const customJs = section(t("settings.section.customJs"));
@@ -3260,23 +2869,34 @@ ${handle}`.toLowerCase();
     customJsUrlLabel.className = "omx-row-label";
     customJsUrlLabel.textContent = t("settings.customJs.url");
     customJsUrlRow.append(customJsUrlLabel, customJsUrl);
-    const customJsCode = rawTextAreaRow(t("settings.customJs.code"), s.customJs.code || "", (v) => patchSection("customJs", { code: v }));
+    const customJsCode = rawTextAreaRow(
+      t("settings.customJs.code"),
+      s.customJs.code || "",
+      (v) => patchSection("customJs", { code: v })
+    );
     const customJsRun = document.createElement("button");
     customJsRun.type = "button";
     customJsRun.className = "omx-btn";
     customJsRun.textContent = t("settings.customJs.run");
     customJsRun.addEventListener("click", () => {
-      // The code box only persists on blur ("change"), so read the live
-      // values here before running.
-      patchSection("customJs", { url: customJsUrl.value.trim(), code: customJsCode.querySelector("textarea")?.value || "" });
-      runCustomJs(true).then((res) => { if (onRun) onRun(res || { ok: false, error: "" }); });
+      patchSection("customJs", {
+        url: customJsUrl.value.trim(),
+        code: customJsCode.querySelector("textarea")?.value || ""
+      });
+      void runCustomJs(true).then((res) => {
+        if (onRun) onRun(res || { ok: false, error: "" });
+      });
     });
     customJsRun.style.marginTop = "6px";
     const customJsHint = document.createElement("div");
     customJsHint.className = "omx-row-hint";
     customJsHint.textContent = t("settings.customJs.hint");
     customJs.append(
-      switchRow(t("settings.customJs.enabled"), s.customJs.enabled === true, (v) => patchSection("customJs", { enabled: v })),
+      switchRow(
+        t("settings.customJs.enabled"),
+        s.customJs.enabled === true,
+        (v) => patchSection("customJs", { enabled: v })
+      ),
       customJsUrlRow,
       customJsCode,
       customJsRun,
@@ -3290,9 +2910,7 @@ ${handle}`.toLowerCase();
     status.className = "omx-row-hint";
     status.textContent = "";
     const sec = buildCustomJsSection((res) => {
-      status.textContent = res.ok
-        ? `${t("settings.customJs.ran")} ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`
-        : `${t("settings.customJs.failed")}: ${res.error || ""}`;
+      status.textContent = res.ok ? `${t("settings.customJs.ran")} ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}` : `${t("settings.customJs.failed")}: ${res.error || ""}`;
     });
     const area = sec.querySelector("textarea");
     if (area) area.style.minHeight = "220px";
@@ -3374,8 +2992,6 @@ ${handle}`.toLowerCase();
       })
     );
     tools.append(search, presetRow, ioRow);
-    // Reading text-width row: disabled while "follow center" is on,
-    // because its effective value is the center width (see applyReading).
     const readingContentRow = rangeRow(t("settings.reading.contentWidth"), s.reading.contentWidth, 420, 900, 10, (v) => `${v}px`, (v) => patchSection("reading", { contentWidth: v }));
     const readingContentSlider = readingContentRow.querySelector("input[type='range']");
     if (readingContentSlider) readingContentSlider.disabled = s.reading.contentFollowCenter !== false;
@@ -3403,10 +3019,18 @@ ${handle}`.toLowerCase();
       switchRow(t("settings.reading.focus"), s.reading.focusMode, (v) => patchSection("reading", { focusMode: v }))
     );
     const eyeCare = section(t("settings.section.eyeCare"));
-    const eyeOpacityRow = rangeRow(t("settings.eyeCare.opacity"), s.eyeCare.opacities?.[s.eyeCare.mode] ?? 0.3, 0, 0.8, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => {
-      const cur = getSettings().eyeCare;
-      patchSection("eyeCare", { opacities: { ...cur.opacities, [cur.mode]: v } });
-    });
+    const eyeOpacityRow = rangeRow(
+      t("settings.eyeCare.opacity"),
+      s.eyeCare.opacities?.[s.eyeCare.mode] ?? 0.3,
+      0,
+      0.8,
+      0.05,
+      (v) => `${Math.round(v * 100)}%`,
+      (v) => {
+        const cur = getSettings().eyeCare;
+        patchSection("eyeCare", { opacities: { ...cur.opacities, [cur.mode]: v } });
+      }
+    );
     onSettingsChange((settings) => {
       eyeOpacityRow.syncValue(settings.eyeCare.opacities?.[settings.eyeCare.mode] ?? 0.3);
     });
@@ -3530,24 +3154,23 @@ ${handle}`.toLowerCase();
     const editor = createLayoutEditor((l) => {
       gapRow.style.display = l.hideSidebar ? "" : "none";
     });
-    // Keep the three width sliders in sync when the same values change
-    // elsewhere (layout editor drag / typed numbers / reset): the rows
-    // are built once, so without this they keep showing their initial
-    // values until the panel is reopened.
     const leftRow = rangeRow(t("settings.layout.left"), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection("layout", { leftWidth: v }));
     const centerFillInitial = s.layout.centerFill !== false && !s.layout.fullWidth && !s.layout.hideSidebar;
-    const centerRow = rangeRow(t("settings.layout.center"), centerFillInitial ? Math.max(400, window.innerWidth - s.layout.leftWidth - s.layout.rightWidth - 32) : s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => {
-      const cur = getSettings();
-      const follow = cur.reading.contentFollowCenter !== false;
-      // Choosing an explicit center width turns center fill off, or the
-      // slider would move without any visible effect.
-      patchSection("layout", follow ? { centerWidth: v, contentWidth: v, centerFill: false } : { centerWidth: v, centerFill: false });
-      if (follow && !cur.layout.hideSidebar) patchSection("reading", { contentWidth: v });
-    });
+    const centerRow = rangeRow(
+      t("settings.layout.center"),
+      centerFillInitial ? Math.max(400, window.innerWidth - s.layout.leftWidth - s.layout.rightWidth - 32) : s.layout.centerWidth,
+      400,
+      1400,
+      10,
+      (v) => `${v}px`,
+      (v) => {
+        const cur = getSettings();
+        const follow = cur.reading.contentFollowCenter !== false;
+        patchSection("layout", follow ? { centerWidth: v, contentWidth: v, centerFill: false } : { centerWidth: v, centerFill: false });
+        if (follow && !cur.layout.hideSidebar) patchSection("reading", { contentWidth: v });
+      }
+    );
     const rightRow = rangeRow(t("settings.layout.right"), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection("layout", { rightWidth: v }));
-    // Image scale: a slider plus a typeable percentage, so an exact
-    // ratio (e.g. 45%) can be entered instead of only dragging the
-    // slider. Both controls share the 10%-160% range.
     const imageRow = rangeRow(t("settings.layout.image"), s.layout.imageScale, 0.1, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection("layout", { imageScale: v }));
     const imageNum = document.createElement("input");
     imageNum.type = "number";
@@ -3565,10 +3188,10 @@ ${handle}`.toLowerCase();
       patchSection("layout", { imageScale: pct / 100 });
       imageRow.syncValue(pct / 100);
     });
-    imageRow.querySelector('input[type="range"]').addEventListener("input", (e) => {
-      imageNum.value = String(Math.round(Number(e.target.value) * 100));
+    const imageSlider = imageRow.querySelector('input[type="range"]');
+    imageSlider?.addEventListener("input", () => {
+      imageNum.value = String(Math.round(Number(imageSlider.value) * 100));
     });
-    // Keep the number box in sync when the value changes elsewhere.
     const imageRowSync = imageRow.syncValue;
     imageRow.syncValue = (v) => {
       imageRowSync(v);
@@ -3577,8 +3200,6 @@ ${handle}`.toLowerCase();
     imageRow.append(imageNum);
     onSettingsChange((settings) => {
       leftRow.syncValue(settings.layout.leftWidth);
-      // While center fill is on, the slider shows the width the middle
-      // column actually takes (viewport minus both side columns).
       const fillOn = settings.layout.centerFill !== false && !settings.layout.fullWidth && !settings.layout.hideSidebar;
       centerRow.syncValue(fillOn ? Math.max(400, window.innerWidth - settings.layout.leftWidth - settings.layout.rightWidth - 32) : settings.layout.centerWidth);
       rightRow.syncValue(settings.layout.rightWidth);
@@ -3853,6 +3474,352 @@ ${handle}`.toLowerCase();
     onSettingsChange(() => setTheme());
     void renderBody();
     installHealthCheck();
+  }
+
+  // src/features/customJs.ts
+  function pageWindow2() {
+    return typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+  }
+  function exposeDebugHandle() {
+    try {
+      const w = pageWindow2();
+      w.__omx = {
+        version: typeof GM_info !== "undefined" && GM_info?.script?.version || "0.1.0",
+        getSettings,
+        updateSettings,
+        patchSection,
+        applyLayout: () => applyLayout(getSettings().layout),
+        applyReading: () => applyReading(getSettings().reading, getSettings().layout),
+        toast
+      };
+    } catch (err2) {
+      console.error("[Oh My X] failed to expose debug handle", err2);
+    }
+  }
+  function runCustomJsCode(code, source) {
+    return new Promise((resolve) => {
+      const w = pageWindow2();
+      const targets = w === window ? [window] : [window, w];
+      const onResult = (e) => {
+        clearTimeout(timer);
+        targets.forEach((t2) => t2.removeEventListener("omx-customjs-result", onResult));
+        resolve(e.detail || { ok: false, error: "未知错误" });
+      };
+      const timer = setTimeout(() => {
+        targets.forEach((t2) => t2.removeEventListener("omx-customjs-result", onResult));
+        resolve({ ok: false, error: "未收到执行结果（可能被页面 CSP 拦截）" });
+      }, 5e3);
+      targets.forEach((t2) => t2.addEventListener("omx-customjs-result", onResult));
+      try {
+        const script = document.createElement("script");
+        const nonceEl = document.querySelector("script[nonce]");
+        const nonce = nonceEl ? nonceEl.getAttribute("nonce") || nonceEl.nonce || "" : "";
+        if (nonce) {
+          script.nonce = nonce;
+          script.setAttribute("nonce", nonce);
+        }
+        const safe = String(code).replace(/<\/script/gi, "<\\/script");
+        script.textContent = ";(function(omx,document,window){try{\n" + safe + "\n}catch(e){window.dispatchEvent(new CustomEvent('omx-customjs-result',{detail:{ok:false,error:String((e&&e.message)||e)}}));return;}window.dispatchEvent(new CustomEvent('omx-customjs-result',{detail:{ok:true}}));})(window.__omx,document,window);";
+        (document.head || document.documentElement).appendChild(script);
+        script.remove();
+      } catch (err2) {
+        clearTimeout(timer);
+        targets.forEach((t2) => t2.removeEventListener("omx-customjs-result", onResult));
+        console.error("[Oh My X] custom JS failed (" + source + ")", err2);
+        resolve({ ok: false, error: String(err2?.message || err2) });
+      }
+    });
+  }
+  async function runCustomJs(force = false) {
+    const s = getSettings().customJs;
+    if (!s || !s.enabled && !force) return { ok: false, skipped: true };
+    exposeDebugHandle();
+    const fetchRemote = () => new Promise((resolve) => {
+      const url = (s.url || "").trim();
+      if (!url) return resolve(null);
+      if (typeof GM_xmlhttpRequest !== "function") {
+        toast(t("settings.customJs.urlFailed"));
+        return resolve(null);
+      }
+      GM_xmlhttpRequest({
+        method: "GET",
+        url,
+        timeout: 1e4,
+        onload: (res) => {
+          if (res.status >= 200 && res.status < 300) resolve(String(res.responseText || ""));
+          else {
+            toast(t("settings.customJs.urlFailed") + ": HTTP " + res.status);
+            resolve(null);
+          }
+        },
+        onerror: () => {
+          toast(t("settings.customJs.urlFailed"));
+          resolve(null);
+        },
+        ontimeout: () => {
+          toast(t("settings.customJs.urlFailed"));
+          resolve(null);
+        }
+      });
+    });
+    const runInline = async () => {
+      const code = (getSettings().customJs.code || "").trim();
+      if (!code) return { ok: true, ran: false };
+      const r = await runCustomJsCode(code, "inline");
+      return { ok: r.ok, ran: !!r.ok, error: r.error };
+    };
+    let ran = false;
+    let error = "";
+    const remote = await fetchRemote();
+    if (remote && remote.trim()) {
+      const r = await runCustomJsCode(remote, "remote");
+      if (r.ok) ran = true;
+      else error = r.error || "";
+    }
+    const inline = await runInline();
+    if (inline.ok && inline.ran) ran = true;
+    else if (!inline.ok) error = inline.error || error;
+    if (ran) {
+      toast(t("settings.customJs.ran"));
+      return { ok: true, ran: true };
+    }
+    if (error) {
+      toast(t("settings.customJs.failed") + ": " + error);
+      return { ok: false, error };
+    }
+    return { ok: true, ran: false };
+  }
+  function startCustomJs() {
+    exposeDebugHandle();
+    void runCustomJs();
+  }
+
+  // src/features/layout.ts
+  var ROOT_ATTR = "data-omx-layout-root";
+  function markLayoutRoot() {
+    const header = document.querySelector('header[role="banner"]');
+    const primary = document.querySelector('[data-testid="primaryColumn"]');
+    if (!header || !primary) return;
+    let node = primary;
+    while (node && !node.contains(header)) node = node.parentElement;
+    if (!node) return;
+    const sidebar = document.querySelector('[data-testid="sidebarColumn"]');
+    if (sidebar && !node.contains(sidebar)) {
+      let outer = node;
+      while (outer && outer.parentElement && outer.parentElement !== document.body && outer.parentElement.contains(sidebar)) {
+        outer = outer.parentElement;
+      }
+      if (outer && outer !== document.body && outer !== document.documentElement && outer.contains(sidebar)) {
+        node = outer;
+      }
+    }
+    if (node === document.body || node === document.documentElement) return;
+    for (const el of document.querySelectorAll(`[${ROOT_ATTR}]`)) {
+      if (el !== node) el.removeAttribute(ROOT_ATTR);
+    }
+    if (!node.hasAttribute(ROOT_ATTR)) node.setAttribute(ROOT_ATTR, "1");
+  }
+  function startLayout() {
+    applyLayout(getSettings().layout);
+    markLayoutRoot();
+    const refresh = throttle(() => {
+      if (getSettings().layout.enabled) markLayoutRoot();
+    }, 400);
+    const observer2 = new MutationObserver(refresh);
+    observer2.observe(document.documentElement, { childList: true, subtree: true });
+    onSettingsChange((settings) => {
+      applyLayout(settings.layout);
+      if (settings.layout.enabled) markLayoutRoot();
+    });
+  }
+
+  // src/features/appearance.ts
+  function startAppearance() {
+    applyAppearance(getSettings().appearance);
+    onSettingsChange((settings) => applyAppearance(settings.appearance));
+  }
+
+  // src/features/posts.ts
+  var seen = /* @__PURE__ */ new Map();
+  var pending = /* @__PURE__ */ new Map();
+  function sourceOfPath() {
+    const path = location.pathname;
+    if (path === "/" || path === "/home") return "home";
+    if (path.startsWith("/explore")) return "explore";
+    if (path.startsWith("/search")) return "search";
+    if (path.startsWith("/i/bookmarks")) return "bookmarks";
+    if (path.startsWith("/i/history/likes")) return "likes";
+    if (path.startsWith("/i/history")) return "history";
+    if (path.startsWith("/notifications")) return "notifications";
+    if (path.startsWith("/i/lists")) return "lists";
+    if (/^\/[A-Za-z0-9_]+\/status\//.test(path)) return "detail";
+    if (/^\/[A-Za-z0-9_]+$/.test(path)) return "profile";
+    return "other";
+  }
+  function toRecord(tweet) {
+    return {
+      id: tweet.id,
+      author: tweet.author,
+      handle: tweet.handle,
+      text: tweet.text,
+      createdAt: tweet.createdAt,
+      capturedAt: Date.now(),
+      source: sourceOfPath(),
+      url: `https://x.com/${tweet.handle || "i"}/status/${tweet.id}`,
+      media: tweet.media,
+      favorite: false,
+      pinned: false,
+      note: "",
+      quickGone: false
+    };
+  }
+  var flush = debounce(async () => {
+    const settings = getSettings().posts;
+    if (!settings.enabled) return;
+    const records = Array.from(pending.values());
+    pending.clear();
+    for (const record of records) {
+      try {
+        await putPost(record);
+      } catch (err2) {
+        console.error("[Oh My X] failed to store post", err2);
+      }
+    }
+    await trimPosts(settings.maxRecords);
+  }, 800);
+  function startPostCapture() {
+    onTweet((tweet) => {
+      const settings = getSettings();
+      if (!settings.enabled || !settings.posts.enabled) return;
+      if (settings.filter.ads && tweet.isPromoted) return;
+      if (settings.filter.adultSpam && tweet.isAdultSpam) return;
+      if (sourceOfPath() === "detail" && !settings.posts.recordDetailPage) return;
+      const now = Date.now();
+      const state = seen.get(tweet.id);
+      if (state) {
+        state.lastSeen = now;
+        return;
+      }
+      seen.set(tweet.id, { firstSeen: now, lastSeen: now });
+      if (!pending.has(tweet.id)) pending.set(tweet.id, toRecord(tweet));
+      flush();
+      if (sourceOfPath() === "home") {
+        setTimeout(() => {
+          if (document.querySelector(`a[href*="/status/${tweet.id}"]`)) return;
+          void getPost(tweet.id).then((rec) => {
+            if (rec) void putPost({ ...rec, quickGone: true });
+          });
+        }, 3200);
+      }
+    });
+    const cleanupTimer = setInterval(() => {
+      const settings = getSettings().posts;
+      if (settings.autoCleanDays > 0) void autoClean(settings.autoCleanDays);
+    }, 6 * 60 * 60 * 1e3);
+    void cleanupTimer;
+  }
+
+  // src/features/reading.ts
+  function startReading() {
+    applyReading(getSettings().reading, getSettings().layout);
+    onSettingsChange((settings) => applyReading(settings.reading, settings.layout));
+  }
+
+  // src/features/x-tweaks.ts
+  var STYLE_ID2 = "omx-tweaks-style";
+  var CSS2 = `
+  html[data-omx-nav="comfortable"] header[role="banner"] nav > a,
+  html[data-omx-nav="comfortable"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
+  html[data-omx-nav="compact"] header[role="banner"] nav > a,
+  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"] {
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+  }
+  html[data-omx-nav="compact"] header[role="banner"] nav > a > div,
+  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"] > div {
+    padding-top: 6px !important;
+    padding-bottom: 6px !important;
+  }
+
+  html[data-omx-hide-metrics="1"] [data-testid="tweet"] [role="group"] [data-testid="app-text-transition-container"] {
+    display: none !important;
+  }
+
+  html[data-omx-hide-suggested="1"] [data-testid="primaryColumn"] aside[role="complementary"] {
+    display: none !important;
+  }
+
+  [data-omx-foryou="1"] { display: none !important; }
+
+  /* 专注模式：只留时间线 */
+  html[data-omx-focus="1"] [data-testid="sidebarColumn"] { display: none !important; }
+  html[data-omx-focus="1"] header[role="banner"] { width: 88px !important; }
+  html[data-omx-focus="1"] header[role="banner"] nav a span,
+  html[data-omx-focus="1"] header[role="banner"] nav [dir="ltr"] span { display: none !important; }
+  html[data-omx-focus="1"] [data-testid="SideNav_NewTweet_Button"] { display: none !important; }
+
+  /* 页面主题 */
+  html[data-omx-page-theme="paper"] body,
+  html[data-omx-page-theme="paper"] [data-testid="primaryColumn"],
+  html[data-omx-page-theme="paper"] [data-testid="sidebarColumn"],
+  html[data-omx-page-theme="paper"] header[role="banner"] { background: #f5f0e6 !important; }
+  html[data-omx-page-theme="paper"] [data-testid="tweetText"],
+  html[data-omx-page-theme="paper"] [data-testid="User-Name"] { color: #3a3226 !important; }
+  html[data-omx-page-theme="oled"] body,
+  html[data-omx-page-theme="oled"] [data-testid="primaryColumn"],
+  html[data-omx-page-theme="oled"] [data-testid="sidebarColumn"],
+  html[data-omx-page-theme="oled"] header[role="banner"] { background: #000 !important; }
+
+  /* 引用推文弱化 */
+  article [data-testid="tweet"] [data-testid="tweetText"] { opacity: .82; }
+`;
+  var FOR_YOU_RE = /^(For you|为你|為你|为你推荐|推薦|推荐|おすすめ|추천)/i;
+  function installCss() {
+    if (document.getElementById(STYLE_ID2)) return;
+    const style = document.createElement("style");
+    style.id = STYLE_ID2;
+    style.textContent = CSS2;
+    (document.head || document.documentElement).appendChild(style);
+  }
+  function switchToFollowing() {
+    if (!getSettings().filter.hideForYouTimeline) return;
+    if (location.pathname !== "/home" && location.pathname !== "/") return;
+    for (const list of document.querySelectorAll('div[role="tablist"]')) {
+      const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
+      const forYou = tabs.find((tab) => FOR_YOU_RE.test((tab.textContent || "").trim()));
+      if (!forYou) continue;
+      forYou.setAttribute("data-omx-foryou", "1");
+      if (forYou.getAttribute("aria-selected") === "true") {
+        const index2 = tabs.indexOf(forYou);
+        const next = tabs[index2 + 1] ?? tabs[index2 - 1];
+        if (next && next !== forYou) next.click();
+      }
+      break;
+    }
+  }
+  function apply() {
+    const s = getSettings();
+    const root2 = document.documentElement;
+    root2.setAttribute("data-omx-nav", s.layout.navDensity);
+    root2.setAttribute("data-omx-hide-metrics", s.layout.hideMetrics ? "1" : "0");
+    root2.setAttribute("data-omx-hide-suggested", s.filter.hideSuggestedContent ? "1" : "0");
+    root2.setAttribute("data-omx-focus", s.reading.focusMode ? "1" : "0");
+    root2.setAttribute("data-omx-page-theme", s.reading.theme);
+    if (!s.filter.hideForYouTimeline) {
+      for (const el of document.querySelectorAll("[data-omx-foryou]")) el.removeAttribute("data-omx-foryou");
+    } else {
+      switchToFollowing();
+    }
+  }
+  function startXTweaks() {
+    installCss();
+    apply();
+    onSettingsChange(apply);
+    const tick = throttle(() => {
+      if (getSettings().filter.hideForYouTimeline) switchToFollowing();
+    }, 700);
+    const observer2 = new MutationObserver(tick);
+    observer2.observe(document.documentElement, { childList: true, subtree: true });
   }
 
   // node_modules/fflate/esm/browser.js
@@ -6141,12 +6108,6 @@ ${handle}`.toLowerCase();
   }
 
   // src/ui/tweetPopup.ts
-  // Minimal tweet popup (MVP): click a tweet's body to view the tweet
-  // in place, without navigating away. The main tweet is cloned from
-  // the timeline DOM (no API call); replies and write actions are a
-  // later stage, so the footer offers "Open in X". Cloned buttons are
-  // inert (React never wires them up outside its root), so the action
-  // bar is made non-interactive via CSS.
   var tpOverlay = null;
   var tpModal = null;
   var tpBody = null;
@@ -6191,13 +6152,16 @@ ${handle}`.toLowerCase();
     tpOverlay.addEventListener("click", (event) => {
       if (event.target === tpOverlay) closeTweetPopup();
     });
-    document.addEventListener("keydown", (event) => {
-      if (!tpOverlay || tpOverlay.hidden) return;
-      if (event.key !== "Escape") return;
-      // If the lightbox is open above the popup, Esc belongs to it.
-      if (document.querySelector('.omx-lightbox:not([hidden])')) return;
-      closeTweetPopup();
-    }, true);
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (!tpOverlay || tpOverlay.hidden) return;
+        if (event.key !== "Escape") return;
+        if (document.querySelector(".omx-lightbox:not([hidden])")) return;
+        closeTweetPopup();
+      },
+      true
+    );
     document.body.appendChild(tpOverlay);
   }
   function openTweetPopup(article) {
@@ -6207,14 +6171,8 @@ ${handle}`.toLowerCase();
     const handle = handleOf2(article);
     const link = article.querySelector('a[href*="/status/"]');
     const statusUrl = link?.href || (id ? `https://x.com/${handle}/status/${id}` : "https://x.com/home");
-    // Static title: the cloned tweet below already shows the author,
-    // handle and time, so repeating them in the header showed the time
-    // twice. The header is just the popup's title now.
     tpTitle.textContent = t("settings.popup.title");
     tpOpenBtn.href = statusUrl;
-    // Glass tint: reuse X's own theme background colour at 0.6 alpha
-    // (the CSS blur does the rest). Without backdrop-filter support,
-    // fall back to the solid colour so text stays readable.
     try {
       const cs = getComputedStyle(document.body);
       const m = (cs.backgroundColor || "").match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
@@ -6223,7 +6181,8 @@ ${handle}`.toLowerCase();
         tpModal.style.backgroundColor = `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${glass ? 0.6 : 1})`;
         tpModal.style.color = cs.color || "";
       }
-    } catch {}
+    } catch {
+    }
     tpBody.replaceChildren();
     const clone = article.cloneNode(true);
     clone.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
@@ -6235,43 +6194,42 @@ ${handle}`.toLowerCase();
     if (tpBody) tpBody.replaceChildren();
   }
   function startTweetPopup() {
-    document.addEventListener("click", (event) => {
-      const settings = getSettings();
-      if (!settings.popup?.enabled) return;
-      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      const target = event.target;
-      if (!(target instanceof Element)) return;
-      if (target.closest(".omx-tweet-popup")) return;
-      const article = target.closest('article[data-testid="tweet"]');
-      if (!article) return;
-      // Already viewing this tweet's detail page: no need for a popup.
-      const current = location.pathname.match(/\/status\/(\d+)/)?.[1];
-      if (current && tweetIdOf(article) === current) return;
-      if (target.closest('[data-testid="tweetPhoto"]')) return;
-      if (target.closest('[role="group"]')) return;
-      if (target.closest("a")) return;
-      if (target.closest("button")) return;
-      event.preventDefault();
-      event.stopPropagation();
-      openTweetPopup(article);
-    }, true);
+    document.addEventListener(
+      "click",
+      (event) => {
+        const settings = getSettings();
+        if (!settings.popup?.enabled) return;
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (target.closest(".omx-tweet-popup")) return;
+        const article = target.closest('article[data-testid="tweet"]');
+        if (!article) return;
+        const current = location.pathname.match(/\/status\/(\d+)/)?.[1];
+        if (current && tweetIdOf(article) === current) return;
+        if (target.closest('[data-testid="tweetPhoto"]')) return;
+        if (target.closest('[role="group"]')) return;
+        if (target.closest("a")) return;
+        if (target.closest("button")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openTweetPopup(article);
+      },
+      true
+    );
   }
 
   // src/main.ts
-  const UPDATE_URL = "https://raw.githubusercontent.com/wahaha1024/oh-my-x/gh-pages/oh-my-x.user.js";
+  var UPDATE_URL = "https://raw.githubusercontent.com/wahaha1024/oh-my-x/gh-pages/oh-my-x.user.js";
   function compareVersions(a, b) {
     const pa = String(a).split(".").map((n) => parseInt(n, 10) || 0);
     const pb = String(b).split(".").map((n) => parseInt(n, 10) || 0);
-    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-      const d = (pa[i] || 0) - (pb[i] || 0);
+    for (let i2 = 0; i2 < Math.max(pa.length, pb.length); i2++) {
+      const d = (pa[i2] || 0) - (pb[i2] || 0);
       if (d !== 0) return d;
     }
     return 0;
   }
-  // Menu item shows the running version; clicking it checks the update
-  // URL for a newer @version. Newer: open the update page so
-  // Tampermonkey offers the update. Same or check failed: toast, and on
-  // failure still open the update page so the user can update by hand.
   function checkForUpdate() {
     const current = typeof GM_info !== "undefined" && GM_info?.script?.version || "0.1.0";
     if (typeof GM_xmlhttpRequest !== "function") {
@@ -6281,7 +6239,7 @@ ${handle}`.toLowerCase();
     GM_xmlhttpRequest({
       method: "GET",
       url: UPDATE_URL,
-      timeout: 10000,
+      timeout: 1e4,
       onload: (res) => {
         const m = String(res.responseText || "").match(/@version\s+([0-9][0-9A-Za-z.+-]*)/);
         if (!m) {

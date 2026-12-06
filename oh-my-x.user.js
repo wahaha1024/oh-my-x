@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.5
+// @version      0.9.6
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1216,6 +1216,13 @@ ${handle}`.toLowerCase();
     html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
       max-width: none !important;
     }
+    /* Same, located by the section it holds: on History the 600px cap
+       lives on the div directly above the tweet-list section, which
+       neither selector above reaches (diagnosed live: the capped div
+       is the one whose direct child is the section). */
+    html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
+      max-width: none !important;
+    }
 
     /* Center fill: with both side columns shown, the middle column takes
        the remaining width between them instead of its fixed width.
@@ -1248,6 +1255,13 @@ ${handle}`.toLowerCase();
     }
     /* Located by content, see the hide-sidebar note above. */
     html[data-omx-center-fill="1"] [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
+      max-width: none !important;
+    }
+    /* Same, located by the section it holds: on History the 600px cap
+       lives on the div directly above the tweet-list section, which
+       neither selector above reaches (diagnosed live: the capped div
+       is the one whose direct child is the section). */
+    html[data-omx-center-fill="1"] [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
       max-width: none !important;
     }
 
@@ -1286,6 +1300,13 @@ ${handle}`.toLowerCase();
     html[data-omx-full-width="1"] [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
       max-width: none !important;
     }
+    /* Same, located by the section it holds: on History the 600px cap
+       lives on the div directly above the tweet-list section, which
+       neither selector above reaches (diagnosed live: the capped div
+       is the one whose direct child is the section). */
+    html[data-omx-full-width="1"] [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
+      max-width: none !important;
+    }
 
     /* Full-width media: photos fill the (possibly wide) post column. */
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
@@ -1303,6 +1324,11 @@ ${handle}`.toLowerCase();
     div:has(> [data-testid="tweetPhoto"]) {
       width: calc(var(--omx-image-scale) * 100%) !important;
       max-width: 100% !important;
+      /* The wrapper is position:absolute, so margin:auto alone cannot
+         center it (verified live: left-aligned with a right gap).
+         Pinning left/right to 0 lets the auto margins center it. */
+      left: 0 !important;
+      right: 0 !important;
       margin-left: auto !important;
       margin-right: auto !important;
     }
@@ -1354,6 +1380,11 @@ ${handle}`.toLowerCase();
       margin-right: auto !important;
     }
     [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
+      max-width: var(--omx-reading-content-width) !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
+    }
+    [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;
@@ -2182,6 +2213,7 @@ ${handle}`.toLowerCase();
     "settings.section.download": "媒体下载",
     "settings.section.popup": "帖子弹窗",
     "settings.popup.enabled": "点击帖子弹窗显示详情",
+    "settings.popup.title": "推文详情",
     "settings.popup.openOriginal": "在 X 打开详情",
     "settings.popup.close": "关闭",
     "settings.section.screenshot": "帖子截图",
@@ -2364,6 +2396,7 @@ ${handle}`.toLowerCase();
     "settings.section.download": "Downloads",
     "settings.section.popup": "Tweet popup",
     "settings.popup.enabled": "Open tweets in a popup on click",
+    "settings.popup.title": "Tweet",
     "settings.popup.openOriginal": "Open in X",
     "settings.popup.close": "Close",
     "settings.section.screenshot": "Screenshots",
@@ -6138,11 +6171,10 @@ ${handle}`.toLowerCase();
     const handle = handleOf2(article);
     const link = article.querySelector('a[href*="/status/"]');
     const statusUrl = link?.href || (id ? `https://x.com/${handle}/status/${id}` : "https://x.com/home");
-    const nameNode = article.querySelector('[data-testid="User-Name"]');
-    const nameText = (nameNode?.innerText || "").replace(/\n/g, " ").trim();
-    const timeNode = article.querySelector("time");
-    const timeText = timeNode?.textContent?.trim() || "";
-    tpTitle.textContent = [nameText, timeText].filter(Boolean).join(" · ");
+    // Static title: the cloned tweet below already shows the author,
+    // handle and time, so repeating them in the header showed the time
+    // twice. The header is just the popup's title now.
+    tpTitle.textContent = t("settings.popup.title");
     tpOpenBtn.href = statusUrl;
     // Glass tint: reuse X's own theme background colour at 0.6 alpha
     // (the CSS blur does the rest). Without backdrop-filter support,

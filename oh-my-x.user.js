@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.0
+// @version      0.9.1
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -111,7 +111,7 @@
       rightWidth: 306,
       centerWidth: 655,
       contentWidth: 655,
-      imageScale: 1,
+      imageScale: 0.85,
       hideSidebar: false,
       hideLeft: false,
       rightGap: 16,
@@ -158,6 +158,13 @@
     if (l.leftWidth === OLD_LAYOUT_WIDTHS.leftWidth && l.centerWidth === OLD_LAYOUT_WIDTHS.centerWidth && l.rightWidth === OLD_LAYOUT_WIDTHS.rightWidth && l.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth && cache.reading.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth) {
       cache.layout = { ...l, ...DEFAULT_LAYOUT_WIDTHS };
       cache.reading = { ...cache.reading, contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth };
+    }
+    // v0.9.1 made photos a bit smaller (imageScale 1 -> 0.85, so
+    // multi-photo grids read better): untouched installs that still
+    // hold the old default get the new one. Anyone who moved the
+    // "图片缩放" slider keeps their value.
+    if (l.imageScale === 1) {
+      cache.layout = { ...cache.layout, imageScale: 0.85 };
     }
     // v0.8.6 briefly made fullWidth (both side columns hidden) the
     // default. v0.8.7 restores the three-column view by default: if the
@@ -1149,12 +1156,21 @@ ${handle}`.toLowerCase();
     /* Full-width media: photos fill the (possibly wide) post column. */
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
+    html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
 
-    /* Media scaling. */
-    [data-testid="tweetPhoto"] img,
-    [data-testid="tweetPhoto"] video {
-      transform: scale(var(--omx-image-scale));
-      transform-origin: center top;
+    /* Media size: the photo block takes a share of the post column
+       (--omx-image-scale, default 0.85) instead of the full width, so
+       photos — especially multi-photo grids — stay readable instead of
+       filling the whole (now much wider) middle column. This sizes the
+       block itself, not a transform: the photos genuinely get narrower
+       and shorter, saving vertical space instead of leaving blank gaps
+       around a shrunken image. Above 1 the block is capped at the full
+       column width. */
+    div:has(> [data-testid="tweetPhoto"]) {
+      width: calc(var(--omx-image-scale) * 100%) !important;
+      max-width: 100% !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
     }
   `;
     const style = document.createElement("style");

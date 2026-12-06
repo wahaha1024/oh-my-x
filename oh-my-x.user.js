@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.8.6
+// @version      0.8.7
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -104,7 +104,8 @@
     },
     layout: {
       enabled: false,
-      fullWidth: true,
+      fullWidth: false,
+      centerFill: true,
       leftWidth: 264,
       rightWidth: 306,
       centerWidth: 655,
@@ -151,6 +152,14 @@
     if (l.leftWidth === OLD_LAYOUT_WIDTHS.leftWidth && l.centerWidth === OLD_LAYOUT_WIDTHS.centerWidth && l.rightWidth === OLD_LAYOUT_WIDTHS.rightWidth && l.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth && cache.reading.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth) {
       cache.layout = { ...l, ...DEFAULT_LAYOUT_WIDTHS };
       cache.reading = { ...cache.reading, contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth };
+    }
+    // v0.8.6 briefly made fullWidth (both side columns hidden) the
+    // default. v0.8.7 restores the three-column view by default: if the
+    // stored settings never recorded a fullWidth choice, the "on" came
+    // from that default, so turn it off. Anyone who toggled the switch
+    // themselves keeps their choice (their stored value wins).
+    if (!stored || !isObject(stored.layout) || !("fullWidth" in stored.layout)) {
+      cache.layout = { ...cache.layout, fullWidth: false };
     }
     return cache;
   }
@@ -941,6 +950,7 @@ ${handle}`.toLowerCase();
       root2.removeAttribute("data-omx-hide-sidebar");
       root2.removeAttribute("data-omx-hide-left");
       root2.removeAttribute("data-omx-full-width");
+      root2.removeAttribute("data-omx-center-fill");
       root2.removeAttribute("data-omx-align");
       root2.removeAttribute("data-omx-full-media");
       return;
@@ -951,9 +961,15 @@ ${handle}`.toLowerCase();
     const fullWidth = layout.fullWidth === true;
     const hideSidebar = layout.hideSidebar || fullWidth;
     const hideLeft = layout.hideLeft || fullWidth;
+    // Center fill: with both side columns shown, the middle column takes
+    // whatever width is left between them instead of its fixed width, so
+    // the text uses the whole middle region and no blank is left outside
+    // the three-column block.
+    const centerFill = layout.centerFill !== false && !fullWidth && !layout.hideSidebar;
     root2.setAttribute("data-omx-hide-sidebar", hideSidebar ? "1" : "0");
     root2.setAttribute("data-omx-hide-left", hideLeft ? "1" : "0");
     root2.setAttribute("data-omx-full-width", fullWidth ? "1" : "0");
+    root2.setAttribute("data-omx-center-fill", centerFill ? "1" : "0");
     root2.setAttribute("data-omx-align", layout.align);
     root2.setAttribute("data-omx-full-media", layout.fullWidthMedia ? "1" : "0");
     const css = `
@@ -1038,6 +1054,22 @@ ${handle}`.toLowerCase();
       max-width: none !important;
     }
 
+    /* Center fill: with both side columns shown, the middle column takes
+       the remaining width between them instead of its fixed width. */
+    html[data-omx-center-fill="1"] main[role="main"] {
+      flex: 1 1 auto !important;
+      width: auto !important;
+      max-width: none !important;
+    }
+    html[data-omx-center-fill="1"] [data-testid="primaryColumn"] {
+      width: 100% !important;
+      max-width: none !important;
+    }
+    html[data-omx-center-fill="1"] main[role="main"] > div {
+      align-self: stretch !important;
+      width: 100% !important;
+    }
+
     /* Left nav hidden: center starts at the left edge. */
     html[data-omx-hide-left="1"] header[role="banner"] { display: none !important; }
     html[data-omx-hide-left="1"][data-omx-hide-sidebar="1"] main[role="main"] {
@@ -1120,7 +1152,7 @@ ${handle}`.toLowerCase();
       font-family: var(--omx-reading-font-family) !important;
     }
     [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
-    ${layout?.fullWidth ? "" : `[data-testid="primaryColumn"] > div:first-child > div:last-child {
+    ${layout?.fullWidth || (layout && layout.centerFill !== false && !layout.hideSidebar) ? "" : `[data-testid="primaryColumn"] > div:first-child > div:last-child {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;
@@ -1843,6 +1875,7 @@ ${handle}`.toLowerCase();
     "settings.layout.hideSidebar": "隐藏右侧栏",
     "settings.layout.hideLeft": "隐藏左侧栏",
     "settings.layout.fullWidth": "正文铺满全宽",
+    "settings.layout.centerFill": "中间栏自适应宽度",
     "settings.layout.editor": "拖动分割线调整占比（吸附 5px，按住 Shift 微调 1px，方向键 ±10px，双击恢复默认），或直接点数字输入",
     "settings.reading.contentFollow": "正文宽度跟随中栏",
     "settings.layout.resetLayout": "恢复默认比例 264 / 655 / 306",
@@ -2002,6 +2035,7 @@ ${handle}`.toLowerCase();
     "settings.layout.hideSidebar": "Hide right sidebar",
     "settings.layout.hideLeft": "Hide left sidebar",
     "settings.layout.fullWidth": "Full-width text",
+    "settings.layout.centerFill": "Center column fills available width",
     "settings.layout.editor": "Drag the dividers to set column ratios (snaps to 5px, hold Shift for 1px, arrow keys ±10px, double-click to reset), or click a number to type it",
     "settings.reading.contentFollow": "Content width follows center column",
     "settings.layout.resetLayout": "Reset to default 264 / 655 / 306",
@@ -2304,9 +2338,22 @@ ${handle}`.toLowerCase();
       const follow = s.reading.contentFollowCenter !== false;
       return follow && !s.layout.hideSidebar ? { contentWidth: centerWidth } : null;
     }
+    // Center fill: with both side columns shown, the middle column's
+    // width is whatever the viewport leaves between them. The stored
+    // centerWidth is kept as the fixed width to return to when fill is
+    // switched off (e.g. by typing a center number or dragging the
+    // center slider below).
+    function isCenterFill() {
+      const s = getSettings().layout;
+      return s.centerFill !== false && !s.fullWidth && !s.hideSidebar;
+    }
+    function derivedCenter() {
+      const s = getSettings().layout;
+      return Math.max(MIN_CENTER, window.innerWidth - s.leftWidth - s.rightWidth - 32);
+    }
     function currentWidth(key) {
       const s = getSettings().layout;
-      return key === "left" ? s.leftWidth : key === "right" ? s.rightWidth : s.centerWidth;
+      return key === "left" ? s.leftWidth : key === "right" ? s.rightWidth : isCenterFill() ? derivedCenter() : s.centerWidth;
     }
     function commitWidth(key, raw) {
       const v = Math.round(Number(raw));
@@ -2315,7 +2362,9 @@ ${handle}`.toLowerCase();
       else if (key === "right") patchSection("layout", { rightWidth: clamp(v, MIN_RIGHT, MAX_RIGHT) });
       else if (key === "center") {
         const c = clamp(v, MIN_CENTER, MAX_CENTER);
-        patchSection("layout", centerPatch(c));
+        // Typing an explicit center width turns center fill off, or the
+        // number would have no visible effect.
+        patchSection("layout", { ...centerPatch(c), centerFill: false });
         const rp = centerReadingPatch(c);
         if (rp) patchSection("reading", rp);
       }
@@ -2426,6 +2475,7 @@ ${handle}`.toLowerCase();
     function scaleFor(showLeft, showRight) {
       const s = getSettings().layout;
       const W = stage.clientWidth || 344;
+      if (isCenterFill()) return W / (window.innerWidth || 1);
       const total = (showLeft ? s.leftWidth : 0) + s.centerWidth + (showRight ? s.rightWidth : MAX_RIGHT_GAP);
       return W / (total || 1);
     }
@@ -2436,7 +2486,7 @@ ${handle}`.toLowerCase();
       wrap.style.opacity = s.fullWidth ? ".45" : "";
       stage.style.pointerEvents = s.fullWidth ? "none" : "";
       const l = override?.left ?? s.leftWidth;
-      const c = override?.center ?? s.centerWidth;
+      const c = override?.center ?? (isCenterFill() ? derivedCenter() : s.centerWidth);
       const r = override?.right ?? s.rightWidth;
       const g = override?.gap ?? s.rightGap;
       const showLeft = !s.hideLeft;
@@ -2507,6 +2557,15 @@ ${handle}`.toLowerCase();
       const showRight = !s.hideSidebar;
       const step = fine ? DRAG_FINE_STEP : DRAG_STEP;
       if (which === 1) {
+        if (isCenterFill()) {
+          // Center fill: dragging the left divider only resizes the left
+          // column; the center adapts to the remaining viewport width.
+          const newLeft = clamp(snap(drag2.left + dx, step), MIN_LEFT, window.innerWidth - MIN_CENTER - drag2.right - 32);
+          drag2.left = Math.round(newLeft);
+          scheduleSave({ leftWidth: drag2.left });
+          render({ left: drag2.left, center: Math.max(MIN_CENTER, window.innerWidth - drag2.left - drag2.right - 32), right: drag2.right, gap: drag2.gap });
+          return;
+        }
         const pair = drag2.left + drag2.center;
         const newLeft = clamp(snap(drag2.left + dx, step), MIN_LEFT, pair - MIN_CENTER);
         drag2.left = Math.round(newLeft);
@@ -2514,6 +2573,15 @@ ${handle}`.toLowerCase();
         scheduleSave({ leftWidth: drag2.left, ...centerPatch(drag2.center) }, centerReadingPatch(drag2.center));
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       } else if (showRight) {
+        if (isCenterFill()) {
+          // Center fill: dragging the right divider only resizes the
+          // right column; the center adapts.
+          const newRight = clamp(snap(drag2.right - dx, step), MIN_RIGHT, window.innerWidth - MIN_CENTER - drag2.left - 32);
+          drag2.right = Math.round(newRight);
+          scheduleSave({ rightWidth: drag2.right });
+          render({ left: drag2.left, center: Math.max(MIN_CENTER, window.innerWidth - drag2.left - drag2.right - 32), right: drag2.right, gap: drag2.gap });
+          return;
+        }
         const pair = drag2.center + drag2.right;
         const newRight = clamp(snap(drag2.right - dx, step), MIN_RIGHT, pair - MIN_CENTER);
         drag2.right = Math.round(newRight);
@@ -2939,23 +3007,30 @@ ${handle}`.toLowerCase();
     // are built once, so without this they keep showing their initial
     // values until the panel is reopened.
     const leftRow = rangeRow(t("settings.layout.left"), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection("layout", { leftWidth: v }));
-    const centerRow = rangeRow(t("settings.layout.center"), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => {
+    const centerFillInitial = s.layout.centerFill !== false && !s.layout.fullWidth && !s.layout.hideSidebar;
+    const centerRow = rangeRow(t("settings.layout.center"), centerFillInitial ? Math.max(400, window.innerWidth - s.layout.leftWidth - s.layout.rightWidth - 32) : s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => {
       const cur = getSettings();
       const follow = cur.reading.contentFollowCenter !== false;
-      patchSection("layout", follow ? { centerWidth: v, contentWidth: v } : { centerWidth: v });
+      // Choosing an explicit center width turns center fill off, or the
+      // slider would move without any visible effect.
+      patchSection("layout", follow ? { centerWidth: v, contentWidth: v, centerFill: false } : { centerWidth: v, centerFill: false });
       if (follow && !cur.layout.hideSidebar) patchSection("reading", { contentWidth: v });
     });
     const rightRow = rangeRow(t("settings.layout.right"), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection("layout", { rightWidth: v }));
     onSettingsChange((settings) => {
       leftRow.syncValue(settings.layout.leftWidth);
-      centerRow.syncValue(settings.layout.centerWidth);
+      // While center fill is on, the slider shows the width the middle
+      // column actually takes (viewport minus both side columns).
+      const fillOn = settings.layout.centerFill !== false && !settings.layout.fullWidth && !settings.layout.hideSidebar;
+      centerRow.syncValue(fillOn ? Math.max(400, window.innerWidth - settings.layout.leftWidth - settings.layout.rightWidth - 32) : settings.layout.centerWidth);
       rightRow.syncValue(settings.layout.rightWidth);
       readingContentRow.syncValue(settings.reading.contentWidth);
     });
     layout.append(
       switchRow(t("settings.layout.enabled"), s.layout.enabled, (v) => patchSection("layout", { enabled: v })),
       editor,
-      switchRow(t("settings.layout.fullWidth"), s.layout.fullWidth !== false, (v) => patchSection("layout", { fullWidth: v })),
+      switchRow(t("settings.layout.fullWidth"), s.layout.fullWidth === true, (v) => patchSection("layout", { fullWidth: v })),
+      switchRow(t("settings.layout.centerFill"), s.layout.centerFill !== false, (v) => patchSection("layout", { centerFill: v })),
       switchRow(t("settings.layout.hideLeft"), s.layout.hideLeft, (v) => patchSection("layout", { hideLeft: v })),
       switchRow(t("settings.layout.hideSidebar"), s.layout.hideSidebar, (v) => {
         patchSection("layout", { hideSidebar: v });

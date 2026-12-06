@@ -10,8 +10,28 @@ export interface ReadingSettings {
   lineHeight: number;
   fontFamily: FontFamily;
   contentWidth: number;
+  /** When true, the text width follows the center column width. */
+  contentFollowCenter: boolean;
   theme: ReadingTheme;
   focusMode: boolean;
+}
+
+export type EyeCareMode = 'green' | 'yellow' | 'dark';
+
+export interface EyeCareSettings {
+  enabled: boolean;
+  mode: EyeCareMode;
+  opacities: Record<EyeCareMode, number>;
+}
+
+export interface PopupSettings {
+  enabled: boolean;
+}
+
+export interface CustomJsSettings {
+  enabled: boolean;
+  url: string;
+  code: string;
 }
 
 export interface AppearanceSettings {
@@ -71,6 +91,10 @@ export interface PostSettings {
 
 export interface LayoutSettings {
   enabled: boolean;
+  /** Hide both side columns and let the post column use the viewport. */
+  fullWidth: boolean;
+  /** With both side columns shown, the center takes the remaining width. */
+  centerFill: boolean;
   leftWidth: number;
   rightWidth: number;
   centerWidth: number;
@@ -93,12 +117,15 @@ export interface Settings {
   hotkeys: boolean;
   badge: { left: number; top: number };
   reading: ReadingSettings;
+  eyeCare: EyeCareSettings;
   appearance: AppearanceSettings;
   filter: FilterSettings;
   download: DownloadSettings;
   screenshot: ScreenshotSettings;
   posts: PostSettings;
   layout: LayoutSettings;
+  popup: PopupSettings;
+  customJs: CustomJsSettings;
 }
 
 export interface MediaItem {

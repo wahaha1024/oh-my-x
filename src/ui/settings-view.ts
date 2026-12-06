@@ -2,12 +2,15 @@ import {
   exportSettings,
   getSettings,
   importSettings,
+  onSettingsChange,
   patchSection,
   resetSettings,
   saveSettings,
   updateSettings,
 } from '../core/config';
 import { t } from '../core/i18n';
+import type { EyeCareMode } from '../core/types';
+import { runCustomJs, type CustomJsResult } from '../features/customJs';
 import { createLayoutEditor } from './layout-editor';
 
 function applyPreset(name: 'reading' | 'minimal' | 'default'): void {
@@ -69,6 +72,8 @@ function switchRow(label: string, checked: boolean, onChange: (value: boolean) =
   return row;
 }
 
+export type RangeRow = HTMLElement & { syncValue: (v: number) => void };
+
 function rangeRow(
   label: string,
   value: number,
@@ -77,7 +82,7 @@ function rangeRow(
   step: number,
   format: (v: number) => string,
   onChange: (value: number) => void,
-): HTMLElement {
+): RangeRow {
   const row = document.createElement('div');
   row.className = 'omx-row';
   const labelEl = document.createElement('span');
@@ -97,8 +102,16 @@ function rangeRow(
     out.textContent = format(Number(input.value));
   });
   input.addEventListener('change', () => onChange(Number(input.value)));
+  // Lets the settings view refresh this slider when the same value
+  // changes elsewhere (e.g. dragging the layout editor dividers):
+  // without this the slider keeps showing its initial value.
+  const rangeRowEl = row as unknown as RangeRow;
+  rangeRowEl.syncValue = (v: number) => {
+    if (document.activeElement !== input) input.value = String(v);
+    out.textContent = format(v);
+  };
   row.append(labelEl, input, out);
-  return row;
+  return rangeRowEl;
 }
 
 function selectRow<T extends string>(
@@ -178,6 +191,80 @@ function colorRow(label: string, value: string, onChange: (value: string) => voi
   input.addEventListener('change', () => onChange(input.value));
   row.append(labelEl, input);
   return row;
+}
+
+// The Custom JS editor, shared by the settings section and the
+// dedicated "Custom JS" tab. Both edit the same stored settings, so
+// either one can drive debugging directly in the panel: type code (or
+// a remote URL), hit Run, and the page updates without a script
+// reinstall. onRun, when given, fires after a manual run (the tab
+// uses it to show a run status line).
+function buildCustomJsSection(onRun?: (res: CustomJsResult) => void): HTMLElement {
+  const s = getSettings();
+  const customJs = section(t('settings.section.customJs'));
+  const customJsUrl = document.createElement('input');
+  customJsUrl.type = 'url';
+  customJsUrl.className = 'omx-input';
+  customJsUrl.placeholder = 'https://raw.githubusercontent.com/…/custom.js';
+  customJsUrl.value = s.customJs.url || '';
+  customJsUrl.style.flex = '1';
+  customJsUrl.style.minWidth = '0';
+  customJsUrl.style.width = 'auto';
+  customJsUrl.addEventListener('change', () => patchSection('customJs', { url: customJsUrl.value.trim() }));
+  const customJsUrlRow = document.createElement('div');
+  customJsUrlRow.className = 'omx-row';
+  const customJsUrlLabel = document.createElement('span');
+  customJsUrlLabel.className = 'omx-row-label';
+  customJsUrlLabel.textContent = t('settings.customJs.url');
+  customJsUrlRow.append(customJsUrlLabel, customJsUrl);
+  const customJsCode = rawTextAreaRow(t('settings.customJs.code'), s.customJs.code || '', (v) =>
+    patchSection('customJs', { code: v }),
+  );
+  const customJsRun = document.createElement('button');
+  customJsRun.type = 'button';
+  customJsRun.className = 'omx-btn';
+  customJsRun.textContent = t('settings.customJs.run');
+  customJsRun.addEventListener('click', () => {
+    // The code box only persists on blur ("change"), so read the live
+    // values here before running.
+    patchSection('customJs', {
+      url: customJsUrl.value.trim(),
+      code: customJsCode.querySelector('textarea')?.value || '',
+    });
+    void runCustomJs(true).then((res) => {
+      if (onRun) onRun(res || { ok: false, error: '' });
+    });
+  });
+  customJsRun.style.marginTop = '6px';
+  const customJsHint = document.createElement('div');
+  customJsHint.className = 'omx-row-hint';
+  customJsHint.textContent = t('settings.customJs.hint');
+  customJs.append(
+    switchRow(t('settings.customJs.enabled'), s.customJs.enabled === true, (v) =>
+      patchSection('customJs', { enabled: v }),
+    ),
+    customJsUrlRow,
+    customJsCode,
+    customJsRun,
+    customJsHint,
+  );
+  return customJs;
+}
+
+export function renderCustomJsView(): HTMLElement {
+  const wrap = document.createElement('div');
+  const status = document.createElement('div');
+  status.className = 'omx-row-hint';
+  status.textContent = '';
+  const sec = buildCustomJsSection((res) => {
+    status.textContent = res.ok
+      ? `${t('settings.customJs.ran')} ${new Date().toLocaleTimeString()}`
+      : `${t('settings.customJs.failed')}: ${res.error || ''}`;
+  });
+  const area = sec.querySelector('textarea');
+  if (area) area.style.minHeight = '220px';
+  wrap.append(sec, status);
+  return wrap;
 }
 
 export function renderSettingsView(): HTMLElement {
@@ -263,6 +350,11 @@ export function renderSettingsView(): HTMLElement {
 
   tools.append(search, presetRow, ioRow);
 
+  // Reading text-width row: disabled while "follow center" is on,
+  // because its effective value is the center width (see applyReading).
+  const readingContentRow = rangeRow(t('settings.reading.contentWidth'), s.reading.contentWidth, 420, 900, 10, (v) => `${v}px`, (v) => patchSection('reading', { contentWidth: v }));
+  const readingContentSlider = readingContentRow.querySelector<HTMLInputElement>("input[type='range']");
+  if (readingContentSlider) readingContentSlider.disabled = s.reading.contentFollowCenter !== false;
   const reading = section(t('settings.section.reading'));
   reading.append(
     rangeRow(t('settings.reading.fontSize'), s.reading.fontSize, 13, 22, 1, (v) => `${v}px`, (v) => patchSection('reading', { fontSize: v })),
@@ -274,13 +366,47 @@ export function renderSettingsView(): HTMLElement {
       ['noto', 'Noto Sans SC'],
       ['serif', t('settings.reading.font.serif')],
     ], (v) => patchSection('reading', { fontFamily: v })),
-    rangeRow(t('settings.reading.contentWidth'), s.reading.contentWidth, 420, 900, 10, (v) => `${v}px`, (v) => patchSection('reading', { contentWidth: v })),
+    readingContentRow,
+    switchRow(t('settings.reading.contentFollow'), s.reading.contentFollowCenter !== false, (v) => {
+      patchSection('reading', v ? { contentFollowCenter: true, contentWidth: getSettings().layout.centerWidth } : { contentFollowCenter: false });
+      if (readingContentSlider) readingContentSlider.disabled = v;
+    }),
     selectRow<'follow' | 'paper' | 'oled'>(t('settings.reading.theme'), s.reading.theme, [
       ['follow', t('settings.reading.theme.follow')],
       ['paper', t('settings.reading.theme.paper')],
       ['oled', t('settings.reading.theme.oled')],
     ], (v) => patchSection('reading', { theme: v })),
     switchRow(t('settings.reading.focus'), s.reading.focusMode, (v) => patchSection('reading', { focusMode: v })),
+  );
+
+  const eyeCare = section(t('settings.section.eyeCare'));
+  const eyeOpacityRow = rangeRow(
+    t('settings.eyeCare.opacity'),
+    s.eyeCare.opacities?.[s.eyeCare.mode] ?? 0.3,
+    0,
+    0.8,
+    0.05,
+    (v) => `${Math.round(v * 100)}%`,
+    (v) => {
+      const cur = getSettings().eyeCare;
+      patchSection('eyeCare', { opacities: { ...cur.opacities, [cur.mode]: v } });
+    },
+  );
+  onSettingsChange((settings) => {
+    eyeOpacityRow.syncValue(settings.eyeCare.opacities?.[settings.eyeCare.mode] ?? 0.3);
+  });
+  const eyeHint = document.createElement('div');
+  eyeHint.className = 'omx-row-hint';
+  eyeHint.textContent = t('settings.eyeCare.hint');
+  eyeCare.append(
+    switchRow(t('settings.eyeCare.enabled'), s.eyeCare.enabled === true, (v) => patchSection('eyeCare', { enabled: v })),
+    selectRow<EyeCareMode>(t('settings.eyeCare.mode'), s.eyeCare.mode, [
+      ['green', t('settings.eyeCare.mode.green')],
+      ['yellow', t('settings.eyeCare.mode.yellow')],
+      ['dark', t('settings.eyeCare.mode.dark')],
+    ], (v) => patchSection('eyeCare', { mode: v })),
+    eyeOpacityRow,
+    eyeHint,
   );
 
   const appearance = section(t('settings.section.appearance'));
@@ -360,6 +486,11 @@ export function renderSettingsView(): HTMLElement {
     switchRow(t('settings.download.silent'), s.download.silent, (v) => patchSection('download', { silent: v })),
   );
 
+  const popup = section(t('settings.section.popup'));
+  popup.append(
+    switchRow(t('settings.popup.enabled'), s.popup?.enabled !== false, (v) => patchSection('popup', { enabled: v })),
+  );
+
   const screenshot = section(t('settings.section.screenshot'));
   screenshot.append(
     switchRow(t('settings.screenshot.enabled'), s.screenshot.enabled, (v) => patchSection('screenshot', { enabled: v })),
@@ -386,9 +517,75 @@ export function renderSettingsView(): HTMLElement {
   const editor = createLayoutEditor((l) => {
     gapRow.style.display = l.hideSidebar ? '' : 'none';
   });
+  // Keep the three width sliders in sync when the same values change
+  // elsewhere (layout editor drag / typed numbers / reset): the rows
+  // are built once, so without this they keep showing their initial
+  // values until the panel is reopened.
+  const leftRow = rangeRow(t('settings.layout.left'), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection('layout', { leftWidth: v }));
+  const centerFillInitial = s.layout.centerFill !== false && !s.layout.fullWidth && !s.layout.hideSidebar;
+  const centerRow = rangeRow(
+    t('settings.layout.center'),
+    centerFillInitial ? Math.max(400, window.innerWidth - s.layout.leftWidth - s.layout.rightWidth - 32) : s.layout.centerWidth,
+    400,
+    1400,
+    10,
+    (v) => `${v}px`,
+    (v) => {
+      const cur = getSettings();
+      const follow = cur.reading.contentFollowCenter !== false;
+      // Choosing an explicit center width turns center fill off, or the
+      // slider would move without any visible effect.
+      patchSection('layout', follow ? { centerWidth: v, contentWidth: v, centerFill: false } : { centerWidth: v, centerFill: false });
+      if (follow && !cur.layout.hideSidebar) patchSection('reading', { contentWidth: v });
+    },
+  );
+  const rightRow = rangeRow(t('settings.layout.right'), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection('layout', { rightWidth: v }));
+  // Image scale: a slider plus a typeable percentage, so an exact
+  // ratio (e.g. 45%) can be entered instead of only dragging the
+  // slider. Both controls share the 10%-160% range.
+  const imageRow = rangeRow(t('settings.layout.image'), s.layout.imageScale, 0.1, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection('layout', { imageScale: v }));
+  const imageNum = document.createElement('input');
+  imageNum.type = 'number';
+  imageNum.className = 'omx-number';
+  imageNum.min = '10';
+  imageNum.max = '160';
+  imageNum.step = '5';
+  imageNum.value = String(Math.round(s.layout.imageScale * 100));
+  imageNum.setAttribute('aria-label', t('settings.layout.image'));
+  imageNum.addEventListener('change', () => {
+    let pct = Math.round(Number(imageNum.value));
+    if (!Number.isFinite(pct)) pct = Math.round(getSettings().layout.imageScale * 100);
+    pct = Math.min(160, Math.max(10, pct));
+    imageNum.value = String(pct);
+    patchSection('layout', { imageScale: pct / 100 });
+    imageRow.syncValue(pct / 100);
+  });
+  const imageSlider = imageRow.querySelector<HTMLInputElement>('input[type="range"]');
+  imageSlider?.addEventListener('input', () => {
+    imageNum.value = String(Math.round(Number(imageSlider.value) * 100));
+  });
+  // Keep the number box in sync when the value changes elsewhere.
+  const imageRowSync = imageRow.syncValue;
+  imageRow.syncValue = (v: number) => {
+    imageRowSync(v);
+    if (document.activeElement !== imageNum) imageNum.value = String(Math.round(v * 100));
+  };
+  imageRow.append(imageNum);
+  onSettingsChange((settings) => {
+    leftRow.syncValue(settings.layout.leftWidth);
+    // While center fill is on, the slider shows the width the middle
+    // column actually takes (viewport minus both side columns).
+    const fillOn = settings.layout.centerFill !== false && !settings.layout.fullWidth && !settings.layout.hideSidebar;
+    centerRow.syncValue(fillOn ? Math.max(400, window.innerWidth - settings.layout.leftWidth - settings.layout.rightWidth - 32) : settings.layout.centerWidth);
+    rightRow.syncValue(settings.layout.rightWidth);
+    imageRow.syncValue(settings.layout.imageScale);
+    readingContentRow.syncValue(settings.reading.contentWidth);
+  });
   layout.append(
     switchRow(t('settings.layout.enabled'), s.layout.enabled, (v) => patchSection('layout', { enabled: v })),
     editor,
+    switchRow(t('settings.layout.fullWidth'), s.layout.fullWidth === true, (v) => patchSection('layout', { fullWidth: v })),
+    switchRow(t('settings.layout.centerFill'), s.layout.centerFill !== false, (v) => patchSection('layout', { centerFill: v })),
     switchRow(t('settings.layout.hideLeft'), s.layout.hideLeft, (v) => patchSection('layout', { hideLeft: v })),
     switchRow(t('settings.layout.hideSidebar'), s.layout.hideSidebar, (v) => {
       patchSection('layout', { hideSidebar: v });
@@ -398,17 +595,10 @@ export function renderSettingsView(): HTMLElement {
       ['left', t('settings.layout.align.left')],
       ['center', t('settings.layout.align.center')],
     ], (v) => patchSection('layout', { align: v })),
-    rangeRow(t('settings.layout.left'), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection('layout', { leftWidth: v })),
-    rangeRow(t('settings.layout.center'), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => {
-      // Keep the text column in lockstep with the centre column until the user
-      // deliberately gives the text a different width in the reading group.
-      const cur = getSettings();
-      const linked = cur.reading.contentWidth === cur.layout.centerWidth;
-      patchSection('layout', { centerWidth: v });
-      if (linked) patchSection('reading', { contentWidth: v });
-    }),
-    rangeRow(t('settings.layout.right'), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection('layout', { rightWidth: v })),
-    rangeRow(t('settings.layout.image'), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection('layout', { imageScale: v })),
+    leftRow,
+    centerRow,
+    rightRow,
+    imageRow,
     switchRow(t('settings.layout.fullMedia'), s.layout.fullWidthMedia, (v) => patchSection('layout', { fullWidthMedia: v })),
     selectRow<'default' | 'comfortable' | 'compact'>(t('settings.layout.navDensity'), s.layout.navDensity, [
       ['default', t('settings.layout.navDensity.default')],
@@ -419,6 +609,7 @@ export function renderSettingsView(): HTMLElement {
     gapRow,
   );
 
+  const customJs = buildCustomJsSection();
   const reset = document.createElement('button');
   reset.type = 'button';
   reset.className = 'omx-btn';
@@ -431,6 +622,6 @@ export function renderSettingsView(): HTMLElement {
     location.reload();
   });
 
-  wrap.append(tools, general, reading, appearance, filter, download, screenshot, posts, layout, reset);
+  wrap.append(tools, general, reading, eyeCare, appearance, filter, download, popup, screenshot, posts, layout, customJs, reset);
   return wrap;
 }

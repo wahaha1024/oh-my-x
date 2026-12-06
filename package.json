@@ -1,6 +1,6 @@
 {
   "name": "oh-my-x",
-  "version": "0.8.3",
+  "version": "0.9.7",
   "private": true,
   "type": "module",
   "description": "Oh My X — a personal X (Twitter) userscript: local post history, filtering, media download, screenshots, and layout tuning.",

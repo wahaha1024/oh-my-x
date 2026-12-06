@@ -55,7 +55,7 @@ function hideCell(cell: HTMLElement, reason: string): void {
   hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
 }
 
-function tweetIdOf(article: Element): string {
+export function tweetIdOf(article: Element): string {
   const link = article.querySelector<HTMLAnchorElement>('a[href*="/status/"]');
   const match = link?.href.match(/\/status\/(\d+)/);
   return match?.[1] ?? '';
@@ -66,7 +66,7 @@ function articleText(article: Element): string {
   return node?.innerText ?? '';
 }
 
-function handleOf(article: Element): string {
+export function handleOf(article: Element): string {
   const node = article.querySelector<HTMLElement>('[data-testid="User-Name"]');
   const match = node?.innerText.match(/@([A-Za-z0-9_]+)/);
   return match?.[1] ?? '';

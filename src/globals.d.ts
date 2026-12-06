@@ -13,7 +13,7 @@ declare const GM_xmlhttpRequest:
       url: string;
       headers?: Record<string, string>;
       responseType?: string;
-      onload?: (res: { status: number; response: unknown }) => void;
+      onload?: (res: { status: number; response: unknown; responseText?: string }) => void;
       onerror?: (e: unknown) => void;
       ontimeout?: () => void;
       timeout?: number;

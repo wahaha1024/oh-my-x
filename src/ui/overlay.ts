@@ -3,9 +3,9 @@ import { getSettings, onSettingsChange, patchSection } from '../core/config';
 import { t } from '../core/i18n';
 import { clamp } from '../core/utils';
 import { renderPostsView } from './posts-view';
-import { renderSettingsView } from './settings-view';
+import { renderCustomJsView, renderSettingsView } from './settings-view';
 
-type Tab = 'posts' | 'settings' | 'about';
+type Tab = 'posts' | 'settings' | 'customjs' | 'about';
 
 let root: HTMLElement | null = null;
 let panel: HTMLElement | null = null;
@@ -25,6 +25,7 @@ function renderTabs(): void {
   const items: Array<[Tab, string]> = [
     ['posts', t('tab.posts')],
     ['settings', t('tab.settings')],
+    ['customjs', t('tab.customJs')],
     ['about', t('tab.about')],
   ];
   for (const [key, label] of items) {
@@ -56,6 +57,8 @@ async function renderBody(): Promise<void> {
     content = await renderPostsView();
   } else if (tab === 'settings') {
     content = renderSettingsView();
+  } else if (tab === 'customjs') {
+    content = renderCustomJsView();
   } else {
     content = renderAboutView();
   }

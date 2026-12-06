@@ -1,4 +1,12 @@
-import type { AppearanceSettings, FontFamily, LayoutSettings, ReadingSettings, ThemeMode } from './types';
+import type {
+  AppearanceSettings,
+  EyeCareMode,
+  FontFamily,
+  LayoutSettings,
+  ReadingSettings,
+  ThemeMode,
+} from './types';
+import { getSettings, onSettingsChange } from './config';
 
 export const ROOT_ID = 'omx-root';
 const STYLE_ID = 'omx-style';
@@ -248,7 +256,7 @@ const BASE_CSS = `
 .omx-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 2147483002;
+  z-index: 2147483004;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -273,6 +281,115 @@ const BASE_CSS = `
   font-family: var(--omx-font);
   pointer-events: none;
 }
+
+/* Tweet popup (click a tweet to view it in place, no navigation). The
+   modal background is set from the page at open time so the cloned
+   tweet keeps X's own theme colours. Stacking: panel <=3002 < popup
+   3003 < lightbox 3004, so photos inside the popup still open the
+   lightbox above it.
+   Glass look (from the Liquid Glass UI library, CSS-only tier):
+   tint 0.6 + blur 10.25px + saturate 1.5, 38px radius, backdrop
+   dim 0.3, spring-like rise. No JS engine, no dependency. */
+.omx-tweet-popup {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483003;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, .3);
+  padding: 24px;
+}
+.omx-tweet-popup[hidden] { display: none; }
+.omx-tp-modal {
+  width: min(680px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--omx-surface);
+  color: var(--omx-text);
+  border: 1px solid rgba(128, 128, 128, .4);
+  border-radius: 38px;
+  overflow: hidden;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .45);
+  font-family: var(--omx-font);
+  backdrop-filter: blur(10.25px) saturate(1.5);
+  -webkit-backdrop-filter: blur(10.25px) saturate(1.5);
+}
+@keyframes omx-tp-rise {
+  from { transform: scale(.92); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+.omx-tweet-popup:not([hidden]) .omx-tp-modal {
+  animation: omx-tp-rise .45s cubic-bezier(.2, .9, .3, 1.15);
+}
+@media (prefers-reduced-motion: reduce) {
+  .omx-tweet-popup:not([hidden]) .omx-tp-modal { animation: none; }
+}
+.omx-tp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(128, 128, 128, .35);
+  flex: none;
+}
+.omx-tp-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.omx-tp-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: .65;
+  font-size: 18px;
+  line-height: 1;
+  padding: 4px 8px;
+  cursor: pointer;
+  flex: none;
+}
+.omx-tp-close:hover { opacity: 1; }
+.omx-tp-body { overflow-y: auto; flex: 1; min-height: 0; }
+/* The cloned action bar is a copy of X's own buttons; React never
+   wires them up inside the popup, so make them inert rather than
+   letting users click dead buttons. */
+.omx-tp-body [role="group"] { pointer-events: none; }
+.omx-tp-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+  padding: 10px 14px;
+  border-top: 1px solid rgba(128, 128, 128, .35);
+  flex: none;
+}
+.omx-tp-open {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 7px 16px;
+  background: #1d9bf0;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: none;
+  font-family: var(--omx-font);
+}
+.omx-tp-open:hover { background: #1a8cd8; }
+.omx-tp-open[data-variant="ghost"] {
+  background: transparent;
+  color: inherit;
+  border: 1px solid rgba(128, 128, 128, .4);
+}
+.omx-tp-open[data-variant="ghost"]:hover { background: rgba(128, 128, 128, .12); }
 .omx-item-actions { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
 .omx-icon-btn {
   appearance: none;
@@ -328,12 +445,17 @@ const BASE_CSS = `
 
 .omx-range { width: 120px; accent-color: var(--omx-accent); }
 .omx-range-value { font-family: var(--omx-mono); font-size: 11px; color: var(--omx-muted); min-width: 42px; text-align: right; }
+.omx-range:disabled { opacity: .4; }
+/* Typeable number next to a range slider (image scale): narrow, mono,
+   right-aligned so an exact percentage can be typed in. */
+.omx-number { width: 58px; flex: none; background: var(--omx-surface); color: var(--omx-text); border: 1px solid var(--omx-line); border-radius: var(--omx-radius); font-family: var(--omx-mono); font-size: 11px; padding: 4px 6px; text-align: right; }
+.omx-number:focus { outline: none; border-color: var(--omx-accent); }
 
 .omx-layout-editor { margin: 6px 0 12px; }
 .omx-layout-editor-hint { font-size: 11px; color: var(--omx-faint); margin-bottom: 6px; }
 .omx-stage {
   display: flex;
-  height: 90px;
+  height: 104px;
   border: 1px solid var(--omx-line-strong);
   border-radius: var(--omx-radius);
   overflow: hidden;
@@ -356,6 +478,25 @@ const BASE_CSS = `
 .omx-lane[data-lane="center"] { background: var(--omx-surface); }
 .omx-lane-name { font-weight: 700; letter-spacing: .04em; color: var(--omx-text); font-size: 11px; }
 .omx-lane-val { font-family: var(--omx-mono); font-size: 10px; color: var(--omx-faint); }
+/* Manual width entry: click the number, type px, Enter/blur to apply. */
+.omx-lane-num {
+  width: 58px;
+  padding: 1px 2px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--omx-text);
+  font-family: var(--omx-mono);
+  font-size: 11px;
+  text-align: center;
+}
+.omx-lane-num:hover { border-color: var(--omx-line); }
+.omx-lane-num:focus { outline: none; border-color: var(--omx-accent); background: var(--omx-surface); }
+.omx-lane-num::-webkit-outer-spin-button, .omx-lane-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.omx-lane-num { -moz-appearance: textfield; appearance: textfield; }
+.omx-layout-editor-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.omx-layout-editor-foot .omx-btn { font-size: 11px; padding: 3px 8px; }
+.omx-layout-editor-total { font-family: var(--omx-mono); font-size: 10px; color: var(--omx-faint); }
 .omx-lane-hide {
   position: absolute; top: 4px; right: 4px;
   width: 18px; height: 18px; padding: 0; line-height: 1;
@@ -364,10 +505,19 @@ const BASE_CSS = `
 }
 .omx-lane-hide:hover { color: var(--omx-danger); border-color: var(--omx-danger); }
 .omx-divider {
-  width: 8px;
+  /* 14px hit area (was 8px) so the divider is easy to grab; only the
+     3px centre bar is visible. */
+  width: 14px;
   flex: none;
   position: relative;
   cursor: col-resize;
+  background: transparent;
+  touch-action: none;
+}
+.omx-divider::before {
+  content: "";
+  position: absolute; top: 0; bottom: 0; left: 50%;
+  width: 1px; transform: translateX(-50%);
   background: var(--omx-line);
 }
 .omx-divider::after {
@@ -378,7 +528,9 @@ const BASE_CSS = `
   background: var(--omx-line-strong);
   transition: background .12s ease;
 }
-.omx-divider:hover::after, .omx-divider.is-dragging::after { background: var(--omx-accent); }
+.omx-divider:hover::after, .omx-divider.is-dragging::after, .omx-divider:focus-visible::after { background: var(--omx-accent); }
+.omx-divider:hover::before, .omx-divider.is-dragging::before { background: var(--omx-accent); opacity: .45; }
+.omx-divider:focus-visible { outline: 2px solid var(--omx-accent); outline-offset: -2px; }
 .omx-lane-gap {
   background: repeating-linear-gradient(45deg, transparent, transparent 5px, rgba(127,127,127,.14) 5px, rgba(127,127,127,.14) 10px);
   color: var(--omx-faint);
@@ -472,12 +624,27 @@ export function applyLayout(layout: LayoutSettings): void {
   if (!layout.enabled) {
     root.removeAttribute('data-omx-hide-sidebar');
     root.removeAttribute('data-omx-hide-left');
+    root.removeAttribute('data-omx-full-width');
+    root.removeAttribute('data-omx-center-fill');
     root.removeAttribute('data-omx-align');
     root.removeAttribute('data-omx-full-media');
     return;
   }
-  root.setAttribute('data-omx-hide-sidebar', layout.hideSidebar ? '1' : '0');
-  root.setAttribute('data-omx-hide-left', layout.hideLeft ? '1' : '0');
+  // Full-width reading hides both side columns (without overwriting
+  // the stored hideLeft/hideSidebar switches, so turning it off
+  // restores the three-column layout as it was).
+  const fullWidth = layout.fullWidth === true;
+  const hideSidebar = layout.hideSidebar || fullWidth;
+  const hideLeft = layout.hideLeft || fullWidth;
+  // Center fill: with both side columns shown, the middle column takes
+  // whatever width is left between them instead of its fixed width, so
+  // the text uses the whole middle region and no blank is left outside
+  // the three-column block.
+  const centerFill = layout.centerFill !== false && !fullWidth && !layout.hideSidebar;
+  root.setAttribute('data-omx-hide-sidebar', hideSidebar ? '1' : '0');
+  root.setAttribute('data-omx-hide-left', hideLeft ? '1' : '0');
+  root.setAttribute('data-omx-full-width', fullWidth ? '1' : '0');
+  root.setAttribute('data-omx-center-fill', centerFill ? '1' : '0');
   root.setAttribute('data-omx-align', layout.align);
   root.setAttribute('data-omx-full-media', layout.fullWidthMedia ? '1' : '0');
   const css = `
@@ -526,6 +693,7 @@ export function applyLayout(layout: LayoutSettings): void {
     main[role="main"] {
       flex: 0 0 auto !important;
       width: var(--omx-center-width) !important;
+      min-width: 0 !important;
       max-width: var(--omx-center-width) !important;
     }
     [data-testid="primaryColumn"] {
@@ -533,10 +701,31 @@ export function applyLayout(layout: LayoutSettings): void {
       min-width: 0 !important;
       max-width: var(--omx-center-width) !important;
     }
-    /* Right sidebar. */
+    /* Right sidebar. min-width:0 matters: without it the flex item's
+       automatic minimum size (its content, ~X's native 350px) keeps it
+       wider than the width set here, and the extra width pushes the
+       whole block past the viewport's right edge. */
     [data-testid="sidebarColumn"] {
       flex: 0 0 var(--omx-right-width) !important;
       width: var(--omx-right-width) !important;
+      min-width: 0 !important;
+      max-width: var(--omx-right-width) !important;
+    }
+    /* The sidebar's inner wrapper is X-native 350px wide too: capping
+       only the column leaves the content itself sticking out past the
+       viewport edge, so the search box, trends and Follow buttons still
+       get clipped even when the column box is exactly 306px. Cap the
+       wrapper to the same width. */
+    [data-testid="sidebarColumn"] > div {
+      width: var(--omx-right-width) !important;
+      min-width: 0 !important;
+      max-width: var(--omx-right-width) !important;
+    }
+    /* v0.8.11 capped only the wrapper, but the sidebar cards themselves
+       (search, trends, follows) each carry X's native 350px width, so
+       they still overflow the wrapper and push the Follow buttons past
+       the viewport edge. Cap every descendant div to the column width. */
+    [data-testid="sidebarColumn"] div {
       max-width: var(--omx-right-width) !important;
     }
 
@@ -545,6 +734,7 @@ export function applyLayout(layout: LayoutSettings): void {
     html[data-omx-hide-sidebar="1"] main[role="main"] {
       flex: 1 1 auto !important;
       width: auto !important;
+      min-width: 0 !important;
       max-width: calc(100% - var(--omx-left-width) - var(--omx-right-gap)) !important;
     }
     html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] {
@@ -557,8 +747,64 @@ export function applyLayout(layout: LayoutSettings): void {
     html[data-omx-hide-sidebar="1"] main[role="main"] > div {
       align-self: stretch !important;
       width: 100% !important;
+      min-width: 0 !important;
     }
     html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: none !important;
+    }
+    /* Same, located by content instead of position: on pages whose
+       primaryColumn has extra wrappers (History's title/tabs rows),
+       :last-child can point at the wrong div. The list container is
+       the div holding the post cells. */
+    html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
+      max-width: none !important;
+    }
+    /* Same, located by the section it holds: on History the 600px cap
+       lives on the div directly above the tweet-list section, which
+       neither selector above reaches (diagnosed live: the capped div
+       is the one whose direct child is the section). */
+    html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
+      max-width: none !important;
+    }
+
+    /* Center fill: with both side columns shown, the middle column takes
+       the remaining width between them instead of its fixed width.
+       The middle column must NOT grow past (viewport - left - right):
+       with max-width:none it took the sidebar's space too and pushed the
+       right column off-screen. And the post text needs an explicit
+       max-width:none here: without any cap rule of ours, X's own ~600px
+       feed cap takes over and the text sits centered in a wide column
+       with blank on both sides. */
+    html[data-omx-center-fill="1"] main[role="main"] {
+      flex: 1 1 auto !important;
+      width: auto !important;
+      min-width: 0 !important;
+      max-width: calc(100% - var(--omx-left-width) - var(--omx-right-width)) !important;
+    }
+    html[data-omx-center-fill="1"][data-omx-hide-left="1"] main[role="main"] {
+      max-width: calc(100% - var(--omx-right-width)) !important;
+    }
+    html[data-omx-center-fill="1"] [data-testid="primaryColumn"] {
+      width: 100% !important;
+      max-width: none !important;
+    }
+    html[data-omx-center-fill="1"] main[role="main"] > div {
+      align-self: stretch !important;
+      width: 100% !important;
+      min-width: 0 !important;
+    }
+    html[data-omx-center-fill="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: none !important;
+    }
+    /* Located by content, see the hide-sidebar note above. */
+    html[data-omx-center-fill="1"] [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
+      max-width: none !important;
+    }
+    /* Same, located by the section it holds: on History the 600px cap
+       lives on the div directly above the tweet-list section, which
+       neither selector above reaches (diagnosed live: the capped div
+       is the one whose direct child is the section). */
+    html[data-omx-center-fill="1"] [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
       max-width: none !important;
     }
 
@@ -568,15 +814,66 @@ export function applyLayout(layout: LayoutSettings): void {
       max-width: calc(100% - var(--omx-right-gap)) !important;
     }
 
+    /* Full-width reading: both side columns are hidden (see the
+       effective hide flags above) and the post column uses the whole
+       viewport, leaving only a 16px margin on the left. Placed after
+       the rules above so it wins at equal specificity. */
+    html[data-omx-full-width="1"] [data-omx-layout-root] {
+      padding-left: 16px !important;
+    }
+    html[data-omx-full-width="1"] main[role="main"] {
+      flex: 1 1 auto !important;
+      width: auto !important;
+      min-width: 0 !important;
+      max-width: calc(100vw - 32px) !important;
+    }
+    html[data-omx-full-width="1"] [data-testid="primaryColumn"] {
+      width: 100% !important;
+      max-width: none !important;
+    }
+    html[data-omx-full-width="1"] main[role="main"] > div {
+      align-self: stretch !important;
+      width: 100% !important;
+      min-width: 0 !important;
+    }
+    html[data-omx-full-width="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: none !important;
+    }
+    /* Located by content, see the hide-sidebar note above. */
+    html[data-omx-full-width="1"] [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
+      max-width: none !important;
+    }
+    /* Same, located by the section it holds: on History the 600px cap
+       lives on the div directly above the tweet-list section, which
+       neither selector above reaches (diagnosed live: the capped div
+       is the one whose direct child is the section). */
+    html[data-omx-full-width="1"] [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
+      max-width: none !important;
+    }
+
     /* Full-width media: photos fill the (possibly wide) post column. */
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
+    html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
 
-    /* Media scaling. */
-    [data-testid="tweetPhoto"] img,
-    [data-testid="tweetPhoto"] video {
-      transform: scale(var(--omx-image-scale));
-      transform-origin: center top;
+    /* Media size: the photo block takes a share of the post column
+       (--omx-image-scale, default 0.85) instead of the full width, so
+       photos — especially multi-photo grids — stay readable instead of
+       filling the whole (now much wider) middle column. This sizes the
+       block itself, not a transform: the photos genuinely get narrower
+       and shorter, saving vertical space instead of leaving blank gaps
+       around a shrunken image. Above 1 the block is capped at the full
+       column width. */
+    div:has(> [data-testid="tweetPhoto"]) {
+      width: calc(var(--omx-image-scale) * 100%) !important;
+      max-width: 100% !important;
+      /* The wrapper is position:absolute, so margin:auto alone cannot
+         center it (verified live: left-aligned with a right gap).
+         Pinning left/right to 0 lets the auto margins center it. */
+      left: 0 !important;
+      right: 0 !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
     }
   `;
   const style = document.createElement('style');
@@ -597,16 +894,28 @@ const FONT_STACKS: Record<FontFamily, string> = {
 
 /** Reading typography: font size / line height / family on post text, plus the
  *  text column max width. Independent of the layout toggle. */
-export function applyReading(reading: ReadingSettings): void {
+export function applyReading(reading: ReadingSettings, layout: LayoutSettings): void {
   const old = document.getElementById(READING_STYLE_ID);
   if (old) old.remove();
   const family = FONT_STACKS[reading.fontFamily] ?? FONT_STACKS.system;
+  // The text column is capped by --omx-reading-content-width (see the
+  // primaryColumn rule below). If it stays at its old value while
+  // centerWidth grows, the post column widens but the text does not.
+  // With contentFollowCenter on (default) and the right sidebar shown,
+  // the effective text width is always the center width, so widening
+  // the middle column widens the text and adds characters per line.
+  // When the sidebar is hidden, v0.8.1+ already lets the text fill the
+  // column (layout's max-width:none rule), so follow does not apply
+  // there; turn it off for an independent, narrower reading width.
+  const follow = reading.contentFollowCenter !== false;
+  const effectiveContentWidth =
+    follow && layout && !layout.hideSidebar ? layout.centerWidth : reading.contentWidth;
   const css = `
     :root {
       --omx-reading-font-size: ${reading.fontSize}px;
       --omx-reading-line-height: ${reading.lineHeight};
       --omx-reading-font-family: ${family};
-      --omx-reading-content-width: ${reading.contentWidth}px;
+      --omx-reading-content-width: ${effectiveContentWidth}px;
     }
     [data-testid="tweetText"] {
       font-size: var(--omx-reading-font-size) !important;
@@ -614,16 +923,72 @@ export function applyReading(reading: ReadingSettings): void {
       font-family: var(--omx-reading-font-family) !important;
     }
     [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
-    [data-testid="primaryColumn"] > div:first-child > div:last-child {
+    ${
+      layout?.fullWidth || (layout && layout.centerFill !== false && !layout.hideSidebar)
+        ? ''
+        : `[data-testid="primaryColumn"] > div:first-child > div:last-child {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;
+    }
+    [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
+      max-width: var(--omx-reading-content-width) !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
+    }
+    [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
+      max-width: var(--omx-reading-content-width) !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
+    }`
     }
   `;
   const style = document.createElement('style');
   style.id = READING_STYLE_ID;
   style.textContent = css;
   (document.head || document.documentElement).appendChild(style);
+}
+
+// Eye-care filter, colors from the "绿黄黑护眼模式" userscript
+// (green #C7EDCC / yellow #CFB988 / dark #000000, each at its own
+// opacity, default 0.3). A fixed full-screen tint overlay: green and
+// yellow use multiply so dark content and video keep their depth,
+// dark is a plain translucent black. pointer-events:none so it never
+// blocks clicks; z-index sits below the Oh My X panel (2147482999+)
+// so the panel itself stays untinted.
+const EYE_CARE_OVERLAY_ID = 'omx-eye-care-overlay';
+const EYE_CARE_COLORS: Record<EyeCareMode, string> = {
+  green: '#C7EDCC',
+  yellow: '#CFB988',
+  dark: '#000000',
+};
+
+export function applyEyeCare(): void {
+  const s = getSettings().eyeCare;
+  let el = document.getElementById(EYE_CARE_OVERLAY_ID);
+  if (!s || !s.enabled) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = EYE_CARE_OVERLAY_ID;
+    el.style.cssText =
+      'position:fixed;top:0;left:0;right:0;bottom:0;pointer-events:none;z-index:2147482900;';
+    (document.documentElement || document.body).appendChild(el);
+  }
+  const mode: EyeCareMode = EYE_CARE_COLORS[s.mode] ? s.mode : 'green';
+  el.style.backgroundColor = EYE_CARE_COLORS[mode];
+  el.style.mixBlendMode = mode === 'dark' ? 'normal' : 'multiply';
+  el.style.transition = 'background-color 0.2s, opacity 0.2s';
+  el.style.opacity = String(
+    s.opacities && typeof s.opacities[mode] === 'number' ? s.opacities[mode] : 0.3,
+  );
+}
+
+export function startEyeCare(): void {
+  applyEyeCare();
+  onSettingsChange(() => applyEyeCare());
 }
 
 const APPEARANCE_STYLE_ID = 'omx-appearance-style';

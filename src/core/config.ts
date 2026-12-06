@@ -2,6 +2,14 @@ import type { Settings } from './types';
 
 const STORAGE_KEY = 'ohmyx.settings.v1';
 
+// Default three-column ratio, from the user's screenshot (total 1225px):
+// left 264px (21.6%) / center 655px (53.5%) / right 306px (25.0%).
+export const DEFAULT_LAYOUT_WIDTHS = { leftWidth: 264, centerWidth: 655, rightWidth: 306, contentWidth: 655 };
+// Previous defaults (v0.8.3 and earlier): untouched installs that still
+// hold exactly these values are migrated to DEFAULT_LAYOUT_WIDTHS on
+// load; a user who customised any width is left alone.
+const OLD_LAYOUT_WIDTHS = { leftWidth: 275, centerWidth: 600, rightWidth: 350, contentWidth: 600 };
+
 export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
   theme: 'auto',
@@ -12,9 +20,15 @@ export const DEFAULT_SETTINGS: Settings = {
     fontSize: 15,
     lineHeight: 1.6,
     fontFamily: 'system',
-    contentWidth: 600,
+    contentWidth: 655,
+    contentFollowCenter: true,
     theme: 'follow',
     focusMode: false,
+  },
+  eyeCare: {
+    enabled: false,
+    mode: 'green',
+    opacities: { green: 0.3, yellow: 0.3, dark: 0.3 },
   },
   appearance: {
     customCss: '',
@@ -64,11 +78,13 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   layout: {
     enabled: false,
-    leftWidth: 275,
-    rightWidth: 350,
-    centerWidth: 600,
-    contentWidth: 600,
-    imageScale: 1,
+    fullWidth: false,
+    centerFill: true,
+    leftWidth: 264,
+    rightWidth: 306,
+    centerWidth: 655,
+    contentWidth: 655,
+    imageScale: 0.5,
     hideSidebar: false,
     hideLeft: false,
     rightGap: 16,
@@ -76,6 +92,14 @@ export const DEFAULT_SETTINGS: Settings = {
     hideMetrics: false,
     align: 'left',
     fullWidthMedia: false,
+  },
+  popup: {
+    enabled: true,
+  },
+  customJs: {
+    enabled: false,
+    url: '',
+    code: '',
   },
 };
 
@@ -108,6 +132,40 @@ export function getSettings(): Settings {
     stored = undefined;
   }
   cache = merge(DEFAULT_SETTINGS, stored);
+  // One-time migration for untouched installs: if every width is still
+  // exactly the old default, move to the new 264/655/306 default. This
+  // only runs in memory (cache); the next save persists it. Customised
+  // widths are never touched. The text width lives in reading (see
+  // applyReading), so it migrates too.
+  const l = cache.layout;
+  if (
+    l.leftWidth === OLD_LAYOUT_WIDTHS.leftWidth &&
+    l.centerWidth === OLD_LAYOUT_WIDTHS.centerWidth &&
+    l.rightWidth === OLD_LAYOUT_WIDTHS.rightWidth &&
+    l.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth &&
+    cache.reading.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth
+  ) {
+    cache.layout = { ...l, ...DEFAULT_LAYOUT_WIDTHS };
+    cache.reading = { ...cache.reading, contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth };
+  }
+  // v0.9.1 made photos a bit smaller (imageScale 1 -> 0.85, so
+  // multi-photo grids read better); v0.9.5 goes further to 0.7 after
+  // a live preview confirmed 70% is exact on multi- and single-photo
+  // posts; v0.9.7 halves it to 0.5 because 70% still felt too big.
+  // Untouched installs that still hold a Muse-set default (1, 0.85
+  // or 0.7) get the new one. Anyone who moved the "图片缩放" slider
+  // keeps their value.
+  if (l.imageScale === 1 || l.imageScale === 0.85 || l.imageScale === 0.7) {
+    cache.layout = { ...cache.layout, imageScale: 0.5 };
+  }
+  // v0.8.6 briefly made fullWidth (both side columns hidden) the
+  // default. v0.8.7 restores the three-column view by default: if the
+  // stored settings never recorded a fullWidth choice, the "on" came
+  // from that default, so turn it off. Anyone who toggled the switch
+  // themselves keeps their choice (their stored value wins).
+  if (!isObject(stored) || !isObject(stored.layout) || !('fullWidth' in stored.layout)) {
+    cache.layout = { ...cache.layout, fullWidth: false };
+  }
   return cache;
 }
 

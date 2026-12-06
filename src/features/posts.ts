@@ -14,6 +14,7 @@ function sourceOfPath(): string {
   if (path.startsWith('/search')) return 'search';
   if (path.startsWith('/i/bookmarks')) return 'bookmarks';
   if (path.startsWith('/i/history/likes')) return 'likes';
+  if (path.startsWith('/i/history')) return 'history';
   if (path.startsWith('/notifications')) return 'notifications';
   if (path.startsWith('/i/lists')) return 'lists';
   if (/^\/[A-Za-z0-9_]+\/status\//.test(path)) return 'detail';

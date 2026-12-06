@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.6
+// @version      0.9.7
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -116,7 +116,7 @@
       rightWidth: 306,
       centerWidth: 655,
       contentWidth: 655,
-      imageScale: 0.7,
+      imageScale: 0.5,
       hideSidebar: false,
       hideLeft: false,
       rightGap: 16,
@@ -170,11 +170,12 @@
     // v0.9.1 made photos a bit smaller (imageScale 1 -> 0.85, so
     // multi-photo grids read better); v0.9.5 goes further to 0.7 after
     // a live preview confirmed 70% is exact on multi- and single-photo
-    // posts. Untouched installs that still hold either Muse-set
-    // default (1 or 0.85) get the new one. Anyone who moved the
-    // "图片缩放" slider keeps their value.
-    if (l.imageScale === 1 || l.imageScale === 0.85) {
-      cache.layout = { ...cache.layout, imageScale: 0.7 };
+    // posts; v0.9.7 halves it to 0.5 because 70% still felt too big.
+    // Untouched installs that still hold a Muse-set default (1, 0.85
+    // or 0.7) get the new one. Anyone who moved the "图片缩放" slider
+    // keeps their value.
+    if (l.imageScale === 1 || l.imageScale === 0.85 || l.imageScale === 0.7) {
+      cache.layout = { ...cache.layout, imageScale: 0.5 };
     }
     // v0.8.6 briefly made fullWidth (both side columns hidden) the
     // default. v0.8.7 restores the three-column view by default: if the
@@ -910,6 +911,10 @@ ${handle}`.toLowerCase();
 .omx-range { width: 120px; accent-color: var(--omx-accent); }
 .omx-range-value { font-family: var(--omx-mono); font-size: 11px; color: var(--omx-muted); min-width: 42px; text-align: right; }
 .omx-range:disabled { opacity: .4; }
+/* Typeable number next to a range slider (image scale): narrow, mono,
+   right-aligned so an exact percentage can be typed in. */
+.omx-number { width: 58px; flex: none; background: var(--omx-surface); color: var(--omx-text); border: 1px solid var(--omx-line); border-radius: var(--omx-radius); font-family: var(--omx-mono); font-size: 11px; padding: 4px 6px; text-align: right; }
+.omx-number:focus { outline: none; border-color: var(--omx-accent); }
 
 .omx-layout-editor { margin: 6px 0 12px; }
 .omx-layout-editor-hint { font-size: 11px; color: var(--omx-faint); margin-bottom: 6px; }
@@ -3540,6 +3545,36 @@ ${handle}`.toLowerCase();
       if (follow && !cur.layout.hideSidebar) patchSection("reading", { contentWidth: v });
     });
     const rightRow = rangeRow(t("settings.layout.right"), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection("layout", { rightWidth: v }));
+    // Image scale: a slider plus a typeable percentage, so an exact
+    // ratio (e.g. 45%) can be entered instead of only dragging the
+    // slider. Both controls share the 10%-160% range.
+    const imageRow = rangeRow(t("settings.layout.image"), s.layout.imageScale, 0.1, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection("layout", { imageScale: v }));
+    const imageNum = document.createElement("input");
+    imageNum.type = "number";
+    imageNum.className = "omx-number";
+    imageNum.min = "10";
+    imageNum.max = "160";
+    imageNum.step = "5";
+    imageNum.value = String(Math.round(s.layout.imageScale * 100));
+    imageNum.setAttribute("aria-label", t("settings.layout.image"));
+    imageNum.addEventListener("change", () => {
+      let pct = Math.round(Number(imageNum.value));
+      if (!Number.isFinite(pct)) pct = Math.round(getSettings().layout.imageScale * 100);
+      pct = Math.min(160, Math.max(10, pct));
+      imageNum.value = String(pct);
+      patchSection("layout", { imageScale: pct / 100 });
+      imageRow.syncValue(pct / 100);
+    });
+    imageRow.querySelector('input[type="range"]').addEventListener("input", (e) => {
+      imageNum.value = String(Math.round(Number(e.target.value) * 100));
+    });
+    // Keep the number box in sync when the value changes elsewhere.
+    const imageRowSync = imageRow.syncValue;
+    imageRow.syncValue = (v) => {
+      imageRowSync(v);
+      if (document.activeElement !== imageNum) imageNum.value = String(Math.round(v * 100));
+    };
+    imageRow.append(imageNum);
     onSettingsChange((settings) => {
       leftRow.syncValue(settings.layout.leftWidth);
       // While center fill is on, the slider shows the width the middle
@@ -3547,6 +3582,7 @@ ${handle}`.toLowerCase();
       const fillOn = settings.layout.centerFill !== false && !settings.layout.fullWidth && !settings.layout.hideSidebar;
       centerRow.syncValue(fillOn ? Math.max(400, window.innerWidth - settings.layout.leftWidth - settings.layout.rightWidth - 32) : settings.layout.centerWidth);
       rightRow.syncValue(settings.layout.rightWidth);
+      imageRow.syncValue(settings.layout.imageScale);
       readingContentRow.syncValue(settings.reading.contentWidth);
     });
     layout.append(
@@ -3566,7 +3602,7 @@ ${handle}`.toLowerCase();
       leftRow,
       centerRow,
       rightRow,
-      rangeRow(t("settings.layout.image"), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection("layout", { imageScale: v })),
+      imageRow,
       switchRow(t("settings.layout.fullMedia"), s.layout.fullWidthMedia, (v) => patchSection("layout", { fullWidthMedia: v })),
       selectRow(t("settings.layout.navDensity"), s.layout.navDensity, [
         ["default", t("settings.layout.navDensity.default")],

@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.3
+// @version      0.9.4
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1095,6 +1095,13 @@ ${handle}`.toLowerCase();
     html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
       max-width: none !important;
     }
+    /* Same, located by content instead of position: on pages whose
+       primaryColumn has extra wrappers (History's title/tabs rows),
+       :last-child can point at the wrong div. The list container is
+       the div holding the post cells. */
+    html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
+      max-width: none !important;
+    }
 
     /* Center fill: with both side columns shown, the middle column takes
        the remaining width between them instead of its fixed width.
@@ -1123,6 +1130,10 @@ ${handle}`.toLowerCase();
       min-width: 0 !important;
     }
     html[data-omx-center-fill="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: none !important;
+    }
+    /* Located by content, see the hide-sidebar note above. */
+    html[data-omx-center-fill="1"] [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
       max-width: none !important;
     }
 
@@ -1155,6 +1166,10 @@ ${handle}`.toLowerCase();
       min-width: 0 !important;
     }
     html[data-omx-full-width="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: none !important;
+    }
+    /* Located by content, see the hide-sidebar note above. */
+    html[data-omx-full-width="1"] [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
       max-width: none !important;
     }
 
@@ -1220,6 +1235,11 @@ ${handle}`.toLowerCase();
     }
     [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
     ${layout?.fullWidth || (layout && layout.centerFill !== false && !layout.hideSidebar) ? "" : `[data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: var(--omx-reading-content-width) !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
+    }
+    [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;
@@ -1605,63 +1625,97 @@ ${handle}`.toLowerCase();
       console.error("[Oh My X] failed to expose debug handle", err2);
     }
   }
+  // Custom JS runs by injecting a <script> element, NOT new Function:
+  // X's CSP has no 'unsafe-eval', so evaluating a string is blocked
+  // (that is why the first version silently failed on x.com). Inline
+  // scripts are allowed, but the policy also carries a nonce, which
+  // disables 'unsafe-inline' — so the nonce is copied from one of X's
+  // own scripts before injecting. The code runs in the page context
+  // with window.__omx as `omx` (no GM_* APIs inside the snippet) and
+  // reports back through a CustomEvent; if nothing reports back within
+  // 5s (e.g. the script was blocked) it resolves as a failure instead
+  // of claiming success.
   function runCustomJsCode(code, source) {
-    try {
+    return new Promise((resolve) => {
       const w = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
-      new Function("omx", "document", "window", code)(w.__omx, document, w);
-    } catch (err2) {
-      console.error("[Oh My X] custom JS failed (" + source + ")", err2);
-      toast(t("settings.customJs.failed") + ": " + (err2 && err2.message || err2));
-      return false;
-    }
-    return true;
+      const targets = w === window ? [window] : [window, w];
+      const onResult = (e) => {
+        clearTimeout(timer);
+        targets.forEach((t) => t.removeEventListener("omx-customjs-result", onResult));
+        resolve(e.detail || { ok: false, error: "未知错误" });
+      };
+      const timer = setTimeout(() => {
+        targets.forEach((t) => t.removeEventListener("omx-customjs-result", onResult));
+        resolve({ ok: false, error: "未收到执行结果（可能被页面 CSP 拦截）" });
+      }, 5000);
+      targets.forEach((t) => t.addEventListener("omx-customjs-result", onResult));
+      try {
+        const script = document.createElement("script");
+        const nonceEl = document.querySelector("script[nonce]");
+        const nonce = nonceEl ? (nonceEl.getAttribute("nonce") || nonceEl.nonce || "") : "";
+        if (nonce) { script.nonce = nonce; script.setAttribute("nonce", nonce); }
+        const safe = String(code).replace(/<\/script/gi, "<\\/script");
+        script.textContent = ";(function(omx,document,window){try{\n" + safe + "\n}catch(e){window.dispatchEvent(new CustomEvent('omx-customjs-result',{detail:{ok:false,error:String((e&&e.message)||e)}}));return;}window.dispatchEvent(new CustomEvent('omx-customjs-result',{detail:{ok:true}}));})(window.__omx,document,window);";
+        (document.head || document.documentElement).appendChild(script);
+        script.remove();
+      } catch (err2) {
+        clearTimeout(timer);
+        targets.forEach((t) => t.removeEventListener("omx-customjs-result", onResult));
+        console.error("[Oh My X] custom JS failed (" + source + ")", err2);
+        resolve({ ok: false, error: String(err2 && err2.message || err2) });
+      }
+    });
   }
-  function runCustomJs(force) {
+  async function runCustomJs(force) {
     const s = getSettings().customJs;
     // A manual "Run now" click runs even while the toggle is off; the
     // automatic run on page load respects the toggle.
-    if (!s || (!s.enabled && !force)) return;
+    if (!s || (!s.enabled && !force)) return { ok: false, skipped: true };
     exposeDebugHandle();
-    let ran = false;
-    const finish = () => {
-      if (ran) toast(t("settings.customJs.ran"));
-    };
-    const runInline = () => {
-      const code = (getSettings().customJs.code || "").trim();
-      if (code && runCustomJsCode(code, "inline")) ran = true;
-      finish();
-    };
-    const url = (s.url || "").trim();
-    if (!url) {
-      runInline();
-      return;
-    }
-    if (typeof GM_xmlhttpRequest !== "function") {
-      toast(t("settings.customJs.urlFailed"));
-      runInline();
-      return;
-    }
-    GM_xmlhttpRequest({
-      method: "GET",
-      url,
-      timeout: 10000,
-      onload: (res) => {
-        if (res.status >= 200 && res.status < 300) {
-          if (runCustomJsCode(String(res.responseText || ""), "remote")) ran = true;
-        } else {
-          toast(t("settings.customJs.urlFailed") + ": HTTP " + res.status);
-        }
-        runInline();
-      },
-      onerror: () => {
+    const fetchRemote = () => new Promise((resolve) => {
+      const url = (s.url || "").trim();
+      if (!url) return resolve(null);
+      if (typeof GM_xmlhttpRequest !== "function") {
         toast(t("settings.customJs.urlFailed"));
-        runInline();
-      },
-      ontimeout: () => {
-        toast(t("settings.customJs.urlFailed"));
-        runInline();
+        return resolve(null);
       }
+      GM_xmlhttpRequest({
+        method: "GET",
+        url,
+        timeout: 10000,
+        onload: (res) => {
+          if (res.status >= 200 && res.status < 300) resolve(String(res.responseText || ""));
+          else { toast(t("settings.customJs.urlFailed") + ": HTTP " + res.status); resolve(null); }
+        },
+        onerror: () => { toast(t("settings.customJs.urlFailed")); resolve(null); },
+        ontimeout: () => { toast(t("settings.customJs.urlFailed")); resolve(null); }
+      });
     });
+    const runInline = async () => {
+      const code = (getSettings().customJs.code || "").trim();
+      if (!code) return { ok: true, ran: false };
+      const r = await runCustomJsCode(code, "inline");
+      return { ok: r.ok, ran: r.ok, error: r.error };
+    };
+    let ran = false;
+    let error = "";
+    const remote = await fetchRemote();
+    if (remote && remote.trim()) {
+      const r = await runCustomJsCode(remote, "remote");
+      if (r.ok) ran = true; else error = r.error || "";
+    }
+    const inline = await runInline();
+    if (inline.ok && inline.ran) ran = true;
+    else if (!inline.ok) error = inline.error || error;
+    if (ran) {
+      toast(t("settings.customJs.ran"));
+      return { ok: true, ran: true };
+    }
+    if (error) {
+      toast(t("settings.customJs.failed") + ": " + error);
+      return { ok: false, error };
+    }
+    return { ok: true, ran: false };
   }
   function startCustomJs() {
     exposeDebugHandle();
@@ -1771,6 +1825,7 @@ ${handle}`.toLowerCase();
     if (path.startsWith("/search")) return "search";
     if (path.startsWith("/i/bookmarks")) return "bookmarks";
     if (path.startsWith("/i/history/likes")) return "likes";
+    if (path.startsWith("/i/history")) return "history";
     if (path.startsWith("/notifications")) return "notifications";
     if (path.startsWith("/i/lists")) return "lists";
     if (/^\/[A-Za-z0-9_]+\/status\//.test(path)) return "detail";
@@ -2019,7 +2074,7 @@ ${handle}`.toLowerCase();
     "settings.customJs.url": "远程 JS 地址（每次加载时拉取执行）",
     "settings.customJs.code": "自定义 JS 代码（每次加载时执行）",
     "settings.customJs.run": "立即运行",
-    "settings.customJs.hint": "在脚本自身初始化后执行，可操作页面 DOM；window.__omx 提供版本号、设置与布局函数。远程地址只支持已授权的 raw.githubusercontent.com，不要运行不信任的代码。",
+    "settings.customJs.hint": "在脚本自身初始化后执行，可操作页面 DOM；window.__omx 提供版本号、设置与布局函数。代码在页面环境里运行（可用 omx、document、window，没有 GM_* 接口）。远程地址只支持已授权的 raw.githubusercontent.com，不要运行不信任的代码。",
     "settings.customJs.failed": "自定义 JS 执行失败",
     "settings.customJs.urlFailed": "自定义 JS 地址拉取失败",
     "settings.customJs.ran": "自定义 JS 已运行",
@@ -2197,7 +2252,7 @@ ${handle}`.toLowerCase();
     "settings.customJs.url": "Remote JS URL (fetched and run on every load)",
     "settings.customJs.code": "Custom JS code (runs on every load)",
     "settings.customJs.run": "Run now",
-    "settings.customJs.hint": "Runs after the script's own setup and can touch the page DOM; window.__omx exposes the version, settings and layout functions. Remote URLs must be on raw.githubusercontent.com (already allowed); never run code you don't trust.",
+    "settings.customJs.hint": "Runs after the script's own setup and can touch the page DOM; window.__omx exposes the version, settings and layout functions. Code runs in the page context (omx, document, window; no GM_* APIs). Remote URLs must be on raw.githubusercontent.com (already allowed); never run code you don't trust.",
     "settings.customJs.failed": "Custom JS failed",
     "settings.customJs.urlFailed": "Failed to fetch custom JS URL",
     "settings.customJs.ran": "Custom JS ran",
@@ -3054,8 +3109,7 @@ ${handle}`.toLowerCase();
       // The code box only persists on blur ("change"), so read the live
       // values here before running.
       patchSection("customJs", { url: customJsUrl.value.trim(), code: customJsCode.querySelector("textarea")?.value || "" });
-      runCustomJs(true);
-      if (onRun) onRun();
+      runCustomJs(true).then((res) => { if (onRun) onRun(res || { ok: false, error: "" }); });
     });
     customJsRun.style.marginTop = "6px";
     const customJsHint = document.createElement("div");
@@ -3075,8 +3129,10 @@ ${handle}`.toLowerCase();
     const status = document.createElement("div");
     status.className = "omx-row-hint";
     status.textContent = "";
-    const sec = buildCustomJsSection(() => {
-      status.textContent = `${t("settings.customJs.ran")} ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`;
+    const sec = buildCustomJsSection((res) => {
+      status.textContent = res.ok
+        ? `${t("settings.customJs.ran")} ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`
+        : `${t("settings.customJs.failed")}: ${res.error || ""}`;
     });
     const area = sec.querySelector("textarea");
     if (area) area.style.minHeight = "220px";

@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.8.10
+// @version      0.8.11
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1033,6 +1033,16 @@ ${handle}`.toLowerCase();
        whole block past the viewport's right edge. */
     [data-testid="sidebarColumn"] {
       flex: 0 0 var(--omx-right-width) !important;
+      width: var(--omx-right-width) !important;
+      min-width: 0 !important;
+      max-width: var(--omx-right-width) !important;
+    }
+    /* The sidebar's inner wrapper is X-native 350px wide too: capping
+       only the column leaves the content itself sticking out past the
+       viewport edge, so the search box, trends and Follow buttons still
+       get clipped even when the column box is exactly 306px. Cap the
+       wrapper to the same width. */
+    [data-testid="sidebarColumn"] > div {
       width: var(--omx-right-width) !important;
       min-width: 0 !important;
       max-width: var(--omx-right-width) !important;

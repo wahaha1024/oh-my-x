@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.4
+// @version      0.9.5
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -116,7 +116,7 @@
       rightWidth: 306,
       centerWidth: 655,
       contentWidth: 655,
-      imageScale: 0.85,
+      imageScale: 0.7,
       hideSidebar: false,
       hideLeft: false,
       rightGap: 16,
@@ -124,6 +124,9 @@
       hideMetrics: false,
       align: "left",
       fullWidthMedia: false
+    },
+    popup: {
+      enabled: true
     },
     customJs: {
       enabled: false,
@@ -165,11 +168,13 @@
       cache.reading = { ...cache.reading, contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth };
     }
     // v0.9.1 made photos a bit smaller (imageScale 1 -> 0.85, so
-    // multi-photo grids read better): untouched installs that still
-    // hold the old default get the new one. Anyone who moved the
+    // multi-photo grids read better); v0.9.5 goes further to 0.7 after
+    // a live preview confirmed 70% is exact on multi- and single-photo
+    // posts. Untouched installs that still hold either Muse-set
+    // default (1 or 0.85) get the new one. Anyone who moved the
     // "图片缩放" slider keeps their value.
-    if (l.imageScale === 1) {
-      cache.layout = { ...cache.layout, imageScale: 0.85 };
+    if (l.imageScale === 1 || l.imageScale === 0.85) {
+      cache.layout = { ...cache.layout, imageScale: 0.7 };
     }
     // v0.8.6 briefly made fullWidth (both side columns hidden) the
     // default. v0.8.7 restores the three-column view by default: if the
@@ -715,7 +720,7 @@ ${handle}`.toLowerCase();
 .omx-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 2147483002;
+  z-index: 2147483004;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -740,6 +745,115 @@ ${handle}`.toLowerCase();
   font-family: var(--omx-font);
   pointer-events: none;
 }
+
+/* Tweet popup (click a tweet to view it in place, no navigation). The
+   modal background is set from the page at open time so the cloned
+   tweet keeps X's own theme colours. Stacking: panel <=3002 < popup
+   3003 < lightbox 3004, so photos inside the popup still open the
+   lightbox above it.
+   Glass look (from the Liquid Glass UI library, CSS-only tier):
+   tint 0.6 + blur 10.25px + saturate 1.5, 38px radius, backdrop
+   dim 0.3, spring-like rise. No JS engine, no dependency. */
+.omx-tweet-popup {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483003;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, .3);
+  padding: 24px;
+}
+.omx-tweet-popup[hidden] { display: none; }
+.omx-tp-modal {
+  width: min(680px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--omx-surface);
+  color: var(--omx-text);
+  border: 1px solid rgba(128, 128, 128, .4);
+  border-radius: 38px;
+  overflow: hidden;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .45);
+  font-family: var(--omx-font);
+  backdrop-filter: blur(10.25px) saturate(1.5);
+  -webkit-backdrop-filter: blur(10.25px) saturate(1.5);
+}
+@keyframes omx-tp-rise {
+  from { transform: scale(.92); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+.omx-tweet-popup:not([hidden]) .omx-tp-modal {
+  animation: omx-tp-rise .45s cubic-bezier(.2, .9, .3, 1.15);
+}
+@media (prefers-reduced-motion: reduce) {
+  .omx-tweet-popup:not([hidden]) .omx-tp-modal { animation: none; }
+}
+.omx-tp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(128, 128, 128, .35);
+  flex: none;
+}
+.omx-tp-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.omx-tp-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: .65;
+  font-size: 18px;
+  line-height: 1;
+  padding: 4px 8px;
+  cursor: pointer;
+  flex: none;
+}
+.omx-tp-close:hover { opacity: 1; }
+.omx-tp-body { overflow-y: auto; flex: 1; min-height: 0; }
+/* The cloned action bar is a copy of X's own buttons; React never
+   wires them up inside the popup, so make them inert rather than
+   letting users click dead buttons. */
+.omx-tp-body [role="group"] { pointer-events: none; }
+.omx-tp-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+  padding: 10px 14px;
+  border-top: 1px solid rgba(128, 128, 128, .35);
+  flex: none;
+}
+.omx-tp-open {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 7px 16px;
+  background: #1d9bf0;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: none;
+  font-family: var(--omx-font);
+}
+.omx-tp-open:hover { background: #1a8cd8; }
+.omx-tp-open[data-variant="ghost"] {
+  background: transparent;
+  color: inherit;
+  border: 1px solid rgba(128, 128, 128, .4);
+}
+.omx-tp-open[data-variant="ghost"]:hover { background: rgba(128, 128, 128, .12); }
 .omx-item-actions { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
 .omx-icon-btn {
   appearance: none;
@@ -2066,6 +2180,10 @@ ${handle}`.toLowerCase();
     "health.warning": "X 界面可能已改版，部分布局或排版未生效。",
     "settings.section.filter": "过滤净化",
     "settings.section.download": "媒体下载",
+    "settings.section.popup": "帖子弹窗",
+    "settings.popup.enabled": "点击帖子弹窗显示详情",
+    "settings.popup.openOriginal": "在 X 打开详情",
+    "settings.popup.close": "关闭",
     "settings.section.screenshot": "帖子截图",
     "settings.section.posts": "本地记录",
     "settings.section.layout": "布局调节",
@@ -2244,6 +2362,10 @@ ${handle}`.toLowerCase();
     "health.warning": "The X UI may have changed; some layout or typography is inactive.",
     "settings.section.filter": "Filtering",
     "settings.section.download": "Downloads",
+    "settings.section.popup": "Tweet popup",
+    "settings.popup.enabled": "Open tweets in a popup on click",
+    "settings.popup.openOriginal": "Open in X",
+    "settings.popup.close": "Close",
     "settings.section.screenshot": "Screenshots",
     "settings.section.posts": "Local records",
     "settings.section.layout": "Layout",
@@ -3336,6 +3458,10 @@ ${handle}`.toLowerCase();
       switchRow(t("settings.download.lightbox"), s.download.lightbox, (v) => patchSection("download", { lightbox: v })),
       switchRow(t("settings.download.silent"), s.download.silent, (v) => patchSection("download", { silent: v }))
     );
+    const popup = section(t("settings.section.popup"));
+    popup.append(
+      switchRow(t("settings.popup.enabled"), s.popup?.enabled !== false, (v) => patchSection("popup", { enabled: v }))
+    );
     const screenshot = section(t("settings.section.screenshot"));
     screenshot.append(
       switchRow(t("settings.screenshot.enabled"), s.screenshot.enabled, (v) => patchSection("screenshot", { enabled: v })),
@@ -3429,7 +3555,7 @@ ${handle}`.toLowerCase();
       resetSettings();
       location.reload();
     });
-    wrap.append(tools, general, reading, eyeCare, appearance, filter2, download, screenshot, posts, layout, customJs, reset2);
+    wrap.append(tools, general, reading, eyeCare, appearance, filter2, download, popup, screenshot, posts, layout, customJs, reset2);
     return wrap;
   }
 
@@ -5945,6 +6071,124 @@ ${handle}`.toLowerCase();
     );
   }
 
+  // src/ui/tweetPopup.ts
+  // Minimal tweet popup (MVP): click a tweet's body to view the tweet
+  // in place, without navigating away. The main tweet is cloned from
+  // the timeline DOM (no API call); replies and write actions are a
+  // later stage, so the footer offers "Open in X". Cloned buttons are
+  // inert (React never wires them up outside its root), so the action
+  // bar is made non-interactive via CSS.
+  var tpOverlay = null;
+  var tpModal = null;
+  var tpBody = null;
+  var tpTitle = null;
+  var tpOpenBtn = null;
+  function ensureTweetPopup() {
+    if (tpOverlay) return;
+    tpOverlay = document.createElement("div");
+    tpOverlay.className = "omx-tweet-popup";
+    tpOverlay.hidden = true;
+    tpModal = document.createElement("div");
+    tpModal.className = "omx-tp-modal";
+    const head = document.createElement("div");
+    head.className = "omx-tp-head";
+    tpTitle = document.createElement("div");
+    tpTitle.className = "omx-tp-title";
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "omx-tp-close";
+    closeBtn.textContent = "×";
+    closeBtn.setAttribute("aria-label", t("settings.popup.close"));
+    closeBtn.addEventListener("click", () => closeTweetPopup());
+    head.append(tpTitle, closeBtn);
+    tpBody = document.createElement("div");
+    tpBody.className = "omx-tp-body";
+    const foot = document.createElement("div");
+    foot.className = "omx-tp-foot";
+    tpOpenBtn = document.createElement("a");
+    tpOpenBtn.className = "omx-tp-open";
+    tpOpenBtn.textContent = t("settings.popup.openOriginal");
+    tpOpenBtn.target = "_blank";
+    tpOpenBtn.rel = "noopener";
+    const closeBtn2 = document.createElement("button");
+    closeBtn2.type = "button";
+    closeBtn2.className = "omx-tp-open";
+    closeBtn2.dataset.variant = "ghost";
+    closeBtn2.textContent = t("settings.popup.close");
+    closeBtn2.addEventListener("click", () => closeTweetPopup());
+    foot.append(tpOpenBtn, closeBtn2);
+    tpModal.append(head, tpBody, foot);
+    tpOverlay.appendChild(tpModal);
+    tpOverlay.addEventListener("click", (event) => {
+      if (event.target === tpOverlay) closeTweetPopup();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (!tpOverlay || tpOverlay.hidden) return;
+      if (event.key !== "Escape") return;
+      // If the lightbox is open above the popup, Esc belongs to it.
+      if (document.querySelector('.omx-lightbox:not([hidden])')) return;
+      closeTweetPopup();
+    }, true);
+    document.body.appendChild(tpOverlay);
+  }
+  function openTweetPopup(article) {
+    ensureTweetPopup();
+    if (!tpOverlay || !tpBody || !tpTitle || !tpOpenBtn) return;
+    const id = tweetIdOf(article);
+    const handle = handleOf2(article);
+    const link = article.querySelector('a[href*="/status/"]');
+    const statusUrl = link?.href || (id ? `https://x.com/${handle}/status/${id}` : "https://x.com/home");
+    const nameNode = article.querySelector('[data-testid="User-Name"]');
+    const nameText = (nameNode?.innerText || "").replace(/\n/g, " ").trim();
+    const timeNode = article.querySelector("time");
+    const timeText = timeNode?.textContent?.trim() || "";
+    tpTitle.textContent = [nameText, timeText].filter(Boolean).join(" · ");
+    tpOpenBtn.href = statusUrl;
+    // Glass tint: reuse X's own theme background colour at 0.6 alpha
+    // (the CSS blur does the rest). Without backdrop-filter support,
+    // fall back to the solid colour so text stays readable.
+    try {
+      const cs = getComputedStyle(document.body);
+      const m = (cs.backgroundColor || "").match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      if (m && tpModal) {
+        const glass = typeof CSS !== "undefined" && CSS.supports && CSS.supports("backdrop-filter", "blur(10px)");
+        tpModal.style.backgroundColor = `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${glass ? 0.6 : 1})`;
+        tpModal.style.color = cs.color || "";
+      }
+    } catch {}
+    tpBody.replaceChildren();
+    const clone = article.cloneNode(true);
+    clone.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
+    tpBody.appendChild(clone);
+    tpOverlay.hidden = false;
+  }
+  function closeTweetPopup() {
+    if (tpOverlay) tpOverlay.hidden = true;
+    if (tpBody) tpBody.replaceChildren();
+  }
+  function startTweetPopup() {
+    document.addEventListener("click", (event) => {
+      const settings = getSettings();
+      if (!settings.popup?.enabled) return;
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(".omx-tweet-popup")) return;
+      const article = target.closest('article[data-testid="tweet"]');
+      if (!article) return;
+      // Already viewing this tweet's detail page: no need for a popup.
+      const current = location.pathname.match(/\/status\/(\d+)/)?.[1];
+      if (current && tweetIdOf(article) === current) return;
+      if (target.closest('[data-testid="tweetPhoto"]')) return;
+      if (target.closest('[role="group"]')) return;
+      if (target.closest("a")) return;
+      if (target.closest("button")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      openTweetPopup(article);
+    }, true);
+  }
+
   // src/main.ts
   const UPDATE_URL = "https://raw.githubusercontent.com/wahaha1024/oh-my-x/gh-pages/oh-my-x.user.js";
   function compareVersions(a, b) {
@@ -6041,6 +6285,7 @@ ${handle}`.toLowerCase();
     startInlineButtons();
     startHotkeys();
     startLongPress();
+    startTweetPopup();
     startLightbox();
     registerMenus();
     bindHotkey();

@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.2
+// @version      0.9.3
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -56,6 +56,11 @@
       contentFollowCenter: true,
       theme: "follow",
       focusMode: false
+    },
+    eyeCare: {
+      enabled: false,
+      mode: "green",
+      opacities: { green: 0.3, yellow: 0.3, dark: 0.3 }
     },
     appearance: {
       customCss: "",
@@ -1225,6 +1230,38 @@ ${handle}`.toLowerCase();
     style.textContent = css;
     (document.head || document.documentElement).appendChild(style);
   }
+  // Eye-care filter, colors from the "绿黄黑护眼模式" userscript
+  // (green #C7EDCC / yellow #CFB988 / dark #000000, each at its own
+  // opacity, default 0.3). A fixed full-screen tint overlay: green and
+  // yellow use multiply so dark content and video keep their depth,
+  // dark is a plain translucent black. pointer-events:none so it never
+  // blocks clicks; z-index sits below the Oh My X panel (2147482999+)
+  // so the panel itself stays untinted.
+  var EYE_CARE_OVERLAY_ID = "omx-eye-care-overlay";
+  var EYE_CARE_COLORS = { green: "#C7EDCC", yellow: "#CFB988", dark: "#000000" };
+  function applyEyeCare() {
+    const s = getSettings().eyeCare;
+    let el = document.getElementById(EYE_CARE_OVERLAY_ID);
+    if (!s || !s.enabled) {
+      if (el) el.remove();
+      return;
+    }
+    if (!el) {
+      el = document.createElement("div");
+      el.id = EYE_CARE_OVERLAY_ID;
+      el.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;pointer-events:none;z-index:2147482900;";
+      (document.documentElement || document.body).appendChild(el);
+    }
+    const mode = EYE_CARE_COLORS[s.mode] ? s.mode : "green";
+    el.style.backgroundColor = EYE_CARE_COLORS[mode];
+    el.style.mixBlendMode = mode === "dark" ? "normal" : "multiply";
+    el.style.transition = "background-color 0.2s, opacity 0.2s";
+    el.style.opacity = String(s.opacities && typeof s.opacities[mode] === "number" ? s.opacities[mode] : 0.3);
+  }
+  function startEyeCare() {
+    applyEyeCare();
+    onSettingsChange(() => applyEyeCare());
+  }
   var APPEARANCE_STYLE_ID = "omx-appearance-style";
   var CUSTOM_CSS_ID = "omx-custom-css";
   function applyAppearance(a) {
@@ -1986,6 +2023,14 @@ ${handle}`.toLowerCase();
     "settings.customJs.failed": "自定义 JS 执行失败",
     "settings.customJs.urlFailed": "自定义 JS 地址拉取失败",
     "settings.customJs.ran": "自定义 JS 已运行",
+    "settings.section.eyeCare": "护眼滤镜",
+    "settings.eyeCare.enabled": "启用护眼滤镜",
+    "settings.eyeCare.mode": "滤镜颜色",
+    "settings.eyeCare.mode.green": "绿色",
+    "settings.eyeCare.mode.yellow": "暖黄",
+    "settings.eyeCare.mode.dark": "暗黑",
+    "settings.eyeCare.opacity": "滤镜浓度",
+    "settings.eyeCare.hint": "全屏叠加一层淡色，缓解长时间阅读的疲劳；绿色和暖黄用正片叠底，暗色内容和视频不受影响。配色来自“绿黄黑护眼模式”。",
     "settings.enabled": "启用脚本",
     "settings.theme": "主题",
     "settings.theme.auto": "跟随系统",
@@ -2156,6 +2201,14 @@ ${handle}`.toLowerCase();
     "settings.customJs.failed": "Custom JS failed",
     "settings.customJs.urlFailed": "Failed to fetch custom JS URL",
     "settings.customJs.ran": "Custom JS ran",
+    "settings.section.eyeCare": "Eye-care filter",
+    "settings.eyeCare.enabled": "Enable eye-care filter",
+    "settings.eyeCare.mode": "Filter color",
+    "settings.eyeCare.mode.green": "Green",
+    "settings.eyeCare.mode.yellow": "Warm yellow",
+    "settings.eyeCare.mode.dark": "Dark",
+    "settings.eyeCare.opacity": "Filter strength",
+    "settings.eyeCare.hint": "Tints the whole page with a soft overlay for long reading sessions; green and warm yellow use multiply so dark content and video keep their depth. Colors from the “Green Yellow Black eye protection” script.",
     "settings.enabled": "Enable script",
     "settings.theme": "Theme",
     "settings.theme.auto": "System",
@@ -3133,6 +3186,27 @@ ${handle}`.toLowerCase();
       ], (v) => patchSection("reading", { theme: v })),
       switchRow(t("settings.reading.focus"), s.reading.focusMode, (v) => patchSection("reading", { focusMode: v }))
     );
+    const eyeCare = section(t("settings.section.eyeCare"));
+    const eyeOpacityRow = rangeRow(t("settings.eyeCare.opacity"), s.eyeCare.opacities?.[s.eyeCare.mode] ?? 0.3, 0, 0.8, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => {
+      const cur = getSettings().eyeCare;
+      patchSection("eyeCare", { opacities: { ...cur.opacities, [cur.mode]: v } });
+    });
+    onSettingsChange((settings) => {
+      eyeOpacityRow.syncValue(settings.eyeCare.opacities?.[settings.eyeCare.mode] ?? 0.3);
+    });
+    const eyeHint = document.createElement("div");
+    eyeHint.className = "omx-row-hint";
+    eyeHint.textContent = t("settings.eyeCare.hint");
+    eyeCare.append(
+      switchRow(t("settings.eyeCare.enabled"), s.eyeCare.enabled === true, (v) => patchSection("eyeCare", { enabled: v })),
+      selectRow(t("settings.eyeCare.mode"), s.eyeCare.mode, [
+        ["green", t("settings.eyeCare.mode.green")],
+        ["yellow", t("settings.eyeCare.mode.yellow")],
+        ["dark", t("settings.eyeCare.mode.dark")]
+      ], (v) => patchSection("eyeCare", { mode: v })),
+      eyeOpacityRow,
+      eyeHint
+    );
     const appearance = section(t("settings.section.appearance"));
     appearance.append(
       selectRow(t("settings.appearance.density"), s.appearance.density, [
@@ -3299,7 +3373,7 @@ ${handle}`.toLowerCase();
       resetSettings();
       location.reload();
     });
-    wrap.append(tools, general, reading, appearance, filter2, download, screenshot, posts, layout, customJs, reset2);
+    wrap.append(tools, general, reading, eyeCare, appearance, filter2, download, screenshot, posts, layout, customJs, reset2);
     return wrap;
   }
 
@@ -5905,6 +5979,7 @@ ${handle}`.toLowerCase();
     startLayout();
     startReading();
     startAppearance();
+    startEyeCare();
     startCustomJs();
     startXTweaks();
     startInlineButtons();

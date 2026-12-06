@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.8.4
+// @version      0.8.5
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -2611,6 +2611,13 @@ ${handle}`.toLowerCase();
       out.textContent = format(Number(input.value));
     });
     input.addEventListener("change", () => onChange(Number(input.value)));
+    // Lets the settings view refresh this slider when the same value
+    // changes elsewhere (e.g. dragging the layout editor dividers):
+    // without this the slider keeps showing its initial value.
+    row.syncValue = (v) => {
+      if (document.activeElement !== input) input.value = String(v);
+      out.textContent = format(v);
+    };
     row.append(labelEl, input, out);
     return row;
   }
@@ -2888,6 +2895,24 @@ ${handle}`.toLowerCase();
     const editor = createLayoutEditor((l) => {
       gapRow.style.display = l.hideSidebar ? "" : "none";
     });
+    // Keep the three width sliders in sync when the same values change
+    // elsewhere (layout editor drag / typed numbers / reset): the rows
+    // are built once, so without this they keep showing their initial
+    // values until the panel is reopened.
+    const leftRow = rangeRow(t("settings.layout.left"), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection("layout", { leftWidth: v }));
+    const centerRow = rangeRow(t("settings.layout.center"), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => {
+      const cur = getSettings();
+      const follow = cur.reading.contentFollowCenter !== false;
+      patchSection("layout", follow ? { centerWidth: v, contentWidth: v } : { centerWidth: v });
+      if (follow && !cur.layout.hideSidebar) patchSection("reading", { contentWidth: v });
+    });
+    const rightRow = rangeRow(t("settings.layout.right"), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection("layout", { rightWidth: v }));
+    onSettingsChange((settings) => {
+      leftRow.syncValue(settings.layout.leftWidth);
+      centerRow.syncValue(settings.layout.centerWidth);
+      rightRow.syncValue(settings.layout.rightWidth);
+      readingContentRow.syncValue(settings.reading.contentWidth);
+    });
     layout.append(
       switchRow(t("settings.layout.enabled"), s.layout.enabled, (v) => patchSection("layout", { enabled: v })),
       editor,
@@ -2900,14 +2925,9 @@ ${handle}`.toLowerCase();
         ["left", t("settings.layout.align.left")],
         ["center", t("settings.layout.align.center")]
       ], (v) => patchSection("layout", { align: v })),
-      rangeRow(t("settings.layout.left"), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection("layout", { leftWidth: v })),
-      rangeRow(t("settings.layout.center"), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => {
-        const cur = getSettings();
-        const follow = cur.reading.contentFollowCenter !== false;
-        patchSection("layout", follow ? { centerWidth: v, contentWidth: v } : { centerWidth: v });
-        if (follow && !cur.layout.hideSidebar) patchSection("reading", { contentWidth: v });
-      }),
-      rangeRow(t("settings.layout.right"), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection("layout", { rightWidth: v })),
+      leftRow,
+      centerRow,
+      rightRow,
       rangeRow(t("settings.layout.image"), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection("layout", { imageScale: v })),
       switchRow(t("settings.layout.fullMedia"), s.layout.fullWidthMedia, (v) => patchSection("layout", { fullWidthMedia: v })),
       selectRow(t("settings.layout.navDensity"), s.layout.navDensity, [

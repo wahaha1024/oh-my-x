@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.1
+// @version      0.9.2
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1911,6 +1911,7 @@ ${handle}`.toLowerCase();
     "app.name": "Oh My X",
     "tab.posts": "记录",
     "tab.settings": "设置",
+    "tab.customJs": "自定义 JS",
     "tab.about": "关于",
     "badge.open": "打开 Oh My X 面板",
     "badge.close": "关闭面板",
@@ -2080,6 +2081,7 @@ ${handle}`.toLowerCase();
     "app.name": "Oh My X",
     "tab.posts": "Posts",
     "tab.settings": "Settings",
+    "tab.customJs": "Custom JS",
     "tab.about": "About",
     "badge.open": "Open Oh My X panel",
     "badge.close": "Close panel",
@@ -2966,6 +2968,68 @@ ${handle}`.toLowerCase();
     row.append(labelEl, input);
     return row;
   }
+  // The Custom JS editor, shared by the settings section and the
+  // dedicated "Custom JS" tab. Both edit the same stored settings, so
+  // either one can drive debugging directly in the panel: type code (or
+  // a remote URL), hit Run, and the page updates without a script
+  // reinstall. onRun, when given, fires after a manual run (the tab
+  // uses it to show a run status line).
+  function buildCustomJsSection(onRun) {
+    const s = getSettings();
+    const customJs = section(t("settings.section.customJs"));
+    const customJsUrl = document.createElement("input");
+    customJsUrl.type = "url";
+    customJsUrl.className = "omx-input";
+    customJsUrl.placeholder = "https://raw.githubusercontent.com/…/custom.js";
+    customJsUrl.value = s.customJs.url || "";
+    customJsUrl.style.flex = "1";
+    customJsUrl.style.minWidth = "0";
+    customJsUrl.style.width = "auto";
+    customJsUrl.addEventListener("change", () => patchSection("customJs", { url: customJsUrl.value.trim() }));
+    const customJsUrlRow = document.createElement("div");
+    customJsUrlRow.className = "omx-row";
+    const customJsUrlLabel = document.createElement("span");
+    customJsUrlLabel.className = "omx-row-label";
+    customJsUrlLabel.textContent = t("settings.customJs.url");
+    customJsUrlRow.append(customJsUrlLabel, customJsUrl);
+    const customJsCode = rawTextAreaRow(t("settings.customJs.code"), s.customJs.code || "", (v) => patchSection("customJs", { code: v }));
+    const customJsRun = document.createElement("button");
+    customJsRun.type = "button";
+    customJsRun.className = "omx-btn";
+    customJsRun.textContent = t("settings.customJs.run");
+    customJsRun.addEventListener("click", () => {
+      // The code box only persists on blur ("change"), so read the live
+      // values here before running.
+      patchSection("customJs", { url: customJsUrl.value.trim(), code: customJsCode.querySelector("textarea")?.value || "" });
+      runCustomJs(true);
+      if (onRun) onRun();
+    });
+    customJsRun.style.marginTop = "6px";
+    const customJsHint = document.createElement("div");
+    customJsHint.className = "omx-row-hint";
+    customJsHint.textContent = t("settings.customJs.hint");
+    customJs.append(
+      switchRow(t("settings.customJs.enabled"), s.customJs.enabled === true, (v) => patchSection("customJs", { enabled: v })),
+      customJsUrlRow,
+      customJsCode,
+      customJsRun,
+      customJsHint
+    );
+    return customJs;
+  }
+  function renderCustomJsView() {
+    const wrap = document.createElement("div");
+    const status = document.createElement("div");
+    status.className = "omx-row-hint";
+    status.textContent = "";
+    const sec = buildCustomJsSection(() => {
+      status.textContent = `${t("settings.customJs.ran")} ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`;
+    });
+    const area = sec.querySelector("textarea");
+    if (area) area.style.minHeight = "220px";
+    wrap.append(sec, status);
+    return wrap;
+  }
   function renderSettingsView() {
     const s = getSettings();
     const wrap = document.createElement("div");
@@ -3223,40 +3287,7 @@ ${handle}`.toLowerCase();
       switchRow(t("settings.layout.metrics"), s.layout.hideMetrics, (v) => patchSection("layout", { hideMetrics: v })),
       gapRow
     );
-    const customJs = section(t("settings.section.customJs"));
-    const customJsUrl = document.createElement("input");
-    customJsUrl.type = "url";
-    customJsUrl.className = "omx-input";
-    customJsUrl.placeholder = "https://raw.githubusercontent.com/…/custom.js";
-    customJsUrl.value = s.customJs.url || "";
-    customJsUrl.style.flex = "1";
-    customJsUrl.style.minWidth = "0";
-    customJsUrl.style.width = "auto";
-    customJsUrl.addEventListener("change", () => patchSection("customJs", { url: customJsUrl.value.trim() }));
-    const customJsUrlRow = document.createElement("div");
-    customJsUrlRow.className = "omx-row";
-    const customJsUrlLabel = document.createElement("span");
-    customJsUrlLabel.className = "omx-row-label";
-    customJsUrlLabel.textContent = t("settings.customJs.url");
-    customJsUrlRow.append(customJsUrlLabel, customJsUrl);
-    const customJsCode = rawTextAreaRow(t("settings.customJs.code"), s.customJs.code || "", (v) => patchSection("customJs", { code: v }));
-    const customJsRun = btn(t("settings.customJs.run"), () => {
-      // The code box only persists on blur ("change"), so read the live
-      // values here before running.
-      patchSection("customJs", { url: customJsUrl.value.trim(), code: customJsCode.querySelector("textarea")?.value || "" });
-      runCustomJs(true);
-    });
-    customJsRun.style.marginTop = "6px";
-    const customJsHint = document.createElement("div");
-    customJsHint.className = "omx-row-hint";
-    customJsHint.textContent = t("settings.customJs.hint");
-    customJs.append(
-      switchRow(t("settings.customJs.enabled"), s.customJs.enabled === true, (v) => patchSection("customJs", { enabled: v })),
-      customJsUrlRow,
-      customJsCode,
-      customJsRun,
-      customJsHint
-    );
+    const customJs = buildCustomJsSection();
     const reset2 = document.createElement("button");
     reset2.type = "button";
     reset2.className = "omx-btn";
@@ -3289,6 +3320,7 @@ ${handle}`.toLowerCase();
     const items = [
       ["posts", t("tab.posts")],
       ["settings", t("tab.settings")],
+      ["customjs", t("tab.customJs")],
       ["about", t("tab.about")]
     ];
     for (const [key, label] of items) {
@@ -3316,6 +3348,8 @@ ${handle}`.toLowerCase();
       content = await renderPostsView();
     } else if (tab === "settings") {
       content = renderSettingsView();
+    } else if (tab === "customjs") {
+      content = renderCustomJsView();
     } else {
       content = renderAboutView();
     }

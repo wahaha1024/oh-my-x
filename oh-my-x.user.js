@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.8.12
+// @version      0.9.0
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -119,6 +119,11 @@
       hideMetrics: false,
       align: "left",
       fullWidthMedia: false
+    },
+    customJs: {
+      enabled: false,
+      url: "",
+      code: ""
     }
   };
   var cache = null;
@@ -1520,6 +1525,96 @@ ${handle}`.toLowerCase();
     onSettingsChange((settings) => applyAppearance(settings.appearance));
   }
 
+  // src/features/customJs.ts
+  // Custom JS: user-supplied code (inline, and/or a remote file) that
+  // runs after the script's own setup, for debugging and personal
+  // tweaks. It runs in the userscript sandbox with access to the page
+  // DOM and a small debug handle window.__omx (version, settings, and
+  // the layout/reading appliers). Errors are caught and shown as a
+  // toast so a bad snippet can't break the rest of the script. Only run
+  // code from sources you trust: it executes with the script's full
+  // page access. The remote URL is fetched with GM_xmlhttpRequest, so
+  // it must be on a host the script is allowed to connect to
+  // (raw.githubusercontent.com); other hosts fail the fetch.
+  function exposeDebugHandle() {
+    try {
+      const w = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+      w.__omx = {
+        version: typeof GM_info !== "undefined" && GM_info?.script?.version || "0.1.0",
+        getSettings,
+        updateSettings,
+        patchSection,
+        applyLayout: () => applyLayout(getSettings().layout),
+        applyReading: () => applyReading(getSettings().reading, getSettings().layout),
+        toast
+      };
+    } catch (err2) {
+      console.error("[Oh My X] failed to expose debug handle", err2);
+    }
+  }
+  function runCustomJsCode(code, source) {
+    try {
+      const w = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+      new Function("omx", "document", "window", code)(w.__omx, document, w);
+    } catch (err2) {
+      console.error("[Oh My X] custom JS failed (" + source + ")", err2);
+      toast(t("settings.customJs.failed") + ": " + (err2 && err2.message || err2));
+      return false;
+    }
+    return true;
+  }
+  function runCustomJs(force) {
+    const s = getSettings().customJs;
+    // A manual "Run now" click runs even while the toggle is off; the
+    // automatic run on page load respects the toggle.
+    if (!s || (!s.enabled && !force)) return;
+    exposeDebugHandle();
+    let ran = false;
+    const finish = () => {
+      if (ran) toast(t("settings.customJs.ran"));
+    };
+    const runInline = () => {
+      const code = (getSettings().customJs.code || "").trim();
+      if (code && runCustomJsCode(code, "inline")) ran = true;
+      finish();
+    };
+    const url = (s.url || "").trim();
+    if (!url) {
+      runInline();
+      return;
+    }
+    if (typeof GM_xmlhttpRequest !== "function") {
+      toast(t("settings.customJs.urlFailed"));
+      runInline();
+      return;
+    }
+    GM_xmlhttpRequest({
+      method: "GET",
+      url,
+      timeout: 10000,
+      onload: (res) => {
+        if (res.status >= 200 && res.status < 300) {
+          if (runCustomJsCode(String(res.responseText || ""), "remote")) ran = true;
+        } else {
+          toast(t("settings.customJs.urlFailed") + ": HTTP " + res.status);
+        }
+        runInline();
+      },
+      onerror: () => {
+        toast(t("settings.customJs.urlFailed"));
+        runInline();
+      },
+      ontimeout: () => {
+        toast(t("settings.customJs.urlFailed"));
+        runInline();
+      }
+    });
+  }
+  function startCustomJs() {
+    exposeDebugHandle();
+    runCustomJs();
+  }
+
   // src/core/store.ts
   var DB_NAME = "oh-my-x";
   var DB_VERSION = 2;
@@ -1865,6 +1960,15 @@ ${handle}`.toLowerCase();
     "settings.section.screenshot": "帖子截图",
     "settings.section.posts": "本地记录",
     "settings.section.layout": "布局调节",
+    "settings.section.customJs": "自定义 JS",
+    "settings.customJs.enabled": "启用自定义 JS",
+    "settings.customJs.url": "远程 JS 地址（每次加载时拉取执行）",
+    "settings.customJs.code": "自定义 JS 代码（每次加载时执行）",
+    "settings.customJs.run": "立即运行",
+    "settings.customJs.hint": "在脚本自身初始化后执行，可操作页面 DOM；window.__omx 提供版本号、设置与布局函数。远程地址只支持已授权的 raw.githubusercontent.com，不要运行不信任的代码。",
+    "settings.customJs.failed": "自定义 JS 执行失败",
+    "settings.customJs.urlFailed": "自定义 JS 地址拉取失败",
+    "settings.customJs.ran": "自定义 JS 已运行",
     "settings.enabled": "启用脚本",
     "settings.theme": "主题",
     "settings.theme.auto": "跟随系统",
@@ -2025,6 +2129,15 @@ ${handle}`.toLowerCase();
     "settings.section.screenshot": "Screenshots",
     "settings.section.posts": "Local records",
     "settings.section.layout": "Layout",
+    "settings.section.customJs": "Custom JS",
+    "settings.customJs.enabled": "Enable custom JS",
+    "settings.customJs.url": "Remote JS URL (fetched and run on every load)",
+    "settings.customJs.code": "Custom JS code (runs on every load)",
+    "settings.customJs.run": "Run now",
+    "settings.customJs.hint": "Runs after the script's own setup and can touch the page DOM; window.__omx exposes the version, settings and layout functions. Remote URLs must be on raw.githubusercontent.com (already allowed); never run code you don't trust.",
+    "settings.customJs.failed": "Custom JS failed",
+    "settings.customJs.urlFailed": "Failed to fetch custom JS URL",
+    "settings.customJs.ran": "Custom JS ran",
     "settings.enabled": "Enable script",
     "settings.theme": "Theme",
     "settings.theme.auto": "System",
@@ -3094,6 +3207,40 @@ ${handle}`.toLowerCase();
       switchRow(t("settings.layout.metrics"), s.layout.hideMetrics, (v) => patchSection("layout", { hideMetrics: v })),
       gapRow
     );
+    const customJs = section(t("settings.section.customJs"));
+    const customJsUrl = document.createElement("input");
+    customJsUrl.type = "url";
+    customJsUrl.className = "omx-input";
+    customJsUrl.placeholder = "https://raw.githubusercontent.com/…/custom.js";
+    customJsUrl.value = s.customJs.url || "";
+    customJsUrl.style.flex = "1";
+    customJsUrl.style.minWidth = "0";
+    customJsUrl.style.width = "auto";
+    customJsUrl.addEventListener("change", () => patchSection("customJs", { url: customJsUrl.value.trim() }));
+    const customJsUrlRow = document.createElement("div");
+    customJsUrlRow.className = "omx-row";
+    const customJsUrlLabel = document.createElement("span");
+    customJsUrlLabel.className = "omx-row-label";
+    customJsUrlLabel.textContent = t("settings.customJs.url");
+    customJsUrlRow.append(customJsUrlLabel, customJsUrl);
+    const customJsCode = rawTextAreaRow(t("settings.customJs.code"), s.customJs.code || "", (v) => patchSection("customJs", { code: v }));
+    const customJsRun = btn(t("settings.customJs.run"), () => {
+      // The code box only persists on blur ("change"), so read the live
+      // values here before running.
+      patchSection("customJs", { url: customJsUrl.value.trim(), code: customJsCode.querySelector("textarea")?.value || "" });
+      runCustomJs(true);
+    });
+    customJsRun.style.marginTop = "6px";
+    const customJsHint = document.createElement("div");
+    customJsHint.className = "omx-row-hint";
+    customJsHint.textContent = t("settings.customJs.hint");
+    customJs.append(
+      switchRow(t("settings.customJs.enabled"), s.customJs.enabled === true, (v) => patchSection("customJs", { enabled: v })),
+      customJsUrlRow,
+      customJsCode,
+      customJsRun,
+      customJsHint
+    );
     const reset2 = document.createElement("button");
     reset2.type = "button";
     reset2.className = "omx-btn";
@@ -3105,7 +3252,7 @@ ${handle}`.toLowerCase();
       resetSettings();
       location.reload();
     });
-    wrap.append(tools, general, reading, appearance, filter2, download, screenshot, posts, layout, reset2);
+    wrap.append(tools, general, reading, appearance, filter2, download, screenshot, posts, layout, customJs, reset2);
     return wrap;
   }
 
@@ -5708,6 +5855,7 @@ ${handle}`.toLowerCase();
     startLayout();
     startReading();
     startAppearance();
+    startCustomJs();
     startXTweaks();
     startInlineButtons();
     startHotkeys();

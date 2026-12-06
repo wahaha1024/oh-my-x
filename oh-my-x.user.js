@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.8.9
+// @version      0.8.10
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1019,6 +1019,7 @@ ${handle}`.toLowerCase();
     main[role="main"] {
       flex: 0 0 auto !important;
       width: var(--omx-center-width) !important;
+      min-width: 0 !important;
       max-width: var(--omx-center-width) !important;
     }
     [data-testid="primaryColumn"] {
@@ -1026,10 +1027,14 @@ ${handle}`.toLowerCase();
       min-width: 0 !important;
       max-width: var(--omx-center-width) !important;
     }
-    /* Right sidebar. */
+    /* Right sidebar. min-width:0 matters: without it the flex item's
+       automatic minimum size (its content, ~X's native 350px) keeps it
+       wider than the width set here, and the extra width pushes the
+       whole block past the viewport's right edge. */
     [data-testid="sidebarColumn"] {
       flex: 0 0 var(--omx-right-width) !important;
       width: var(--omx-right-width) !important;
+      min-width: 0 !important;
       max-width: var(--omx-right-width) !important;
     }
 
@@ -1038,6 +1043,7 @@ ${handle}`.toLowerCase();
     html[data-omx-hide-sidebar="1"] main[role="main"] {
       flex: 1 1 auto !important;
       width: auto !important;
+      min-width: 0 !important;
       max-width: calc(100% - var(--omx-left-width) - var(--omx-right-gap)) !important;
     }
     html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] {
@@ -1050,6 +1056,7 @@ ${handle}`.toLowerCase();
     html[data-omx-hide-sidebar="1"] main[role="main"] > div {
       align-self: stretch !important;
       width: 100% !important;
+      min-width: 0 !important;
     }
     html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
       max-width: none !important;
@@ -1066,6 +1073,7 @@ ${handle}`.toLowerCase();
     html[data-omx-center-fill="1"] main[role="main"] {
       flex: 1 1 auto !important;
       width: auto !important;
+      min-width: 0 !important;
       max-width: calc(100% - var(--omx-left-width) - var(--omx-right-width)) !important;
     }
     html[data-omx-center-fill="1"][data-omx-hide-left="1"] main[role="main"] {
@@ -1078,6 +1086,7 @@ ${handle}`.toLowerCase();
     html[data-omx-center-fill="1"] main[role="main"] > div {
       align-self: stretch !important;
       width: 100% !important;
+      min-width: 0 !important;
     }
     html[data-omx-center-fill="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
       max-width: none !important;
@@ -1099,6 +1108,7 @@ ${handle}`.toLowerCase();
     html[data-omx-full-width="1"] main[role="main"] {
       flex: 1 1 auto !important;
       width: auto !important;
+      min-width: 0 !important;
       max-width: calc(100vw - 32px) !important;
     }
     html[data-omx-full-width="1"] [data-testid="primaryColumn"] {
@@ -1108,6 +1118,7 @@ ${handle}`.toLowerCase();
     html[data-omx-full-width="1"] main[role="main"] > div {
       align-self: stretch !important;
       width: 100% !important;
+      min-width: 0 !important;
     }
     html[data-omx-full-width="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
       max-width: none !important;

@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.8.8
+// @version      0.8.9
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1056,11 +1056,20 @@ ${handle}`.toLowerCase();
     }
 
     /* Center fill: with both side columns shown, the middle column takes
-       the remaining width between them instead of its fixed width. */
+       the remaining width between them instead of its fixed width.
+       The middle column must NOT grow past (viewport - left - right):
+       with max-width:none it took the sidebar's space too and pushed the
+       right column off-screen. And the post text needs an explicit
+       max-width:none here: without any cap rule of ours, X's own ~600px
+       feed cap takes over and the text sits centered in a wide column
+       with blank on both sides. */
     html[data-omx-center-fill="1"] main[role="main"] {
       flex: 1 1 auto !important;
       width: auto !important;
-      max-width: none !important;
+      max-width: calc(100% - var(--omx-left-width) - var(--omx-right-width)) !important;
+    }
+    html[data-omx-center-fill="1"][data-omx-hide-left="1"] main[role="main"] {
+      max-width: calc(100% - var(--omx-right-width)) !important;
     }
     html[data-omx-center-fill="1"] [data-testid="primaryColumn"] {
       width: 100% !important;
@@ -1069,6 +1078,9 @@ ${handle}`.toLowerCase();
     html[data-omx-center-fill="1"] main[role="main"] > div {
       align-self: stretch !important;
       width: 100% !important;
+    }
+    html[data-omx-center-fill="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: none !important;
     }
 
     /* Left nav hidden: center starts at the left edge. */

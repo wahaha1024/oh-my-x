@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.8.5
+// @version      0.8.6
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -104,6 +104,7 @@
     },
     layout: {
       enabled: false,
+      fullWidth: true,
       leftWidth: 264,
       rightWidth: 306,
       centerWidth: 655,
@@ -939,12 +940,20 @@ ${handle}`.toLowerCase();
     if (!layout.enabled) {
       root2.removeAttribute("data-omx-hide-sidebar");
       root2.removeAttribute("data-omx-hide-left");
+      root2.removeAttribute("data-omx-full-width");
       root2.removeAttribute("data-omx-align");
       root2.removeAttribute("data-omx-full-media");
       return;
     }
-    root2.setAttribute("data-omx-hide-sidebar", layout.hideSidebar ? "1" : "0");
-    root2.setAttribute("data-omx-hide-left", layout.hideLeft ? "1" : "0");
+    // Full-width reading hides both side columns (without overwriting
+    // the stored hideLeft/hideSidebar switches, so turning it off
+    // restores the three-column layout as it was).
+    const fullWidth = layout.fullWidth === true;
+    const hideSidebar = layout.hideSidebar || fullWidth;
+    const hideLeft = layout.hideLeft || fullWidth;
+    root2.setAttribute("data-omx-hide-sidebar", hideSidebar ? "1" : "0");
+    root2.setAttribute("data-omx-hide-left", hideLeft ? "1" : "0");
+    root2.setAttribute("data-omx-full-width", fullWidth ? "1" : "0");
     root2.setAttribute("data-omx-align", layout.align);
     root2.setAttribute("data-omx-full-media", layout.fullWidthMedia ? "1" : "0");
     const css = `
@@ -1035,6 +1044,30 @@ ${handle}`.toLowerCase();
       max-width: calc(100% - var(--omx-right-gap)) !important;
     }
 
+    /* Full-width reading: both side columns are hidden (see the
+       effective hide flags above) and the post column uses the whole
+       viewport, leaving only a 16px margin on the left. Placed after
+       the rules above so it wins at equal specificity. */
+    html[data-omx-full-width="1"] [data-omx-layout-root] {
+      padding-left: 16px !important;
+    }
+    html[data-omx-full-width="1"] main[role="main"] {
+      flex: 1 1 auto !important;
+      width: auto !important;
+      max-width: calc(100vw - 32px) !important;
+    }
+    html[data-omx-full-width="1"] [data-testid="primaryColumn"] {
+      width: 100% !important;
+      max-width: none !important;
+    }
+    html[data-omx-full-width="1"] main[role="main"] > div {
+      align-self: stretch !important;
+      width: 100% !important;
+    }
+    html[data-omx-full-width="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
+      max-width: none !important;
+    }
+
     /* Full-width media: photos fill the (possibly wide) post column. */
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
@@ -1087,11 +1120,11 @@ ${handle}`.toLowerCase();
       font-family: var(--omx-reading-font-family) !important;
     }
     [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
-    [data-testid="primaryColumn"] > div:first-child > div:last-child {
+    ${layout?.fullWidth ? "" : `[data-testid="primaryColumn"] > div:first-child > div:last-child {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;
-    }
+    }`}
   `;
     const style = document.createElement("style");
     style.id = READING_STYLE_ID;
@@ -1809,6 +1842,7 @@ ${handle}`.toLowerCase();
     "settings.layout.image": "图片缩放",
     "settings.layout.hideSidebar": "隐藏右侧栏",
     "settings.layout.hideLeft": "隐藏左侧栏",
+    "settings.layout.fullWidth": "正文铺满全宽",
     "settings.layout.editor": "拖动分割线调整占比（吸附 5px，按住 Shift 微调 1px，方向键 ±10px，双击恢复默认），或直接点数字输入",
     "settings.reading.contentFollow": "正文宽度跟随中栏",
     "settings.layout.resetLayout": "恢复默认比例 264 / 655 / 306",
@@ -1967,6 +2001,7 @@ ${handle}`.toLowerCase();
     "settings.layout.image": "Image scale",
     "settings.layout.hideSidebar": "Hide right sidebar",
     "settings.layout.hideLeft": "Hide left sidebar",
+    "settings.layout.fullWidth": "Full-width text",
     "settings.layout.editor": "Drag the dividers to set column ratios (snaps to 5px, hold Shift for 1px, arrow keys ±10px, double-click to reset), or click a number to type it",
     "settings.reading.contentFollow": "Content width follows center column",
     "settings.layout.resetLayout": "Reset to default 264 / 655 / 306",
@@ -2396,6 +2431,10 @@ ${handle}`.toLowerCase();
     }
     function render(override) {
       const s = getSettings().layout;
+      // Full-width mode makes the three lane widths irrelevant; dim the
+      // editor and block dragging until it is switched off again.
+      wrap.style.opacity = s.fullWidth ? ".45" : "";
+      stage.style.pointerEvents = s.fullWidth ? "none" : "";
       const l = override?.left ?? s.leftWidth;
       const c = override?.center ?? s.centerWidth;
       const r = override?.right ?? s.rightWidth;
@@ -2916,6 +2955,7 @@ ${handle}`.toLowerCase();
     layout.append(
       switchRow(t("settings.layout.enabled"), s.layout.enabled, (v) => patchSection("layout", { enabled: v })),
       editor,
+      switchRow(t("settings.layout.fullWidth"), s.layout.fullWidth !== false, (v) => patchSection("layout", { fullWidth: v })),
       switchRow(t("settings.layout.hideLeft"), s.layout.hideLeft, (v) => patchSection("layout", { hideLeft: v })),
       switchRow(t("settings.layout.hideSidebar"), s.layout.hideSidebar, (v) => {
         patchSection("layout", { hideSidebar: v });

@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.8.3
+// @version      0.8.4
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -34,6 +34,13 @@
 (() => {
   // src/core/config.ts
   var STORAGE_KEY = "ohmyx.settings.v1";
+  // Default three-column ratio, from the user's screenshot (total 1225px):
+  // left 264px (21.6%) / center 655px (53.5%) / right 306px (25.0%).
+  var DEFAULT_LAYOUT_WIDTHS = { leftWidth: 264, centerWidth: 655, rightWidth: 306, contentWidth: 655 };
+  // Previous defaults (v0.8.3 and earlier): untouched installs that still
+  // hold exactly these values are migrated to DEFAULT_LAYOUT_WIDTHS on
+  // load; a user who customised any width is left alone.
+  var OLD_LAYOUT_WIDTHS = { leftWidth: 275, centerWidth: 600, rightWidth: 350, contentWidth: 600 };
   var DEFAULT_SETTINGS = {
     enabled: true,
     theme: "auto",
@@ -44,7 +51,8 @@
       fontSize: 15,
       lineHeight: 1.6,
       fontFamily: "system",
-      contentWidth: 600,
+      contentWidth: 655,
+      contentFollowCenter: true,
       theme: "follow",
       focusMode: false
     },
@@ -96,10 +104,10 @@
     },
     layout: {
       enabled: false,
-      leftWidth: 275,
-      rightWidth: 350,
-      centerWidth: 600,
-      contentWidth: 600,
+      leftWidth: 264,
+      rightWidth: 306,
+      centerWidth: 655,
+      contentWidth: 655,
       imageScale: 1,
       hideSidebar: false,
       hideLeft: false,
@@ -133,6 +141,16 @@
       stored = void 0;
     }
     cache = merge(DEFAULT_SETTINGS, stored);
+    // One-time migration for untouched installs: if every width is still
+    // exactly the old default, move to the new 264/655/306 default. This
+    // only runs in memory (cache); the next save persists it. Customised
+    // widths are never touched. The text width lives in reading (see
+    // applyReading), so it migrates too.
+    const l = cache.layout;
+    if (l.leftWidth === OLD_LAYOUT_WIDTHS.leftWidth && l.centerWidth === OLD_LAYOUT_WIDTHS.centerWidth && l.rightWidth === OLD_LAYOUT_WIDTHS.rightWidth && l.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth && cache.reading.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth) {
+      cache.layout = { ...l, ...DEFAULT_LAYOUT_WIDTHS };
+      cache.reading = { ...cache.reading, contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth };
+    }
     return cache;
   }
   function saveSettings(next) {
@@ -749,12 +767,13 @@ ${handle}`.toLowerCase();
 
 .omx-range { width: 120px; accent-color: var(--omx-accent); }
 .omx-range-value { font-family: var(--omx-mono); font-size: 11px; color: var(--omx-muted); min-width: 42px; text-align: right; }
+.omx-range:disabled { opacity: .4; }
 
 .omx-layout-editor { margin: 6px 0 12px; }
 .omx-layout-editor-hint { font-size: 11px; color: var(--omx-faint); margin-bottom: 6px; }
 .omx-stage {
   display: flex;
-  height: 90px;
+  height: 104px;
   border: 1px solid var(--omx-line-strong);
   border-radius: var(--omx-radius);
   overflow: hidden;
@@ -777,6 +796,25 @@ ${handle}`.toLowerCase();
 .omx-lane[data-lane="center"] { background: var(--omx-surface); }
 .omx-lane-name { font-weight: 700; letter-spacing: .04em; color: var(--omx-text); font-size: 11px; }
 .omx-lane-val { font-family: var(--omx-mono); font-size: 10px; color: var(--omx-faint); }
+/* Manual width entry: click the number, type px, Enter/blur to apply. */
+.omx-lane-num {
+  width: 58px;
+  padding: 1px 2px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--omx-text);
+  font-family: var(--omx-mono);
+  font-size: 11px;
+  text-align: center;
+}
+.omx-lane-num:hover { border-color: var(--omx-line); }
+.omx-lane-num:focus { outline: none; border-color: var(--omx-accent); background: var(--omx-surface); }
+.omx-lane-num::-webkit-outer-spin-button, .omx-lane-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.omx-lane-num { -moz-appearance: textfield; appearance: textfield; }
+.omx-layout-editor-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.omx-layout-editor-foot .omx-btn { font-size: 11px; padding: 3px 8px; }
+.omx-layout-editor-total { font-family: var(--omx-mono); font-size: 10px; color: var(--omx-faint); }
 .omx-lane-hide {
   position: absolute; top: 4px; right: 4px;
   width: 18px; height: 18px; padding: 0; line-height: 1;
@@ -785,10 +823,19 @@ ${handle}`.toLowerCase();
 }
 .omx-lane-hide:hover { color: var(--omx-danger); border-color: var(--omx-danger); }
 .omx-divider {
-  width: 8px;
+  /* 14px hit area (was 8px) so the divider is easy to grab; only the
+     3px centre bar is visible. */
+  width: 14px;
   flex: none;
   position: relative;
   cursor: col-resize;
+  background: transparent;
+  touch-action: none;
+}
+.omx-divider::before {
+  content: "";
+  position: absolute; top: 0; bottom: 0; left: 50%;
+  width: 1px; transform: translateX(-50%);
   background: var(--omx-line);
 }
 .omx-divider::after {
@@ -799,7 +846,9 @@ ${handle}`.toLowerCase();
   background: var(--omx-line-strong);
   transition: background .12s ease;
 }
-.omx-divider:hover::after, .omx-divider.is-dragging::after { background: var(--omx-accent); }
+.omx-divider:hover::after, .omx-divider.is-dragging::after, .omx-divider:focus-visible::after { background: var(--omx-accent); }
+.omx-divider:hover::before, .omx-divider.is-dragging::before { background: var(--omx-accent); opacity: .45; }
+.omx-divider:focus-visible { outline: 2px solid var(--omx-accent); outline-offset: -2px; }
 .omx-lane-gap {
   background: repeating-linear-gradient(45deg, transparent, transparent 5px, rgba(127,127,127,.14) 5px, rgba(127,127,127,.14) 10px);
   color: var(--omx-faint);
@@ -1010,16 +1059,27 @@ ${handle}`.toLowerCase();
     noto: '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif',
     serif: 'Georgia, "Songti SC", "SimSun", serif'
   };
-  function applyReading(reading) {
+  function applyReading(reading, layout) {
     const old = document.getElementById(READING_STYLE_ID);
     if (old) old.remove();
     const family = FONT_STACKS[reading.fontFamily] ?? FONT_STACKS.system;
+    // The text column is capped by --omx-reading-content-width (see the
+    // primaryColumn rule below). If it stays at its old value while
+    // centerWidth grows, the post column widens but the text does not.
+    // With contentFollowCenter on (default) and the right sidebar shown,
+    // the effective text width is always the center width, so widening
+    // the middle column widens the text and adds characters per line.
+    // When the sidebar is hidden, v0.8.1+ already lets the text fill the
+    // column (layout's max-width:none rule), so follow does not apply
+    // there; turn it off for an independent, narrower reading width.
+    const follow = reading.contentFollowCenter !== false;
+    const effectiveContentWidth = follow && layout && !layout.hideSidebar ? layout.centerWidth : reading.contentWidth;
     const css = `
     :root {
       --omx-reading-font-size: ${reading.fontSize}px;
       --omx-reading-line-height: ${reading.lineHeight};
       --omx-reading-font-family: ${family};
-      --omx-reading-content-width: ${reading.contentWidth}px;
+      --omx-reading-content-width: ${effectiveContentWidth}px;
     }
     [data-testid="tweetText"] {
       font-size: var(--omx-reading-font-size) !important;
@@ -1528,8 +1588,8 @@ ${handle}`.toLowerCase();
 
   // src/features/reading.ts
   function startReading() {
-    applyReading(getSettings().reading);
-    onSettingsChange((settings) => applyReading(settings.reading));
+    applyReading(getSettings().reading, getSettings().layout);
+    onSettingsChange((settings) => applyReading(settings.reading, settings.layout));
   }
 
   // src/features/x-tweaks.ts
@@ -1749,7 +1809,10 @@ ${handle}`.toLowerCase();
     "settings.layout.image": "图片缩放",
     "settings.layout.hideSidebar": "隐藏右侧栏",
     "settings.layout.hideLeft": "隐藏左侧栏",
-    "settings.layout.editor": "拖动分割线调整占比",
+    "settings.layout.editor": "拖动分割线调整占比（吸附 5px，按住 Shift 微调 1px，方向键 ±10px，双击恢复默认），或直接点数字输入",
+    "settings.reading.contentFollow": "正文宽度跟随中栏",
+    "settings.layout.resetLayout": "恢复默认比例 264 / 655 / 306",
+    "settings.layout.divider.reset": "双击恢复默认比例",
     "settings.layout.gap": "正文右侧距离",
     "settings.layout.gap.hint": "隐藏右侧栏后，正文右边缘到窗口右边的距离",
     "settings.layout.navDensity": "导航密度",
@@ -1904,7 +1967,10 @@ ${handle}`.toLowerCase();
     "settings.layout.image": "Image scale",
     "settings.layout.hideSidebar": "Hide right sidebar",
     "settings.layout.hideLeft": "Hide left sidebar",
-    "settings.layout.editor": "Drag the dividers to set column ratios",
+    "settings.layout.editor": "Drag the dividers to set column ratios (snaps to 5px, hold Shift for 1px, arrow keys ±10px, double-click to reset), or click a number to type it",
+    "settings.reading.contentFollow": "Content width follows center column",
+    "settings.layout.resetLayout": "Reset to default 264 / 655 / 306",
+    "settings.layout.divider.reset": "Double-click to reset to the default ratio",
     "settings.layout.gap": "Right margin",
     "settings.layout.gap.hint": "Gap from the post column to the right edge when the sidebar is hidden",
     "settings.layout.navDensity": "Nav density",
@@ -2172,6 +2238,14 @@ ${handle}`.toLowerCase();
   var MIN_CENTER = 400;
   var MIN_RIGHT = 160;
   var MAX_RIGHT_GAP = 400;
+  var MAX_LEFT = 500;
+  var MAX_CENTER = 1400;
+  var MAX_RIGHT = 700;
+  // Drag snapping: coarse drag snaps to 5px so a small mouse move no
+  // longer overshoots by a few px; Shift held = 1px fine adjustment.
+  var DRAG_STEP = 5;
+  var DRAG_FINE_STEP = 1;
+  var DRAG_KEY_STEP = 10;
   function createLayoutEditor(onChange) {
     const wrap = document.createElement("div");
     wrap.className = "omx-layout-editor";
@@ -2181,6 +2255,37 @@ ${handle}`.toLowerCase();
     const stage = document.createElement("div");
     stage.className = "omx-stage";
     wrap.append(hint, stage);
+    // Manual entry for one lane: typing a number changes only that lane
+    // (the others stay put); dragging a divider keeps the dragged pair's
+    // sum constant instead. The text width lives in reading (see
+    // applyReading), so a center change also syncs reading.contentWidth
+    // when "content follows center" is on and the sidebar is shown.
+    function centerPatch(centerWidth) {
+      const follow = getSettings().reading.contentFollowCenter !== false;
+      return follow ? { centerWidth, contentWidth: centerWidth } : { centerWidth };
+    }
+    function centerReadingPatch(centerWidth) {
+      const s = getSettings();
+      const follow = s.reading.contentFollowCenter !== false;
+      return follow && !s.layout.hideSidebar ? { contentWidth: centerWidth } : null;
+    }
+    function currentWidth(key) {
+      const s = getSettings().layout;
+      return key === "left" ? s.leftWidth : key === "right" ? s.rightWidth : s.centerWidth;
+    }
+    function commitWidth(key, raw) {
+      const v = Math.round(Number(raw));
+      if (!Number.isFinite(v)) { render(); return; }
+      if (key === "left") patchSection("layout", { leftWidth: clamp(v, MIN_LEFT, MAX_LEFT) });
+      else if (key === "right") patchSection("layout", { rightWidth: clamp(v, MIN_RIGHT, MAX_RIGHT) });
+      else if (key === "center") {
+        const c = clamp(v, MIN_CENTER, MAX_CENTER);
+        patchSection("layout", centerPatch(c));
+        const rp = centerReadingPatch(c);
+        if (rp) patchSection("reading", rp);
+      }
+      render();
+    }
     const makeLane = (key, label, canHide) => {
       const el = document.createElement("div");
       el.className = "omx-lane";
@@ -2188,9 +2293,21 @@ ${handle}`.toLowerCase();
       const name = document.createElement("div");
       name.className = "omx-lane-name";
       name.textContent = label;
+      const num = document.createElement("input");
+      num.type = "number";
+      num.className = "omx-lane-num";
+      num.setAttribute("aria-label", label);
+      num.addEventListener("pointerdown", (event) => event.stopPropagation());
+      num.addEventListener("click", (event) => event.stopPropagation());
+      num.addEventListener("change", () => commitWidth(key, num.value));
+      num.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") { event.preventDefault(); commitWidth(key, num.value); num.blur(); }
+        if (event.key === "Escape") { num.value = String(currentWidth(key)); num.blur(); }
+        event.stopPropagation();
+      });
       const val = document.createElement("div");
       val.className = "omx-lane-val";
-      el.append(name, val);
+      el.append(name, num, val);
       if (canHide) {
         const btn = document.createElement("button");
         btn.type = "button";
@@ -2206,7 +2323,7 @@ ${handle}`.toLowerCase();
         });
         el.append(btn);
       }
-      return { el, val };
+      return { el, val, num };
     };
     const left = makeLane("left", "左", true);
     const center = makeLane("center", "中", false);
@@ -2220,20 +2337,51 @@ ${handle}`.toLowerCase();
     gap.el.append(gapName, gap.val);
     const d1 = document.createElement("div");
     d1.className = "omx-divider";
+    d1.tabIndex = 0;
+    d1.setAttribute("role", "separator");
+    d1.setAttribute("aria-orientation", "vertical");
+    d1.title = t("settings.layout.divider.reset");
     const d2 = document.createElement("div");
     d2.className = "omx-divider";
+    d2.tabIndex = 0;
+    d2.setAttribute("role", "separator");
+    d2.setAttribute("aria-orientation", "vertical");
+    d2.title = t("settings.layout.divider.reset");
     stage.append(left.el, d1, center.el, d2, right.el, gap.el);
+    const foot = document.createElement("div");
+    foot.className = "omx-layout-editor-foot";
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "omx-btn";
+    resetBtn.textContent = t("settings.layout.resetLayout");
+    resetBtn.addEventListener("click", () => {
+      patchSection("layout", { ...DEFAULT_LAYOUT_WIDTHS });
+      patchSection("reading", { contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth, contentFollowCenter: true });
+      render();
+    });
+    const totalEl = document.createElement("span");
+    totalEl.className = "omx-layout-editor-total";
+    foot.append(resetBtn, totalEl);
+    wrap.append(foot);
     let drag2 = null;
     let pending2 = null;
+    let pendingReading = null;
     let saveTimer = null;
     function flashSave() {
-      if (!pending2) return;
-      const patch = pending2;
-      pending2 = null;
-      patchSection("layout", patch);
+      if (pending2) {
+        const patch = pending2;
+        pending2 = null;
+        patchSection("layout", patch);
+      }
+      if (pendingReading) {
+        const rp = pendingReading;
+        pendingReading = null;
+        patchSection("reading", rp);
+      }
     }
-    function scheduleSave(patch) {
+    function scheduleSave(patch, readingPatch) {
       pending2 = { ...pending2 || {}, ...patch };
+      if (readingPatch) pendingReading = { ...pendingReading || {}, ...readingPatch };
       if (saveTimer) return;
       saveTimer = setTimeout(() => {
         saveTimer = null;
@@ -2260,25 +2408,36 @@ ${handle}`.toLowerCase();
       gap.el.style.display = showRight ? "none" : "";
       d2.style.display = "";
       const W = stage.clientWidth || 344;
+      // Show px + share of the three columns, e.g. "655px · 53.5%".
+      // Don't overwrite a number box the user is typing in.
+      const total = (showLeft ? l : 0) + c + (showRight ? r : 0) || 1;
+      const pct = (v) => `${((v / total) * 100).toFixed(1)}%`;
+      const setLane = (lane, v) => {
+        if (document.activeElement !== lane.num) lane.num.value = String(Math.round(v));
+        lane.val.textContent = `${Math.round(v)}px · ${pct(v)}`;
+      };
       if (showRight) {
-        const sum = (showLeft ? l : 0) + c + r || 1;
+        const sum = total;
         const scale2 = W / sum;
         if (showLeft) left.el.style.flex = `0 0 ${(l * scale2).toFixed(2)}px`;
         center.el.style.flex = `0 0 ${(c * scale2).toFixed(2)}px`;
         right.el.style.flex = `0 0 ${(r * scale2).toFixed(2)}px`;
-        left.val.textContent = `${Math.round(l)}px`;
-        center.val.textContent = `${Math.round(c)}px`;
-        right.val.textContent = `${Math.round(r)}px`;
+        setLane(left, l);
+        setLane(center, c);
+        setLane(right, r);
       } else {
         const sum = (showLeft ? l : 0) + c + MAX_RIGHT_GAP || 1;
         const scale2 = W / sum;
         if (showLeft) left.el.style.flex = `0 0 ${(l * scale2).toFixed(2)}px`;
         gap.el.style.flex = `0 0 ${(g * scale2).toFixed(2)}px`;
         center.el.style.flex = "1 1 auto";
-        left.val.textContent = `${Math.round(l)}px`;
-        center.val.textContent = `${Math.round(c)}px`;
+        setLane(left, l);
+        setLane(center, c);
         gap.val.textContent = `${Math.round(g)}px`;
       }
+      totalEl.textContent = `合计 ${Math.round(total)}px`;
+      d1.setAttribute("aria-valuenow", String(Math.round(l)));
+      d2.setAttribute("aria-valuenow", String(Math.round(c)));
     }
     function startDrag(which) {
       return (event) => {
@@ -2300,35 +2459,64 @@ ${handle}`.toLowerCase();
     }
     d1.addEventListener("pointerdown", startDrag(1));
     d2.addEventListener("pointerdown", startDrag(2));
-    stage.addEventListener("pointermove", (event) => {
-      if (!drag2) return;
+    // Snap helper: coarse drag snaps to DRAG_STEP so a 1px mouse move
+    // (about 3.5px at the editor's scale) no longer overshoots; Shift
+    // held while dragging gives 1px fine adjustment.
+    const snap = (v, step) => Math.round(v / step) * step;
+    const applyDragDelta = (which, dx, fine) => {
       const s = getSettings().layout;
       const showRight = !s.hideSidebar;
-      const dx = (event.clientX - drag2.startX) / drag2.scale;
-      if (Math.abs(event.clientX - drag2.startX) > 4) drag2.moved = true;
-      if (drag2.which === 1) {
+      const step = fine ? DRAG_FINE_STEP : DRAG_STEP;
+      if (which === 1) {
         const pair = drag2.left + drag2.center;
-        const newLeft = clamp(drag2.left + dx, MIN_LEFT, pair - MIN_CENTER);
+        const newLeft = clamp(snap(drag2.left + dx, step), MIN_LEFT, pair - MIN_CENTER);
         drag2.left = Math.round(newLeft);
         drag2.center = Math.round(pair - newLeft);
-        scheduleSave({ leftWidth: drag2.left, centerWidth: drag2.center });
+        scheduleSave({ leftWidth: drag2.left, ...centerPatch(drag2.center) }, centerReadingPatch(drag2.center));
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       } else if (showRight) {
         const pair = drag2.center + drag2.right;
-        const newRight = clamp(drag2.right - dx, MIN_RIGHT, pair - MIN_CENTER);
+        const newRight = clamp(snap(drag2.right - dx, step), MIN_RIGHT, pair - MIN_CENTER);
         drag2.right = Math.round(newRight);
         drag2.center = Math.round(pair - newRight);
-        scheduleSave({ centerWidth: drag2.center, rightWidth: drag2.right });
+        scheduleSave({ ...centerPatch(drag2.center), rightWidth: drag2.right }, centerReadingPatch(drag2.center));
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       } else {
-        const rect = stage.getBoundingClientRect();
-        const gapEditorPx = rect.right - event.clientX;
-        const gapPx = gapEditorPx / drag2.scale;
-        drag2.gap = Math.round(clamp(gapPx, 0, MAX_RIGHT_GAP));
+        // Sidebar hidden: d2 drags the right gap. Moving right by dx
+        // shrinks the gap by dx.
+        drag2.gap = Math.round(clamp(snap(drag2.gap - dx, step), 0, MAX_RIGHT_GAP));
         scheduleSave({ rightGap: drag2.gap });
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       }
+    };
+    stage.addEventListener("pointermove", (event) => {
+      if (!drag2) return;
+      const dx = (event.clientX - drag2.startX) / drag2.scale;
+      if (Math.abs(event.clientX - drag2.startX) > 4) drag2.moved = true;
+      applyDragDelta(drag2.which, dx, event.shiftKey);
     });
+    // Keyboard: focus a divider, ArrowLeft/Right moves it ±10px
+    // (Shift: ±1px). Double-click resets all three columns to default.
+    const keyAdjust = (which, event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const s = getSettings().layout;
+      drag2 = { which, startX: 0, left: s.leftWidth, center: s.centerWidth, right: s.rightWidth, gap: s.rightGap, scale: scaleFor(!s.hideLeft, !s.hideSidebar), moved: true };
+      const delta = (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? DRAG_FINE_STEP : DRAG_KEY_STEP);
+      applyDragDelta(which, delta, event.shiftKey);
+      flashSave();
+      drag2 = null;
+      render();
+    };
+    d1.addEventListener("keydown", (event) => keyAdjust(1, event));
+    d2.addEventListener("keydown", (event) => keyAdjust(2, event));
+    const resetLayout = () => {
+      patchSection("layout", { ...DEFAULT_LAYOUT_WIDTHS });
+      patchSection("reading", { contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth, contentFollowCenter: true });
+      render();
+    };
+    d1.addEventListener("dblclick", resetLayout);
+    d2.addEventListener("dblclick", resetLayout);
     const endDrag = () => {
       if (!drag2) return;
       drag2 = null;
@@ -2569,6 +2757,11 @@ ${handle}`.toLowerCase();
       })
     );
     tools.append(search, presetRow, ioRow);
+    // Reading text-width row: disabled while "follow center" is on,
+    // because its effective value is the center width (see applyReading).
+    const readingContentRow = rangeRow(t("settings.reading.contentWidth"), s.reading.contentWidth, 420, 900, 10, (v) => `${v}px`, (v) => patchSection("reading", { contentWidth: v }));
+    const readingContentSlider = readingContentRow.querySelector("input[type='range']");
+    if (readingContentSlider) readingContentSlider.disabled = s.reading.contentFollowCenter !== false;
     const reading = section(t("settings.section.reading"));
     reading.append(
       rangeRow(t("settings.reading.fontSize"), s.reading.fontSize, 13, 22, 1, (v) => `${v}px`, (v) => patchSection("reading", { fontSize: v })),
@@ -2580,7 +2773,11 @@ ${handle}`.toLowerCase();
         ["noto", "Noto Sans SC"],
         ["serif", t("settings.reading.font.serif")]
       ], (v) => patchSection("reading", { fontFamily: v })),
-      rangeRow(t("settings.reading.contentWidth"), s.reading.contentWidth, 420, 900, 10, (v) => `${v}px`, (v) => patchSection("reading", { contentWidth: v })),
+      readingContentRow,
+      switchRow(t("settings.reading.contentFollow"), s.reading.contentFollowCenter !== false, (v) => {
+        patchSection("reading", v ? { contentFollowCenter: true, contentWidth: getSettings().layout.centerWidth } : { contentFollowCenter: false });
+        if (readingContentSlider) readingContentSlider.disabled = v;
+      }),
       selectRow(t("settings.reading.theme"), s.reading.theme, [
         ["follow", t("settings.reading.theme.follow")],
         ["paper", t("settings.reading.theme.paper")],
@@ -2706,9 +2903,9 @@ ${handle}`.toLowerCase();
       rangeRow(t("settings.layout.left"), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection("layout", { leftWidth: v })),
       rangeRow(t("settings.layout.center"), s.layout.centerWidth, 400, 1400, 10, (v) => `${v}px`, (v) => {
         const cur = getSettings();
-        const linked = cur.reading.contentWidth === cur.layout.centerWidth;
-        patchSection("layout", { centerWidth: v });
-        if (linked) patchSection("reading", { contentWidth: v });
+        const follow = cur.reading.contentFollowCenter !== false;
+        patchSection("layout", follow ? { centerWidth: v, contentWidth: v } : { centerWidth: v });
+        if (follow && !cur.layout.hideSidebar) patchSection("reading", { contentWidth: v });
       }),
       rangeRow(t("settings.layout.right"), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection("layout", { rightWidth: v })),
       rangeRow(t("settings.layout.image"), s.layout.imageScale, 0.5, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection("layout", { imageScale: v })),

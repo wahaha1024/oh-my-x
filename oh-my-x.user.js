@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.8
+// @version      0.9.9
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -746,8 +746,9 @@ ${handle}`.toLowerCase();
 }
 .omx-tweet-popup[hidden] { display: none; }
 .omx-tp-modal {
-  width: min(680px, 94vw);
-  max-height: 88vh;
+  width: min(600px, 92vw);
+  height: 75vh;
+  max-height: 75vh;
   display: flex;
   flex-direction: column;
   background: var(--omx-surface);
@@ -805,6 +806,28 @@ ${handle}`.toLowerCase();
    wires them up inside the popup, so make them inert rather than
    letting users click dead buttons. */
 .omx-tp-body [role="group"] { pointer-events: none; }
+/* Comments (phase 2): the status page is embedded in a same-origin
+   iframe below the cloned tweet; X renders the replies itself, so no
+   GraphQL queryId / transaction id is needed. The injected style
+   hides X's own chrome inside the frame. */
+.omx-tp-comments { border-top: 1px solid rgba(128, 128, 128, .35); flex: none; }
+.omx-tp-comments-title {
+  padding: 10px 14px 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.omx-tp-comments-frame {
+  display: block;
+  width: 100%;
+  height: 420px;
+  border: 0;
+  background: transparent;
+}
+.omx-tp-comments-note {
+  padding: 10px 14px;
+  font-size: 13px;
+  opacity: .7;
+}
 .omx-tp-foot {
   display: flex;
   align-items: center;
@@ -1623,6 +1646,9 @@ ${handle}`.toLowerCase();
     "settings.popup.title": "推文详情",
     "settings.popup.openOriginal": "在 X 打开详情",
     "settings.popup.close": "关闭",
+    "settings.popup.comments": "评论",
+    "settings.popup.commentsLoading": "正在加载评论…",
+    "settings.popup.commentsError": "评论加载失败，请在 X 打开查看",
     "settings.section.screenshot": "帖子截图",
     "settings.section.posts": "本地记录",
     "settings.section.layout": "布局调节",
@@ -1807,6 +1833,9 @@ ${handle}`.toLowerCase();
     "settings.popup.title": "Tweet",
     "settings.popup.openOriginal": "Open in X",
     "settings.popup.close": "Close",
+    "settings.popup.comments": "Replies",
+    "settings.popup.commentsLoading": "Loading replies…",
+    "settings.popup.commentsError": "Replies failed to load — open in X",
     "settings.section.screenshot": "Screenshots",
     "settings.section.posts": "Local records",
     "settings.section.layout": "Layout",
@@ -6211,6 +6240,7 @@ ${handle}`.toLowerCase();
   var tpBody = null;
   var tpTitle = null;
   var tpOpenBtn = null;
+  var tpFrameObs = null;
   function ensureTweetPopup() {
     if (tpOverlay) return;
     tpOverlay = document.createElement("div");
@@ -6285,9 +6315,62 @@ ${handle}`.toLowerCase();
     const clone = article.cloneNode(true);
     clone.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
     tpBody.appendChild(clone);
+    const comments = document.createElement("div");
+    comments.className = "omx-tp-comments";
+    const commentsTitle = document.createElement("div");
+    commentsTitle.className = "omx-tp-comments-title";
+    commentsTitle.textContent = t("settings.popup.comments");
+    comments.appendChild(commentsTitle);
+    const note = document.createElement("div");
+    note.className = "omx-tp-comments-note";
+    note.textContent = t("settings.popup.commentsLoading");
+    comments.appendChild(note);
+    const frame = document.createElement("iframe");
+    frame.className = "omx-tp-comments-frame";
+    frame.src = statusUrl;
+    frame.setAttribute("title", t("settings.popup.comments"));
+    frame.addEventListener("load", () => {
+      note.remove();
+      injectFrameChromeHider(frame);
+    });
+    frame.addEventListener("error", () => {
+      note.textContent = t("settings.popup.commentsError");
+    });
+    comments.appendChild(frame);
+    tpBody.appendChild(comments);
     tpOverlay.hidden = false;
   }
+  var FRAME_HIDE_CSS = [
+    'header[role="banner"] { display: none !important; }',
+    '[data-testid="sidebarColumn"] { display: none !important; }',
+    '[data-testid="TopNavBar"] { display: none !important; }'
+  ].join("\n");
+  function injectFrameChromeHider(frame) {
+    try {
+      const doc = frame.contentDocument;
+      if (!doc) return;
+      const apply2 = () => {
+        try {
+          if (doc.getElementById("omx-frame-hide")) return;
+          const style = doc.createElement("style");
+          style.id = "omx-frame-hide";
+          style.textContent = FRAME_HIDE_CSS;
+          (doc.head || doc.documentElement).appendChild(style);
+        } catch {
+        }
+      };
+      apply2();
+      if (tpFrameObs) tpFrameObs.disconnect();
+      tpFrameObs = new MutationObserver(() => apply2());
+      tpFrameObs.observe(doc.documentElement, { childList: true, subtree: true });
+    } catch {
+    }
+  }
   function closeTweetPopup() {
+    if (tpFrameObs) {
+      tpFrameObs.disconnect();
+      tpFrameObs = null;
+    }
     if (tpOverlay) tpOverlay.hidden = true;
     if (tpBody) tpBody.replaceChildren();
   }

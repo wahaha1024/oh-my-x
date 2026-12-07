@@ -1,6 +1,7 @@
 import { applyLayout } from '../core/styles';
 import { getSettings, onSettingsChange } from '../core/config';
 import { throttle } from '../core/utils';
+import { classifyMediaFrames } from './mediaFrames';
 
 const ROOT_ATTR = 'data-omx-layout-root';
 
@@ -45,10 +46,15 @@ function markLayoutRoot(): void {
 export function startLayout(): void {
   applyLayout(getSettings().layout);
   markLayoutRoot();
+  // Tag multi-photo frames once up front; the observer below re-tags
+  // frames that arrive later (infinite scroll). Runs even when the
+  // layout toggle is off, because the photo rules are not gated by it.
+  classifyMediaFrames();
 
   // X re-renders the shell on navigation; keep the marker on the current root.
   const refresh = throttle(() => {
     if (getSettings().layout.enabled) markLayoutRoot();
+    classifyMediaFrames();
   }, 400);
   const observer = new MutationObserver(refresh);
   observer.observe(document.documentElement, { childList: true, subtree: true });

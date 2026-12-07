@@ -654,6 +654,7 @@ export function applyLayout(layout: LayoutSettings): void {
       --omx-center-width: ${layout.centerWidth}px;
       --omx-right-gap: ${layout.rightGap}px;
       --omx-image-scale: ${layout.imageScale};
+      --omx-image-max-height: ${layout.imageMaxHeight}vh;
     }
 
     /* The layout root is tagged by layout.ts: the smallest ancestor that holds
@@ -855,17 +856,34 @@ export function applyLayout(layout: LayoutSettings): void {
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
     html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
+    html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) { width: 100% !important; }
 
     /* Media size: the photo block takes a share of the post column
-       (--omx-image-scale, default 0.85) instead of the full width, so
-       photos — especially multi-photo grids — stay readable instead of
-       filling the whole (now much wider) middle column. This sizes the
-       block itself, not a transform: the photos genuinely get narrower
-       and shorter, saving vertical space instead of leaving blank gaps
-       around a shrunken image. Above 1 the block is capped at the full
-       column width. */
-    div:has(> [data-testid="tweetPhoto"]) {
+       (--omx-image-scale, default 0.5) instead of the full width, so
+       photos stay readable instead of filling the whole (now much wider)
+       middle column. This sizes the block itself, not a transform: the
+       photos genuinely get narrower and shorter, saving vertical space
+       instead of leaving blank gaps around a shrunken image. Above 1 the
+       block is capped at the full column width.
+       The width is set on the frame that owns the padding-bottom ratio
+       spacer (the element above the tweetPhoto wrapper), not on the
+       wrapper itself: X sizes the photo box height from that spacer, so
+       narrowing only the wrapper leaves the height at its full-width
+       value and the cover image crops the sides. Narrowing the
+       spacer-owning frame shrinks width and height together.
+       Multi-photo frames are excluded (JS tags them .omx-multi-photo):
+       narrowing a grid/carousel frame breaks its fixed-size cells. */
+    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo) {
       width: calc(var(--omx-image-scale) * 100%) !important;
+      max-width: 100% !important;
+      margin-inline: auto !important;
+    }
+    /* The direct parent of the photo no longer sets the width (it used
+       to, and that is what cropped the sides); it just fills the frame.
+       Keep the absolute-centering pins so a single photo stays centred
+       inside the narrowed frame. */
+    div:has(> [data-testid="tweetPhoto"]) {
+      width: 100% !important;
       max-width: 100% !important;
       /* The wrapper is position:absolute, so margin:auto alone cannot
          center it (verified live: left-aligned with a right gap).
@@ -874,6 +892,23 @@ export function applyLayout(layout: LayoutSettings): void {
       right: 0 !important;
       margin-left: auto !important;
       margin-right: auto !important;
+    }
+    /* X paints the visible photo as a background-image div (the <img>
+       is opacity: 0), with background-size: cover. Cover crops the
+       sides once the frame is narrower than the photo's aspect ratio,
+       so show the whole photo instead. */
+    [data-testid="tweetPhoto"] div[style*="background-image"] {
+      background-size: contain !important;
+      background-repeat: no-repeat !important;
+      background-position: center !important;
+    }
+    /* Max photo height: a photo taller than this share of the viewport
+       is capped (short photos are untouched — max-height only binds
+       when taller). The value comes from the "图片最大高度" setting
+       (--omx-image-max-height, default 50vh). */
+    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    [data-testid="tweetPhoto"] {
+      max-height: var(--omx-image-max-height, 50vh) !important;
     }
   `;
   const style = document.createElement('style');

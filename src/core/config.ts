@@ -85,6 +85,7 @@ export const DEFAULT_SETTINGS: Settings = {
     centerWidth: 655,
     contentWidth: 655,
     imageScale: 0.5,
+    imageMaxHeight: 50,
     hideSidebar: false,
     hideLeft: false,
     rightGap: 16,

@@ -571,6 +571,38 @@ export function renderSettingsView(): HTMLElement {
     if (document.activeElement !== imageNum) imageNum.value = String(Math.round(v * 100));
   };
   imageRow.append(imageNum);
+  // Max image height: a slider plus a typeable number (vh), so a tall
+  // photo is capped at a share of the viewport instead of stretching
+  // the page. Short photos are untouched (max-height only binds when
+  // taller). Both controls share the 30-100vh range.
+  const maxHeightRow = rangeRow(t('settings.layout.imageMaxHeight'), s.layout.imageMaxHeight, 30, 100, 5, (v) => `${v}vh`, (v) => patchSection('layout', { imageMaxHeight: v }));
+  const maxHeightNum = document.createElement('input');
+  maxHeightNum.type = 'number';
+  maxHeightNum.className = 'omx-number';
+  maxHeightNum.min = '30';
+  maxHeightNum.max = '100';
+  maxHeightNum.step = '5';
+  maxHeightNum.value = String(s.layout.imageMaxHeight);
+  maxHeightNum.setAttribute('aria-label', t('settings.layout.imageMaxHeight'));
+  maxHeightNum.addEventListener('change', () => {
+    let vh = Math.round(Number(maxHeightNum.value));
+    if (!Number.isFinite(vh)) vh = getSettings().layout.imageMaxHeight;
+    vh = Math.min(100, Math.max(30, vh));
+    maxHeightNum.value = String(vh);
+    patchSection('layout', { imageMaxHeight: vh });
+    maxHeightRow.syncValue(vh);
+  });
+  const maxHeightSlider = maxHeightRow.querySelector<HTMLInputElement>('input[type="range"]');
+  maxHeightSlider?.addEventListener('input', () => {
+    maxHeightNum.value = String(Math.round(Number(maxHeightSlider.value)));
+  });
+  // Keep the number box in sync when the value changes elsewhere.
+  const maxHeightRowSync = maxHeightRow.syncValue;
+  maxHeightRow.syncValue = (v: number) => {
+    maxHeightRowSync(v);
+    if (document.activeElement !== maxHeightNum) maxHeightNum.value = String(Math.round(v));
+  };
+  maxHeightRow.append(maxHeightNum);
   onSettingsChange((settings) => {
     leftRow.syncValue(settings.layout.leftWidth);
     // While center fill is on, the slider shows the width the middle
@@ -579,6 +611,7 @@ export function renderSettingsView(): HTMLElement {
     centerRow.syncValue(fillOn ? Math.max(400, window.innerWidth - settings.layout.leftWidth - settings.layout.rightWidth - 32) : settings.layout.centerWidth);
     rightRow.syncValue(settings.layout.rightWidth);
     imageRow.syncValue(settings.layout.imageScale);
+    maxHeightRow.syncValue(settings.layout.imageMaxHeight);
     readingContentRow.syncValue(settings.reading.contentWidth);
   });
   layout.append(
@@ -599,6 +632,7 @@ export function renderSettingsView(): HTMLElement {
     centerRow,
     rightRow,
     imageRow,
+    maxHeightRow,
     switchRow(t('settings.layout.fullMedia'), s.layout.fullWidthMedia, (v) => patchSection('layout', { fullWidthMedia: v })),
     selectRow<'default' | 'comfortable' | 'compact'>(t('settings.layout.navDensity'), s.layout.navDensity, [
       ['default', t('settings.layout.navDensity.default')],

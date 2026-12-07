@@ -100,6 +100,9 @@ export interface LayoutSettings {
   centerWidth: number;
   contentWidth: number;
   imageScale: number;
+  /** Max photo height in viewport-height units (vh). Taller photos are
+   *  capped; shorter ones are untouched (max-height only binds when taller). */
+  imageMaxHeight: number;
   hideSidebar: boolean;
   hideLeft: boolean;
   /** Distance from the center column's right edge to the viewport edge, used when the sidebar is hidden. */

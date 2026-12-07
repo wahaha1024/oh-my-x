@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.7
+// @version      0.9.8
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -112,6 +112,7 @@
       centerWidth: 655,
       contentWidth: 655,
       imageScale: 0.5,
+      imageMaxHeight: 50,
       hideSidebar: false,
       hideLeft: false,
       rightGap: 16,
@@ -1087,6 +1088,7 @@ ${handle}`.toLowerCase();
       --omx-center-width: ${layout.centerWidth}px;
       --omx-right-gap: ${layout.rightGap}px;
       --omx-image-scale: ${layout.imageScale};
+      --omx-image-max-height: ${layout.imageMaxHeight}vh;
     }
 
     /* The layout root is tagged by layout.ts: the smallest ancestor that holds
@@ -1288,17 +1290,34 @@ ${handle}`.toLowerCase();
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
     html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
+    html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) { width: 100% !important; }
 
     /* Media size: the photo block takes a share of the post column
-       (--omx-image-scale, default 0.85) instead of the full width, so
-       photos — especially multi-photo grids — stay readable instead of
-       filling the whole (now much wider) middle column. This sizes the
-       block itself, not a transform: the photos genuinely get narrower
-       and shorter, saving vertical space instead of leaving blank gaps
-       around a shrunken image. Above 1 the block is capped at the full
-       column width. */
-    div:has(> [data-testid="tweetPhoto"]) {
+       (--omx-image-scale, default 0.5) instead of the full width, so
+       photos stay readable instead of filling the whole (now much wider)
+       middle column. This sizes the block itself, not a transform: the
+       photos genuinely get narrower and shorter, saving vertical space
+       instead of leaving blank gaps around a shrunken image. Above 1 the
+       block is capped at the full column width.
+       The width is set on the frame that owns the padding-bottom ratio
+       spacer (the element above the tweetPhoto wrapper), not on the
+       wrapper itself: X sizes the photo box height from that spacer, so
+       narrowing only the wrapper leaves the height at its full-width
+       value and the cover image crops the sides. Narrowing the
+       spacer-owning frame shrinks width and height together.
+       Multi-photo frames are excluded (JS tags them .omx-multi-photo):
+       narrowing a grid/carousel frame breaks its fixed-size cells. */
+    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo) {
       width: calc(var(--omx-image-scale) * 100%) !important;
+      max-width: 100% !important;
+      margin-inline: auto !important;
+    }
+    /* The direct parent of the photo no longer sets the width (it used
+       to, and that is what cropped the sides); it just fills the frame.
+       Keep the absolute-centering pins so a single photo stays centred
+       inside the narrowed frame. */
+    div:has(> [data-testid="tweetPhoto"]) {
+      width: 100% !important;
       max-width: 100% !important;
       /* The wrapper is position:absolute, so margin:auto alone cannot
          center it (verified live: left-aligned with a right gap).
@@ -1307,6 +1326,23 @@ ${handle}`.toLowerCase();
       right: 0 !important;
       margin-left: auto !important;
       margin-right: auto !important;
+    }
+    /* X paints the visible photo as a background-image div (the <img>
+       is opacity: 0), with background-size: cover. Cover crops the
+       sides once the frame is narrower than the photo's aspect ratio,
+       so show the whole photo instead. */
+    [data-testid="tweetPhoto"] div[style*="background-image"] {
+      background-size: contain !important;
+      background-repeat: no-repeat !important;
+      background-position: center !important;
+    }
+    /* Max photo height: a photo taller than this share of the viewport
+       is capped (short photos are untouched — max-height only binds
+       when taller). The value comes from the "图片最大高度" setting
+       (--omx-image-max-height, default 50vh). */
+    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    [data-testid="tweetPhoto"] {
+      max-height: var(--omx-image-max-height, 50vh) !important;
     }
   `;
     const style = document.createElement("style");
@@ -1655,6 +1691,7 @@ ${handle}`.toLowerCase();
     "settings.layout.center": "中栏宽度",
     "settings.layout.content": "正文最大宽度",
     "settings.layout.image": "图片缩放",
+    "settings.layout.imageMaxHeight": "图片最大高度",
     "settings.layout.hideSidebar": "隐藏右侧栏",
     "settings.layout.hideLeft": "隐藏左侧栏",
     "settings.layout.fullWidth": "正文铺满全宽",
@@ -1838,6 +1875,7 @@ ${handle}`.toLowerCase();
     "settings.layout.center": "Center column width",
     "settings.layout.content": "Content max width",
     "settings.layout.image": "Image scale",
+    "settings.layout.imageMaxHeight": "Max image height",
     "settings.layout.hideSidebar": "Hide right sidebar",
     "settings.layout.hideLeft": "Hide left sidebar",
     "settings.layout.fullWidth": "Full-width text",
@@ -3198,12 +3236,40 @@ ${handle}`.toLowerCase();
       if (document.activeElement !== imageNum) imageNum.value = String(Math.round(v * 100));
     };
     imageRow.append(imageNum);
+    const maxHeightRow = rangeRow(t("settings.layout.imageMaxHeight"), s.layout.imageMaxHeight, 30, 100, 5, (v) => `${v}vh`, (v) => patchSection("layout", { imageMaxHeight: v }));
+    const maxHeightNum = document.createElement("input");
+    maxHeightNum.type = "number";
+    maxHeightNum.className = "omx-number";
+    maxHeightNum.min = "30";
+    maxHeightNum.max = "100";
+    maxHeightNum.step = "5";
+    maxHeightNum.value = String(s.layout.imageMaxHeight);
+    maxHeightNum.setAttribute("aria-label", t("settings.layout.imageMaxHeight"));
+    maxHeightNum.addEventListener("change", () => {
+      let vh = Math.round(Number(maxHeightNum.value));
+      if (!Number.isFinite(vh)) vh = getSettings().layout.imageMaxHeight;
+      vh = Math.min(100, Math.max(30, vh));
+      maxHeightNum.value = String(vh);
+      patchSection("layout", { imageMaxHeight: vh });
+      maxHeightRow.syncValue(vh);
+    });
+    const maxHeightSlider = maxHeightRow.querySelector('input[type="range"]');
+    maxHeightSlider?.addEventListener("input", () => {
+      maxHeightNum.value = String(Math.round(Number(maxHeightSlider.value)));
+    });
+    const maxHeightRowSync = maxHeightRow.syncValue;
+    maxHeightRow.syncValue = (v) => {
+      maxHeightRowSync(v);
+      if (document.activeElement !== maxHeightNum) maxHeightNum.value = String(Math.round(v));
+    };
+    maxHeightRow.append(maxHeightNum);
     onSettingsChange((settings) => {
       leftRow.syncValue(settings.layout.leftWidth);
       const fillOn = settings.layout.centerFill !== false && !settings.layout.fullWidth && !settings.layout.hideSidebar;
       centerRow.syncValue(fillOn ? Math.max(400, window.innerWidth - settings.layout.leftWidth - settings.layout.rightWidth - 32) : settings.layout.centerWidth);
       rightRow.syncValue(settings.layout.rightWidth);
       imageRow.syncValue(settings.layout.imageScale);
+      maxHeightRow.syncValue(settings.layout.imageMaxHeight);
       readingContentRow.syncValue(settings.reading.contentWidth);
     });
     layout.append(
@@ -3224,6 +3290,7 @@ ${handle}`.toLowerCase();
       centerRow,
       rightRow,
       imageRow,
+      maxHeightRow,
       switchRow(t("settings.layout.fullMedia"), s.layout.fullWidthMedia, (v) => patchSection("layout", { fullWidthMedia: v })),
       selectRow(t("settings.layout.navDensity"), s.layout.navDensity, [
         ["default", t("settings.layout.navDensity.default")],
@@ -3594,6 +3661,35 @@ ${handle}`.toLowerCase();
     void runCustomJs();
   }
 
+  // src/features/mediaFrames.ts
+  var FRAME_SELECTOR = ':is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"])';
+  var PHOTO_SELECTOR = '[data-testid="tweetPhoto"]';
+  var MULTI_CLASS = "omx-multi-photo";
+  function classifyMediaFrames() {
+    try {
+      const frames = /* @__PURE__ */ new Set();
+      for (const photo of document.querySelectorAll(PHOTO_SELECTOR)) {
+        try {
+          const frame = photo.closest(FRAME_SELECTOR);
+          if (frame) frames.add(frame);
+        } catch {
+        }
+      }
+      for (const frame of frames) {
+        try {
+          const isMulti = frame.querySelectorAll(PHOTO_SELECTOR).length > 1;
+          if (isMulti && !frame.classList.contains(MULTI_CLASS)) {
+            frame.classList.add(MULTI_CLASS);
+          } else if (!isMulti && frame.classList.contains(MULTI_CLASS)) {
+            frame.classList.remove(MULTI_CLASS);
+          }
+        } catch {
+        }
+      }
+    } catch {
+    }
+  }
+
   // src/features/layout.ts
   var ROOT_ATTR = "data-omx-layout-root";
   function markLayoutRoot() {
@@ -3622,8 +3718,10 @@ ${handle}`.toLowerCase();
   function startLayout() {
     applyLayout(getSettings().layout);
     markLayoutRoot();
+    classifyMediaFrames();
     const refresh = throttle(() => {
       if (getSettings().layout.enabled) markLayoutRoot();
+      classifyMediaFrames();
     }, 400);
     const observer2 = new MutationObserver(refresh);
     observer2.observe(document.documentElement, { childList: true, subtree: true });

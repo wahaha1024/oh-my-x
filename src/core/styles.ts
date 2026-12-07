@@ -302,8 +302,9 @@ const BASE_CSS = `
 }
 .omx-tweet-popup[hidden] { display: none; }
 .omx-tp-modal {
-  width: min(680px, 94vw);
-  max-height: 88vh;
+  width: min(600px, 92vw);
+  height: 75vh;
+  max-height: 75vh;
   display: flex;
   flex-direction: column;
   background: var(--omx-surface);
@@ -361,6 +362,28 @@ const BASE_CSS = `
    wires them up inside the popup, so make them inert rather than
    letting users click dead buttons. */
 .omx-tp-body [role="group"] { pointer-events: none; }
+/* Comments (phase 2): the status page is embedded in a same-origin
+   iframe below the cloned tweet; X renders the replies itself, so no
+   GraphQL queryId / transaction id is needed. The injected style
+   hides X's own chrome inside the frame. */
+.omx-tp-comments { border-top: 1px solid rgba(128, 128, 128, .35); flex: none; }
+.omx-tp-comments-title {
+  padding: 10px 14px 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.omx-tp-comments-frame {
+  display: block;
+  width: 100%;
+  height: 420px;
+  border: 0;
+  background: transparent;
+}
+.omx-tp-comments-note {
+  padding: 10px 14px;
+  font-size: 13px;
+  opacity: .7;
+}
 .omx-tp-foot {
   display: flex;
   align-items: center;

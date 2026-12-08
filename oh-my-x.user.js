@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.10
+// @version      0.9.11
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -807,6 +807,86 @@ ${handle}`.toLowerCase();
    wires them up inside the popup, so make them inert rather than
    letting users click dead buttons. */
 .omx-tp-body [role="group"] { pointer-events: none; }
+/* Comments (API, v0.9.11): replies fetched via TweetDetail and
+   rendered by the script — no iframe, X refuses to be framed. */
+.omx-tp-comments { border-top: 1px solid rgba(128, 128, 128, .35); flex: none; }
+.omx-tp-comments-title {
+  padding: 10px 14px 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.omx-tp-comments-list { display: flex; flex-direction: column; }
+.omx-tp-comments-note {
+  padding: 10px 14px;
+  font-size: 13px;
+  opacity: .7;
+}
+.omx-tp-comment {
+  display: flex;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid rgba(128, 128, 128, .18);
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.omx-tp-comment:hover { background: rgba(128, 128, 128, .08); }
+.omx-tp-comment-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  flex: none;
+  object-fit: cover;
+}
+.omx-tp-comment-main { flex: 1; min-width: 0; }
+.omx-tp-comment-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+.omx-tp-comment-name {
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.omx-tp-comment-handle,
+.omx-tp-comment-time {
+  opacity: .6;
+  white-space: nowrap;
+  flex: none;
+}
+.omx-tp-comment-text {
+  margin-top: 2px;
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.omx-tp-comment-meta {
+  display: flex;
+  gap: 14px;
+  margin-top: 6px;
+  font-size: 12px;
+  opacity: .6;
+}
+.omx-tp-comments-more {
+  display: block;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  border-top: 1px solid rgba(128, 128, 128, .18);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.omx-tp-comments-more:hover { background: rgba(128, 128, 128, .08); }
+.omx-tp-comments-more:disabled { opacity: .5; cursor: default; }
 .omx-tp-foot {
   display: flex;
   align-items: center;
@@ -1625,6 +1705,14 @@ ${handle}`.toLowerCase();
     "settings.popup.title": "推文详情",
     "settings.popup.openOriginal": "在 X 打开详情",
     "settings.popup.close": "关闭",
+    "settings.popup.comments": "评论",
+    "settings.popup.commentsLoading": "正在加载评论…",
+    "settings.popup.commentsError": "评论加载失败，请在 X 打开查看",
+    "settings.popup.commentsEmpty": "暂无评论",
+    "settings.popup.commentsLoadMore": "加载更多评论",
+    "settings.popup.commentsCountReplies": "回复",
+    "settings.popup.commentsCountRetweets": "转推",
+    "settings.popup.commentsCountLikes": "喜欢",
     "settings.section.screenshot": "帖子截图",
     "settings.section.posts": "本地记录",
     "settings.section.layout": "布局调节",
@@ -1809,6 +1897,14 @@ ${handle}`.toLowerCase();
     "settings.popup.title": "Tweet",
     "settings.popup.openOriginal": "Open in X",
     "settings.popup.close": "Close",
+    "settings.popup.comments": "Replies",
+    "settings.popup.commentsLoading": "Loading replies…",
+    "settings.popup.commentsError": "Replies failed to load — open in X",
+    "settings.popup.commentsEmpty": "No replies yet",
+    "settings.popup.commentsLoadMore": "Load more replies",
+    "settings.popup.commentsCountReplies": "Replies",
+    "settings.popup.commentsCountRetweets": "Reposts",
+    "settings.popup.commentsCountLikes": "Likes",
     "settings.section.screenshot": "Screenshots",
     "settings.section.posts": "Local records",
     "settings.section.layout": "Layout",
@@ -6207,6 +6303,351 @@ ${handle}`.toLowerCase();
     );
   }
 
+  // src/features/tweetReplies.ts
+  var BEARER = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs=1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
+  var FALLBACK_QUERY_ID = "dQDdKtt882nl-Km98FJGSQ";
+  var PLACEHOLDER_URL = "https://raw.githubusercontent.com/fa0311/twitter-openapi/main/src/config/placeholder.json";
+  var FEATURES = {
+    rweb_video_screen_enabled: false,
+    rweb_cashtags_enabled: true,
+    profile_label_improvements_pcf_label_in_post_enabled: true,
+    responsive_web_profile_redirect_enabled: true,
+    rweb_tipjar_consumption_enabled: false,
+    verified_phone_label_enabled: false,
+    creator_subscriptions_tweet_preview_api_enabled: true,
+    responsive_web_graphql_timeline_navigation_enabled: true,
+    premium_content_api_read_enabled: false,
+    communities_web_enable_tweet_community_results_fetch: true,
+    c9s_tweet_anatomy_moderator_badge_enabled: true,
+    responsive_web_grok_analyze_button_fetch_trends_enabled: false,
+    responsive_web_grok_analyze_post_followups_enabled: true,
+    rweb_cashtags_composer_attachment_enabled: true,
+    responsive_web_jetfuel_frame: true,
+    rweb_sports_post_context_enabled: true,
+    x_elections_post_context_enabled: true,
+    responsive_web_grok_share_attachment_enabled: true,
+    responsive_web_grok_annotations_enabled: true,
+    articles_preview_enabled: true,
+    responsive_web_edit_tweet_api_enabled: true,
+    rweb_conversational_replies_downvote_enabled: false,
+    graphql_is_translatable_rweb_tweet_is_translatable_enabled: true,
+    view_counts_everywhere_api_enabled: true,
+    longform_notetweets_consumption_enabled: true,
+    responsive_web_twitter_article_tweet_consumption_enabled: true,
+    content_disclosure_indicator_enabled: true,
+    content_disclosure_ai_generated_indicator_enabled: true,
+    responsive_web_grok_show_grok_translated_post: true,
+    responsive_web_grok_analysis_button_from_backend: true,
+    post_ctas_fetch_enabled: true,
+    freedom_of_speech_not_reach_fetch_enabled: true,
+    standardized_nudges_misinfo: true,
+    tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled: true,
+    longform_notetweets_rich_text_read_enabled: true,
+    longform_notetweets_inline_media_enabled: false,
+    responsive_web_nested_quote_preview_enabled: true,
+    responsive_web_grok_image_annotation_enabled: true,
+    responsive_web_grok_imagine_annotation_enabled: true,
+    responsive_web_made_on_x_label_enabled: false,
+    responsive_web_grok_community_note_auto_translation_is_enabled: true,
+    responsive_web_enhance_cards_enabled: false
+  };
+  var FIELD_TOGGLES = {
+    withPayments: false,
+    withDmBlocks: false,
+    withArticleRichContentState: true,
+    withArticlePlainText: false,
+    withArticleSummaryText: true,
+    withArticleVoiceOver: true,
+    withGrokAnalyze: false,
+    withDisallowedReplyControls: false
+  };
+  var FALLBACK_VARIABLES = {
+    with_rux_injections: false,
+    rankingMode: "Relevance",
+    includePromotedContent: false,
+    withCommunity: true,
+    withQuickPromoteEligibilityTweetFields: true,
+    withBirdwatchNotes: true,
+    withVoice: true
+  };
+  var cachedOp = null;
+  var repliesCache = /* @__PURE__ */ new Map();
+  function getCt0() {
+    const m = document.cookie.split(";").map((c) => c.trim()).find((c) => c.startsWith("ct0="));
+    return m ? m.slice(4) : null;
+  }
+  function parseTemplate(jsonEscaped) {
+    const attempts = [
+      () => JSON.parse(jsonEscaped),
+      () => JSON.parse(jsonEscaped.replace(/\\"/g, '"')),
+      () => JSON.parse(JSON.parse('"' + jsonEscaped + '"')),
+      () => JSON.parse(
+        JSON.parse(
+          '"' + jsonEscaped.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"'
+        )
+      )
+    ];
+    for (const attempt of attempts) {
+      try {
+        const v = attempt();
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          return v;
+        }
+      } catch {
+      }
+    }
+    return null;
+  }
+  function extractOperationFromHtml(html) {
+    const re = /key:"([A-Za-z0-9_-]+)\{/g;
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const qid = m[1];
+      const braceStart = m.index + m[0].length - 1;
+      let depth = 0;
+      let i2 = braceStart;
+      let inStr = false;
+      let esc = false;
+      for (; i2 < html.length; i2++) {
+        const ch = html[i2];
+        if (esc) {
+          esc = false;
+          continue;
+        }
+        if (ch === "\\") {
+          esc = true;
+          continue;
+        }
+        if (ch === '"') {
+          inStr = !inStr;
+          continue;
+        }
+        if (inStr) continue;
+        if (ch === "{") depth++;
+        else if (ch === "}") {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+      if (depth !== 0) continue;
+      const jsonEscaped = html.slice(braceStart, i2 + 1);
+      const after = html.slice(i2 + 1, i2 + 24);
+      if (!after.startsWith('",name:"TweetDetail"')) continue;
+      const template = parseTemplate(jsonEscaped);
+      if (template) return { queryId: qid, template };
+    }
+    return null;
+  }
+  async function discoverTweetDetail(tweetId) {
+    if (cachedOp) return cachedOp;
+    try {
+      const res = await fetch(`https://x.com/i/web/status/${tweetId}`, {
+        credentials: "include"
+      });
+      if (res.ok) {
+        const html = await res.text();
+        const rec2 = extractOperationFromHtml(html);
+        if (rec2) {
+          cachedOp = rec2;
+          return rec2;
+        }
+      }
+    } catch {
+    }
+    try {
+      const res = await fetch(PLACEHOLDER_URL);
+      const json = await res.json();
+      const qid = json?.TweetDetail?.queryId;
+      if (qid) {
+        const rec2 = {
+          queryId: qid,
+          template: { ...FALLBACK_VARIABLES }
+        };
+        cachedOp = rec2;
+        return rec2;
+      }
+    } catch {
+    }
+    const rec = {
+      queryId: FALLBACK_QUERY_ID,
+      template: { ...FALLBACK_VARIABLES }
+    };
+    cachedOp = rec;
+    return rec;
+  }
+  function parseTweetResult(result) {
+    if (!result || typeof result !== "object") return null;
+    const r = result;
+    const tw = r.tweet || r;
+    if (tw.__typename === "TweetTombstone") return null;
+    const restId = tw.rest_id;
+    if (!restId) return null;
+    const legacy = tw.legacy || {};
+    const details = tw.details || {};
+    const counts = tw.counts || {};
+    const userResult = tw.core?.user_results?.result;
+    const userCore = userResult?.core || {};
+    const userLegacy = userResult?.legacy || {};
+    const noteText = tw.note_tweet?.note_tweet_results?.result?.text;
+    const replyTo = tw.reply_to_results;
+    const avatar = userResult?.avatar || userLegacy.profile_image_url_https || "";
+    return {
+      id: restId,
+      author: userCore.screen_name || userLegacy.screen_name || "",
+      authorName: userCore.name || userLegacy.name || "",
+      avatarUrl: avatar,
+      text: noteText || details.full_text || legacy.full_text || "",
+      createdAtMs: details.created_at_ms ?? (typeof legacy.created_at === "string" ? Date.parse(legacy.created_at) : null),
+      likes: counts.favorite_count ?? legacy.favorite_count,
+      retweets: counts.retweet_count ?? legacy.retweet_count,
+      replies: counts.reply_count ?? legacy.reply_count,
+      inReplyTo: replyTo?.rest_id || legacy.in_reply_to_status_id_str || null
+    };
+  }
+  function extractReplies(data, focalTweetId) {
+    const replies = [];
+    let nextCursor = null;
+    const root2 = data || {};
+    const conv = root2.threaded_conversation_with_injections_v2;
+    const instructions = conv?.instructions || root2.tweetResult?.result?.timeline?.instructions || [];
+    let seenFocal = false;
+    const seen2 = /* @__PURE__ */ new Set();
+    const collect = (result) => {
+      const tw = parseTweetResult(result);
+      if (!tw || seen2.has(tw.id)) return;
+      seen2.add(tw.id);
+      if (tw.id === focalTweetId) {
+        seenFocal = true;
+        return;
+      }
+      if (!seenFocal) return;
+      replies.push(tw);
+    };
+    for (const inst of instructions) {
+      if (inst.type === "TimelinePinEntry") {
+        const entry = inst.entry;
+        const content = entry?.content;
+        const itemContent = content?.itemContent;
+        if (itemContent?.tweet_results) {
+          collect(itemContent.tweet_results.result);
+        }
+        continue;
+      }
+      if (inst.type !== "TimelineAddEntries") continue;
+      const entries = inst.entries || [];
+      for (const entry of entries) {
+        const entryId = entry.entryId || "";
+        const content = entry.content || {};
+        if (entryId.startsWith("cursor-bottom-") || entryId.startsWith("cursor-showMore-") || content.entryType === "TimelineTimelineCursor") {
+          const cursorType = content.cursorType;
+          if (cursorType === "Bottom" || cursorType === "ShowMore" || entryId.startsWith("cursor-")) {
+            const v = content.value;
+            if (v) nextCursor = v;
+          }
+          continue;
+        }
+        const itemContent = content.itemContent;
+        if (itemContent?.tweet_results) {
+          collect(itemContent.tweet_results.result);
+          continue;
+        }
+        const items = content.items;
+        if (items) {
+          for (const item of items) {
+            const itemContent2 = item.item?.itemContent;
+            if (itemContent2?.tweet_results) {
+              collect(itemContent2.tweet_results.result);
+            }
+          }
+        }
+      }
+    }
+    return { replies, nextCursor };
+  }
+  async function callTweetDetail(op, tweetId, cursor) {
+    const ct0 = getCt0();
+    if (!ct0) throw new Error("Not logged into x.com (no ct0 cookie)");
+    const variables = {
+      ...op.template,
+      focalTweetId: tweetId
+    };
+    if (cursor) variables.cursor = cursor;
+    const url = "https://x.com/i/api/graphql/" + op.queryId + "/TweetDetail?variables=" + encodeURIComponent(JSON.stringify(variables)) + "&features=" + encodeURIComponent(JSON.stringify(FEATURES)) + "&fieldToggles=" + encodeURIComponent(JSON.stringify(FIELD_TOGGLES));
+    const res = await fetch(url, {
+      headers: {
+        Authorization: "Bearer " + BEARER,
+        "X-Csrf-Token": ct0,
+        "X-Twitter-Auth-Type": "OAuth2Session",
+        "X-Twitter-Active-User": "yes"
+      },
+      credentials: "include"
+    });
+    if (res.status === 404) {
+      const post = await fetch(
+        "https://x.com/i/api/graphql/" + op.queryId + "/TweetDetail",
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + BEARER,
+            "X-Csrf-Token": ct0,
+            "X-Twitter-Auth-Type": "OAuth2Session",
+            "X-Twitter-Active-User": "yes",
+            "Content-Type": "application/json"
+          },
+          credentials: "include",
+          body: JSON.stringify({
+            queryId: op.queryId,
+            variables,
+            features: FEATURES,
+            fieldToggles: FIELD_TOGGLES
+          })
+        }
+      );
+      if (!post.ok) throw new Error("HTTP " + post.status);
+      return await post.json();
+    }
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return await res.json();
+  }
+  async function fetchTweetReplies(tweetId, cursor) {
+    if (!cursor) {
+      const cached = repliesCache.get(tweetId);
+      if (cached) return cached;
+    }
+    const op = await discoverTweetDetail(tweetId);
+    let data;
+    try {
+      data = await callTweetDetail(op, tweetId, cursor);
+    } catch (err2) {
+      const msg = err2 instanceof Error ? err2.message : "";
+      if (msg.includes("404") || msg.includes("422")) {
+        cachedOp = null;
+        const fresh = await discoverTweetDetail(tweetId);
+        data = await callTweetDetail(fresh, tweetId, cursor);
+      } else {
+        throw err2;
+      }
+    }
+    const page = extractReplies(
+      data?.data ?? data,
+      tweetId
+    );
+    if (!cursor) {
+      repliesCache.set(tweetId, page);
+    } else if (repliesCache.has(tweetId)) {
+      const prev = repliesCache.get(tweetId);
+      const merged = {
+        replies: [...prev.replies, ...page.replies],
+        nextCursor: page.nextCursor
+      };
+      repliesCache.set(tweetId, merged);
+    }
+    return page;
+  }
+  function clearRepliesCache(tweetId) {
+    repliesCache.delete(tweetId);
+  }
+
   // src/ui/tweetPopup.ts
   var tpOverlay = null;
   var tpModal = null;
@@ -6284,15 +6725,141 @@ ${handle}`.toLowerCase();
     } catch {
     }
     tpBody.replaceChildren();
-    if (expandShowMore(article)) {
-      window.setTimeout(() => {
-        if (tpBody) cloneArticleIntoPopup(article, tpBody);
-        if (tpOverlay) tpOverlay.hidden = false;
-      }, 120);
-    } else {
+    const show2 = () => {
+      if (!tpBody || !tpOverlay) return;
       cloneArticleIntoPopup(article, tpBody);
+      attachComments(article, tpBody);
       tpOverlay.hidden = false;
+    };
+    if (expandShowMore(article)) {
+      window.setTimeout(show2, 120);
+    } else {
+      show2();
     }
+  }
+  function attachComments(article, body2) {
+    const id = tweetIdOf(article);
+    const comments = document.createElement("div");
+    comments.className = "omx-tp-comments";
+    const title = document.createElement("div");
+    title.className = "omx-tp-comments-title";
+    title.textContent = t("settings.popup.comments");
+    comments.appendChild(title);
+    const list = document.createElement("div");
+    list.className = "omx-tp-comments-list";
+    comments.appendChild(list);
+    const note = document.createElement("div");
+    note.className = "omx-tp-comments-note";
+    note.textContent = t("settings.popup.commentsLoading");
+    comments.appendChild(note);
+    body2.appendChild(comments);
+    if (!id) {
+      note.textContent = t("settings.popup.commentsError");
+      return;
+    }
+    let cursor = null;
+    let loading = false;
+    const loadMoreBtn = document.createElement("button");
+    loadMoreBtn.type = "button";
+    loadMoreBtn.className = "omx-tp-comments-more";
+    loadMoreBtn.textContent = t("settings.popup.commentsLoadMore");
+    loadMoreBtn.addEventListener("click", () => {
+      if (loading || !cursor) return;
+      loading = true;
+      loadMoreBtn.disabled = true;
+      loadMoreBtn.textContent = t("settings.popup.commentsLoading");
+      fetchTweetReplies(id, cursor).then((page) => {
+        loading = false;
+        cursor = page.nextCursor;
+        for (const reply of page.replies) list.appendChild(renderReply(reply));
+        if (cursor) {
+          loadMoreBtn.disabled = false;
+          loadMoreBtn.textContent = t("settings.popup.commentsLoadMore");
+        } else {
+          loadMoreBtn.remove();
+        }
+      }).catch(() => {
+        loading = false;
+        loadMoreBtn.disabled = false;
+        loadMoreBtn.textContent = t("settings.popup.commentsLoadMore");
+        note.textContent = t("settings.popup.commentsError");
+      });
+    });
+    fetchTweetReplies(id).then((page) => {
+      note.remove();
+      cursor = page.nextCursor;
+      if (page.replies.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "omx-tp-comments-note";
+        empty.textContent = t("settings.popup.commentsEmpty");
+        comments.appendChild(empty);
+        return;
+      }
+      for (const reply of page.replies) list.appendChild(renderReply(reply));
+      if (cursor) comments.appendChild(loadMoreBtn);
+    }).catch(() => {
+      clearRepliesCache(id);
+      note.textContent = t("settings.popup.commentsError");
+    });
+  }
+  function renderReply(reply) {
+    const link = document.createElement("a");
+    link.className = "omx-tp-comment";
+    link.href = `https://x.com/${reply.author}/status/${reply.id}`;
+    link.target = "_blank";
+    link.rel = "noopener";
+    if (reply.avatarUrl) {
+      const avatar = document.createElement("img");
+      avatar.className = "omx-tp-comment-avatar";
+      avatar.src = reply.avatarUrl;
+      avatar.alt = "";
+      avatar.loading = "lazy";
+      link.appendChild(avatar);
+    }
+    const main = document.createElement("div");
+    main.className = "omx-tp-comment-main";
+    const head = document.createElement("div");
+    head.className = "omx-tp-comment-head";
+    const name = document.createElement("span");
+    name.className = "omx-tp-comment-name";
+    name.textContent = reply.authorName || reply.author;
+    head.appendChild(name);
+    const handle = document.createElement("span");
+    handle.className = "omx-tp-comment-handle";
+    handle.textContent = reply.author ? `@${reply.author}` : "";
+    head.appendChild(handle);
+    if (reply.createdAtMs) {
+      const time = document.createElement("span");
+      time.className = "omx-tp-comment-time";
+      time.textContent = formatRelativeTime(reply.createdAtMs);
+      head.appendChild(time);
+    }
+    main.appendChild(head);
+    const text = document.createElement("div");
+    text.className = "omx-tp-comment-text";
+    text.textContent = reply.text;
+    main.appendChild(text);
+    const counts = [
+      [t("settings.popup.commentsCountReplies"), reply.replies],
+      [t("settings.popup.commentsCountRetweets"), reply.retweets],
+      [t("settings.popup.commentsCountLikes"), reply.likes]
+    ];
+    const meta = document.createElement("div");
+    meta.className = "omx-tp-comment-meta";
+    for (const [label, value] of counts) {
+      if (typeof value !== "number") continue;
+      const span = document.createElement("span");
+      span.textContent = `${label} ${formatCount(value)}`;
+      meta.appendChild(span);
+    }
+    if (meta.childElementCount > 0) main.appendChild(meta);
+    link.appendChild(main);
+    return link;
+  }
+  function formatCount(n) {
+    if (n >= 1e4) return `${(n / 1e4).toFixed(1)}万`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+    return String(n);
   }
   function cloneArticleIntoPopup(article, body2) {
     const clone = article.cloneNode(true);

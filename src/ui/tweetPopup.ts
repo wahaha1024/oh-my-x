@@ -1,11 +1,19 @@
 import { getSettings } from '../core/config';
 import { t } from '../core/i18n';
+import { formatRelativeTime } from '../core/utils';
 import { handleOf, tweetIdOf } from '../features/filter';
+import {
+  clearRepliesCache,
+  fetchTweetReplies,
+  type ReplyTweet,
+} from '../features/tweetReplies';
 
 // Minimal tweet popup (MVP): click a tweet's body to view the tweet
 // in place, without navigating away. The main tweet is cloned from
-// the timeline DOM (no API call); replies and write actions are a
-// later stage, so the footer offers "Open in X". Cloned buttons are
+// the timeline DOM (no API call); replies are fetched on demand via
+// X's internal GraphQL TweetDetail API and rendered by the script
+// (see src/features/tweetReplies.ts). Write actions are a later
+// stage, so the footer offers "Open in X". Cloned buttons are
 // inert (React never wires them up outside its root), so the action
 // bar is made non-interactive via CSS. Long tweets are auto-expanded
 // ("显示更多") before cloning so the popup shows the full text.
@@ -104,15 +112,155 @@ function openTweetPopup(article: Element): void {
   // "显示更多" button in the timeline copy first, then clone once
   // the expanded text is in the DOM. If there is no such button,
   // clone immediately.
-  if (expandShowMore(article)) {
-    window.setTimeout(() => {
-      if (tpBody) cloneArticleIntoPopup(article, tpBody);
-      if (tpOverlay) tpOverlay.hidden = false;
-    }, 120);
-  } else {
+  const show = (): void => {
+    if (!tpBody || !tpOverlay) return;
     cloneArticleIntoPopup(article, tpBody);
+    attachComments(article, tpBody);
     tpOverlay.hidden = false;
+  };
+  if (expandShowMore(article)) {
+    window.setTimeout(show, 120);
+  } else {
+    show();
   }
+}
+
+// Comments (API): fetch the tweet's replies via TweetDetail and
+// render them below the cloned tweet. Fetched only when the popup
+// opens; page 1 is cached per tweet id. Any failure degrades to the
+// footer "Open in X" link (the note says so); nothing is retried
+// aggressively.
+function attachComments(article: Element, body: HTMLElement): void {
+  const id = tweetIdOf(article);
+  const comments = document.createElement('div');
+  comments.className = 'omx-tp-comments';
+  const title = document.createElement('div');
+  title.className = 'omx-tp-comments-title';
+  title.textContent = t('settings.popup.comments');
+  comments.appendChild(title);
+  const list = document.createElement('div');
+  list.className = 'omx-tp-comments-list';
+  comments.appendChild(list);
+  const note = document.createElement('div');
+  note.className = 'omx-tp-comments-note';
+  note.textContent = t('settings.popup.commentsLoading');
+  comments.appendChild(note);
+  body.appendChild(comments);
+  if (!id) {
+    note.textContent = t('settings.popup.commentsError');
+    return;
+  }
+  let cursor: string | null = null;
+  let loading = false;
+  const loadMoreBtn = document.createElement('button');
+  loadMoreBtn.type = 'button';
+  loadMoreBtn.className = 'omx-tp-comments-more';
+  loadMoreBtn.textContent = t('settings.popup.commentsLoadMore');
+  loadMoreBtn.addEventListener('click', () => {
+    if (loading || !cursor) return;
+    loading = true;
+    loadMoreBtn.disabled = true;
+    loadMoreBtn.textContent = t('settings.popup.commentsLoading');
+    fetchTweetReplies(id, cursor)
+      .then((page) => {
+        loading = false;
+        cursor = page.nextCursor;
+        for (const reply of page.replies) list.appendChild(renderReply(reply));
+        if (cursor) {
+          loadMoreBtn.disabled = false;
+          loadMoreBtn.textContent = t('settings.popup.commentsLoadMore');
+        } else {
+          loadMoreBtn.remove();
+        }
+      })
+      .catch(() => {
+        loading = false;
+        loadMoreBtn.disabled = false;
+        loadMoreBtn.textContent = t('settings.popup.commentsLoadMore');
+        note.textContent = t('settings.popup.commentsError');
+      });
+  });
+  fetchTweetReplies(id)
+    .then((page) => {
+      note.remove();
+      cursor = page.nextCursor;
+      if (page.replies.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'omx-tp-comments-note';
+        empty.textContent = t('settings.popup.commentsEmpty');
+        comments.appendChild(empty);
+        return;
+      }
+      for (const reply of page.replies) list.appendChild(renderReply(reply));
+      if (cursor) comments.appendChild(loadMoreBtn);
+    })
+    .catch(() => {
+      clearRepliesCache(id);
+      note.textContent = t('settings.popup.commentsError');
+    });
+}
+
+// Render one reply as a link to its status page (opens in a new
+// tab). All user text goes through textContent, never innerHTML.
+function renderReply(reply: ReplyTweet): HTMLElement {
+  const link = document.createElement('a');
+  link.className = 'omx-tp-comment';
+  link.href = `https://x.com/${reply.author}/status/${reply.id}`;
+  link.target = '_blank';
+  link.rel = 'noopener';
+  if (reply.avatarUrl) {
+    const avatar = document.createElement('img');
+    avatar.className = 'omx-tp-comment-avatar';
+    avatar.src = reply.avatarUrl;
+    avatar.alt = '';
+    avatar.loading = 'lazy';
+    link.appendChild(avatar);
+  }
+  const main = document.createElement('div');
+  main.className = 'omx-tp-comment-main';
+  const head = document.createElement('div');
+  head.className = 'omx-tp-comment-head';
+  const name = document.createElement('span');
+  name.className = 'omx-tp-comment-name';
+  name.textContent = reply.authorName || reply.author;
+  head.appendChild(name);
+  const handle = document.createElement('span');
+  handle.className = 'omx-tp-comment-handle';
+  handle.textContent = reply.author ? `@${reply.author}` : '';
+  head.appendChild(handle);
+  if (reply.createdAtMs) {
+    const time = document.createElement('span');
+    time.className = 'omx-tp-comment-time';
+    time.textContent = formatRelativeTime(reply.createdAtMs);
+    head.appendChild(time);
+  }
+  main.appendChild(head);
+  const text = document.createElement('div');
+  text.className = 'omx-tp-comment-text';
+  text.textContent = reply.text;
+  main.appendChild(text);
+  const counts: Array<[string, number | undefined]> = [
+    [t('settings.popup.commentsCountReplies'), reply.replies],
+    [t('settings.popup.commentsCountRetweets'), reply.retweets],
+    [t('settings.popup.commentsCountLikes'), reply.likes],
+  ];
+  const meta = document.createElement('div');
+  meta.className = 'omx-tp-comment-meta';
+  for (const [label, value] of counts) {
+    if (typeof value !== 'number') continue;
+    const span = document.createElement('span');
+    span.textContent = `${label} ${formatCount(value)}`;
+    meta.appendChild(span);
+  }
+  if (meta.childElementCount > 0) main.appendChild(meta);
+  link.appendChild(main);
+  return link;
+}
+
+function formatCount(n: number): string {
+  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
 }
 
 // Clone the article into the popup body. Cloned buttons are inert

@@ -363,6 +363,86 @@ const BASE_CSS = `
    wires them up inside the popup, so make them inert rather than
    letting users click dead buttons. */
 .omx-tp-body [role="group"] { pointer-events: none; }
+/* Comments (API, v0.9.11): replies fetched via TweetDetail and
+   rendered by the script — no iframe, X refuses to be framed. */
+.omx-tp-comments { border-top: 1px solid rgba(128, 128, 128, .35); flex: none; }
+.omx-tp-comments-title {
+  padding: 10px 14px 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.omx-tp-comments-list { display: flex; flex-direction: column; }
+.omx-tp-comments-note {
+  padding: 10px 14px;
+  font-size: 13px;
+  opacity: .7;
+}
+.omx-tp-comment {
+  display: flex;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid rgba(128, 128, 128, .18);
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.omx-tp-comment:hover { background: rgba(128, 128, 128, .08); }
+.omx-tp-comment-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  flex: none;
+  object-fit: cover;
+}
+.omx-tp-comment-main { flex: 1; min-width: 0; }
+.omx-tp-comment-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+.omx-tp-comment-name {
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.omx-tp-comment-handle,
+.omx-tp-comment-time {
+  opacity: .6;
+  white-space: nowrap;
+  flex: none;
+}
+.omx-tp-comment-text {
+  margin-top: 2px;
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.omx-tp-comment-meta {
+  display: flex;
+  gap: 14px;
+  margin-top: 6px;
+  font-size: 12px;
+  opacity: .6;
+}
+.omx-tp-comments-more {
+  display: block;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  border-top: 1px solid rgba(128, 128, 128, .18);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.omx-tp-comments-more:hover { background: rgba(128, 128, 128, .08); }
+.omx-tp-comments-more:disabled { opacity: .5; cursor: default; }
 .omx-tp-foot {
   display: flex;
   align-items: center;

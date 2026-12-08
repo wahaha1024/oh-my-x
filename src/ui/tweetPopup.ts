@@ -7,13 +7,16 @@ import { handleOf, tweetIdOf } from '../features/filter';
 // the timeline DOM (no API call); replies and write actions are a
 // later stage, so the footer offers "Open in X". Cloned buttons are
 // inert (React never wires them up outside its root), so the action
-// bar is made non-interactive via CSS.
+// bar is made non-interactive via CSS. Long tweets are auto-expanded
+// ("显示更多") before cloning so the popup shows the full text.
+// (v0.9.9 tried showing replies in a same-origin iframe, but X
+// refuses to be framed — the frame only renders Chrome's "refused
+// to connect" page — so the iframe was removed in v0.9.10.)
 let tpOverlay: HTMLElement | null = null;
 let tpModal: HTMLElement | null = null;
 let tpBody: HTMLElement | null = null;
 let tpTitle: HTMLElement | null = null;
 let tpOpenBtn: HTMLAnchorElement | null = null;
-let tpFrameObs: MutationObserver | null = null;
 
 function ensureTweetPopup(): void {
   if (tpOverlay) return;
@@ -96,75 +99,55 @@ function openTweetPopup(article: Element): void {
     /* ignore */
   }
   tpBody.replaceChildren();
-  const clone = article.cloneNode(true) as Element;
-  clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
-  tpBody.appendChild(clone);
-  // Phase 2: comments. The status page is embedded in a same-origin
-  // iframe; X renders the replies itself, so no GraphQL queryId or
-  // transaction id is needed. X allows same-origin framing
-  // (X-Frame-Options: SAMEORIGIN, frame-ancestors 'self' x.com).
-  const comments = document.createElement('div');
-  comments.className = 'omx-tp-comments';
-  const commentsTitle = document.createElement('div');
-  commentsTitle.className = 'omx-tp-comments-title';
-  commentsTitle.textContent = t('settings.popup.comments');
-  comments.appendChild(commentsTitle);
-  const note = document.createElement('div');
-  note.className = 'omx-tp-comments-note';
-  note.textContent = t('settings.popup.commentsLoading');
-  comments.appendChild(note);
-  const frame = document.createElement('iframe');
-  frame.className = 'omx-tp-comments-frame';
-  frame.src = statusUrl;
-  frame.setAttribute('title', t('settings.popup.comments'));
-  frame.addEventListener('load', () => {
-    note.remove();
-    injectFrameChromeHider(frame);
-  });
-  frame.addEventListener('error', () => {
-    note.textContent = t('settings.popup.commentsError');
-  });
-  comments.appendChild(frame);
-  tpBody.appendChild(comments);
-  tpOverlay.hidden = false;
-}
-
-// Hide X's own chrome (left nav, right sidebar, top bar) inside the
-// embedded status page, so only the tweet + replies show. Same-origin
-// (x.com) so the userscript can reach the frame document. Re-applied
-// on mutation because X renders the page in stages.
-const FRAME_HIDE_CSS = [
-  'header[role="banner"] { display: none !important; }',
-  '[data-testid="sidebarColumn"] { display: none !important; }',
-  '[data-testid="TopNavBar"] { display: none !important; }',
-].join('\n');
-
-function injectFrameChromeHider(frame: HTMLIFrameElement): void {
-  try {
-    const doc = frame.contentDocument;
-    if (!doc) return;
-    const apply = (): void => {
-      try {
-        if (doc.getElementById('omx-frame-hide')) return;
-        const style = doc.createElement('style');
-        style.id = 'omx-frame-hide';
-        style.textContent = FRAME_HIDE_CSS;
-        (doc.head || doc.documentElement).appendChild(style);
-      } catch {
-        /* frame not ready yet */
-      }
-    };
-    apply();
-    if (tpFrameObs) tpFrameObs.disconnect();
-    tpFrameObs = new MutationObserver(() => apply());
-    tpFrameObs.observe(doc.documentElement, { childList: true, subtree: true });
-  } catch {
-    /* same-origin access denied; the frame still shows the page */
+  // Auto-expand "Show more": a long tweet's full text only exists
+  // after React re-renders the original article, so click the
+  // "显示更多" button in the timeline copy first, then clone once
+  // the expanded text is in the DOM. If there is no such button,
+  // clone immediately.
+  if (expandShowMore(article)) {
+    window.setTimeout(() => {
+      if (tpBody) cloneArticleIntoPopup(article, tpBody);
+      if (tpOverlay) tpOverlay.hidden = false;
+    }, 120);
+  } else {
+    cloneArticleIntoPopup(article, tpBody);
+    tpOverlay.hidden = false;
   }
 }
 
+// Clone the article into the popup body. Cloned buttons are inert
+// (React never wires them up outside its root), so the action bar is
+// made non-interactive via CSS.
+function cloneArticleIntoPopup(article: Element, body: HTMLElement): void {
+  const clone = article.cloneNode(true) as Element;
+  clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+  body.replaceChildren(clone);
+}
+
+// Find X's "显示更多" / "Show more" control inside the article and
+// click it. The full text is not in the DOM until React re-renders
+// after the click, so callers must wait a tick before cloning.
+// Returns true when a control was clicked.
+function expandShowMore(article: Element): boolean {
+  const all = article.querySelectorAll('*');
+  for (const el of all) {
+    // Leaf element whose whole text is exactly the label: the
+    // innermost span, not a parent that merely contains it.
+    if (el.children.length !== 0) continue;
+    const text = (el.textContent || '').trim();
+    if (text === '显示更多' || text === 'Show more') {
+      try {
+        (el as HTMLElement).click();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
 function closeTweetPopup(): void {
-  if (tpFrameObs) { tpFrameObs.disconnect(); tpFrameObs = null; }
   if (tpOverlay) tpOverlay.hidden = true;
   if (tpBody) tpBody.replaceChildren();
 }

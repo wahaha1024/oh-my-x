@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.13
+// @version      0.9.14
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1424,6 +1424,18 @@ ${handle}`.toLowerCase();
       background-size: contain !important;
       background-repeat: no-repeat !important;
       background-position: center !important;
+    }
+    /* The photo container must not paint its own background: with
+       contain the photo no longer fills its cell, so any background
+       colour X puts on the frame / photo / wrapper shows through as a
+       pale blue block around the image (and reads as a blue area on
+       hover). Transparent lets the page background show instead, so
+       the gap around a portrait photo is invisible rather than a
+       coloured slab. (v0.9.14) */
+    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    [data-testid="tweetPhoto"],
+    div:has(> [data-testid="tweetPhoto"]) {
+      background-color: transparent !important;
     }
     /* Max photo height: a photo taller than this share of the viewport
        is capped (short photos are untouched — max-height only binds
@@ -6755,7 +6767,7 @@ ${handle}`.toLowerCase();
       const m = (cs.backgroundColor || "").match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
       if (m && tpModal) {
         const glass = typeof CSS !== "undefined" && CSS.supports && CSS.supports("backdrop-filter", "blur(10px)");
-        tpModal.style.backgroundColor = `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${glass ? 0.6 : 1})`;
+        tpModal.style.backgroundColor = `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${glass ? 0.92 : 1})`;
         tpModal.style.color = cs.color || "";
       }
     } catch {

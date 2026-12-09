@@ -268,6 +268,45 @@ async function discoverTweetDetail(tweetId: string): Promise<OperationRecord> {
   return rec;
 }
 
+// Resolve a reply author's avatar URL. The Nov 2026 user object
+// moved the avatar to a top-level `avatar` field, but whether it is
+// a plain URL string or an object (e.g. { image_url }) was not
+// pinned down — and a non-string coerced into img.src renders as a
+// broken "[object Object]" image. So accept every plausible shape
+// and return '' when none yields a real URL (the renderer then
+// omits the <img> instead of showing a broken one).
+function userAvatarUrl(
+  userResult: Record<string, unknown> | undefined,
+): string {
+  if (!userResult) return '';
+  const pick = (v: unknown): string | null => {
+    if (typeof v === 'string' && v.startsWith('http')) return v;
+    return null;
+  };
+  const avatar = userResult.avatar;
+  if (typeof avatar === 'string') {
+    const u = pick(avatar);
+    if (u) return u;
+  } else if (avatar && typeof avatar === 'object') {
+    const a = avatar as Record<string, unknown>;
+    for (const key of [
+      'image_url',
+      'profile_image_url_https',
+      'profile_image_url',
+      'url',
+    ]) {
+      const u = pick(a[key]);
+      if (u) return u;
+    }
+  }
+  const legacy = (userResult.legacy as Record<string, unknown> | undefined) || {};
+  const fromLegacy = pick(legacy.profile_image_url_https);
+  if (fromLegacy) return fromLegacy;
+  const direct = pick(userResult.profile_image_url_https);
+  if (direct) return direct;
+  return '';
+}
+
 // Parse one tweet result object into a plain ReplyTweet. Prefers the
 // new (Nov 2026) details.*/counts.* locations, falls back to legacy.*.
 function parseTweetResult(result: unknown): ReplyTweet | null {
@@ -292,10 +331,7 @@ function parseTweetResult(result: unknown): ReplyTweet | null {
       | undefined
   )?.note_tweet_results?.result?.text;
   const replyTo = tw.reply_to_results as { rest_id?: string } | undefined;
-  const avatar =
-    (userResult?.avatar as string | undefined) ||
-    (userLegacy.profile_image_url_https as string | undefined) ||
-    '';
+  const avatar = userAvatarUrl(userResult);
   return {
     id: restId,
     author:

@@ -302,7 +302,7 @@ const BASE_CSS = `
 }
 .omx-tweet-popup[hidden] { display: none; }
 .omx-tp-modal {
-  width: 33.33vw;
+  width: 50vw;
   max-width: 92vw;
   height: 75vh;
   max-height: 75vh;

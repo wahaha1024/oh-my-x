@@ -991,6 +991,18 @@ export function applyLayout(layout: LayoutSettings): void {
       background-repeat: no-repeat !important;
       background-position: center !important;
     }
+    /* The photo container must not paint its own background: with
+       contain the photo no longer fills its cell, so any background
+       colour X puts on the frame / photo / wrapper shows through as a
+       pale blue block around the image (and reads as a blue area on
+       hover). Transparent lets the page background show instead, so
+       the gap around a portrait photo is invisible rather than a
+       coloured slab. (v0.9.14) */
+    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    [data-testid="tweetPhoto"],
+    div:has(> [data-testid="tweetPhoto"]) {
+      background-color: transparent !important;
+    }
     /* Max photo height: a photo taller than this share of the viewport
        is capped (short photos are untouched — max-height only binds
        when taller). The value comes from the "图片最大高度" setting

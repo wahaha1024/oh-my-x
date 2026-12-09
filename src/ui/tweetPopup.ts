@@ -91,16 +91,18 @@ function openTweetPopup(article: Element): void {
   // twice. The header is just the popup's title now.
   tpTitle.textContent = t('settings.popup.title');
   tpOpenBtn.href = statusUrl;
-  // Glass tint: reuse X's own theme background colour at 0.6 alpha
-  // (the CSS blur does the rest). Without backdrop-filter support,
-  // fall back to the solid colour so text stays readable.
+  // Glass tint: reuse X's own theme background colour at 0.92 alpha
+  // (the CSS blur does the rest). 0.6 was too see-through to read
+  // against; 0.92 keeps a hint of glass while the text stays
+  // readable. Without backdrop-filter support, fall back to the
+  // solid colour so text stays readable.
   try {
     const cs = getComputedStyle(document.body);
     const m = (cs.backgroundColor || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
     if (m && tpModal) {
       const glass =
         typeof CSS !== 'undefined' && CSS.supports && CSS.supports('backdrop-filter', 'blur(10px)');
-      tpModal.style.backgroundColor = `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${glass ? 0.6 : 1})`;
+      tpModal.style.backgroundColor = `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${glass ? 0.92 : 1})`;
       tpModal.style.color = cs.color || '';
     }
   } catch {

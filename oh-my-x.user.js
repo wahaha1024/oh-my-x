@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.12
+// @version      0.9.13
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1388,10 +1388,17 @@ ${handle}`.toLowerCase();
        value and the cover image crops the sides. Narrowing the
        spacer-owning frame shrinks width and height together.
        Multi-photo frames are excluded (JS tags them .omx-multi-photo):
-       narrowing a grid/carousel frame breaks its fixed-size cells. */
+       narrowing a grid/carousel frame breaks its fixed-size cells.
+       The cap is a max-width, not a width (v0.9.13): a percentage width
+       on this frame resolves against its containing block, which for a
+       portrait photo on a status page is a shrink-to-fit <a> whose own
+       width is decided by this frame — a circular dependency whose only
+       fixed point is 0, so the photo collapsed to width 0 and left a
+       blank 458px-tall gap (2026-12-09, Karl_13jh tweet). A max-width
+       only shrinks frames wider than the cap and leaves X's natural
+       width alone when it is already smaller, so it cannot collapse. */
     :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo) {
-      width: calc(var(--omx-image-scale) * 100%) !important;
-      max-width: 100% !important;
+      max-width: min(calc(var(--omx-image-scale) * 100%), 100%) !important;
       margin-inline: auto !important;
     }
     /* The direct parent of the photo no longer sets the width (it used

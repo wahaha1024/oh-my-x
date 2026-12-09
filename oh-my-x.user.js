@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.11
+// @version      0.9.12
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -746,7 +746,7 @@ ${handle}`.toLowerCase();
 }
 .omx-tweet-popup[hidden] { display: none; }
 .omx-tp-modal {
-  width: 33.33vw;
+  width: 50vw;
   max-width: 92vw;
   height: 75vh;
   max-height: 75vh;
@@ -6475,6 +6475,35 @@ ${handle}`.toLowerCase();
     cachedOp = rec;
     return rec;
   }
+  function userAvatarUrl(userResult) {
+    if (!userResult) return "";
+    const pick = (v) => {
+      if (typeof v === "string" && v.startsWith("http")) return v;
+      return null;
+    };
+    const avatar = userResult.avatar;
+    if (typeof avatar === "string") {
+      const u = pick(avatar);
+      if (u) return u;
+    } else if (avatar && typeof avatar === "object") {
+      const a = avatar;
+      for (const key of [
+        "image_url",
+        "profile_image_url_https",
+        "profile_image_url",
+        "url"
+      ]) {
+        const u = pick(a[key]);
+        if (u) return u;
+      }
+    }
+    const legacy = userResult.legacy || {};
+    const fromLegacy = pick(legacy.profile_image_url_https);
+    if (fromLegacy) return fromLegacy;
+    const direct = pick(userResult.profile_image_url_https);
+    if (direct) return direct;
+    return "";
+  }
   function parseTweetResult(result) {
     if (!result || typeof result !== "object") return null;
     const r = result;
@@ -6490,7 +6519,7 @@ ${handle}`.toLowerCase();
     const userLegacy = userResult?.legacy || {};
     const noteText = tw.note_tweet?.note_tweet_results?.result?.text;
     const replyTo = tw.reply_to_results;
-    const avatar = userResult?.avatar || userLegacy.profile_image_url_https || "";
+    const avatar = userAvatarUrl(userResult);
     return {
       id: restId,
       author: userCore.screen_name || userLegacy.screen_name || "",

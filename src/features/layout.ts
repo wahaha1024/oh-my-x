@@ -4,13 +4,52 @@ import { throttle } from '../core/utils';
 import { classifyMediaFrames } from './mediaFrames';
 
 const ROOT_ATTR = 'data-omx-layout-root';
+const INNER_ATTR = 'data-omx-layout-inner';
+const PAGE_ATTR = 'data-omx-layout-page';
+
+/** Tag one element with an attribute, clearing the same attribute elsewhere. */
+function tagOnly(el: HTMLElement, attr: string): void {
+  for (const other of document.querySelectorAll<HTMLElement>(`[${attr}]`)) {
+    if (other !== el) other.removeAttribute(attr);
+  }
+  if (!el.hasAttribute(attr)) el.setAttribute(attr, '1');
+}
 
 /**
- * Tag the smallest ancestor that contains both the left nav and the timeline.
- * That element is X's three-column flex container; pinning it to the left edge
- * is what makes the left nav hug the viewport and the center column follow it.
+ * Tag the layout containers.
+ *
+ * Current X (xweb, 2026-12) is two nested grids, not the old flexbox
+ * shell, and the old data-testid anchors are gone:
+ *   page container (defines --x-main-column-width, max-width 1280px)
+ *     └─ outer grid  [data-omx-layout-root]   (left rail + inner grid)
+ *          ├─ left rail wrapper
+ *          └─ inner grid  [data-omx-layout-inner]  (main + aside)
+ *               ├─ <main>  (timeline, width = --x-main-column-width)
+ *               └─ <aside> (right sidebar)
+ * Tag all three so the layout CSS can drive the grid columns and the
+ * --x-main-column-width variable. Falls back to the old flexbox
+ * anchors (header[role=banner] + primaryColumn) when they exist.
  */
 function markLayoutRoot(): void {
+  const main = document.querySelector<HTMLElement>('main');
+  if (main) {
+    const inner = main.parentElement;
+    const outer = inner?.parentElement;
+    const page = outer?.parentElement;
+    if (
+      inner && outer && page &&
+      inner !== document.body && outer !== document.body && page !== document.body &&
+      inner !== document.documentElement && outer !== document.documentElement && page !== document.documentElement
+    ) {
+      tagOnly(outer, ROOT_ATTR);
+      tagOnly(inner, INNER_ATTR);
+      tagOnly(page, PAGE_ATTR);
+      return;
+    }
+  }
+
+  // Old X shell (flexbox): smallest ancestor holding both the left
+  // nav and the timeline. Kept as a fallback.
   const header = document.querySelector<HTMLElement>('header[role="banner"]');
   const primary = document.querySelector<HTMLElement>('[data-testid="primaryColumn"]');
   if (!header || !primary) return;
@@ -37,10 +76,7 @@ function markLayoutRoot(): void {
   }
 
   if (node === document.body || node === document.documentElement) return;
-  for (const el of document.querySelectorAll<HTMLElement>(`[${ROOT_ATTR}]`)) {
-    if (el !== node) el.removeAttribute(ROOT_ATTR);
-  }
-  if (!node.hasAttribute(ROOT_ATTR)) node.setAttribute(ROOT_ATTR, '1');
+  tagOnly(node, ROOT_ATTR);
 }
 
 export function startLayout(): void {

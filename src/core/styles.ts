@@ -739,162 +739,170 @@ export function applyLayout(layout: LayoutSettings): void {
       --omx-image-max-height: ${layout.imageMaxHeight}vh;
     }
 
-    /* The layout root is tagged by layout.ts: the smallest ancestor that holds
-       both the left nav and the timeline. */
+    /* The layout containers are tagged by layout.ts. Current X is two
+       nested grids, not the old flexbox shell:
+         page container  [data-omx-layout-page]  (defines
+           --x-main-column-width, overall max-width)
+           └─ outer grid  [data-omx-layout-root]  (left rail + inner grid)
+                └─ inner grid  [data-omx-layout-inner]  (main + aside)
+       Column widths are set with grid-template-columns, and the centre
+       width is also pushed into X's own --x-main-column-width variable
+       (main's max-width comes from it). */
+    [data-omx-layout-page] {
+      --x-main-column-width: var(--omx-center-width) !important;
+      max-width: calc(var(--omx-left-width) + var(--omx-center-width) + var(--omx-right-width)) !important;
+      margin-left: 0 !important;
+      margin-right: auto !important;
+    }
+    /* Centre alignment: the page container is mx-auto by X, so letting
+       both margins stay auto centres the whole three-column block. */
+    html[data-omx-align="center"] [data-omx-layout-page] {
+      margin-left: auto !important;
+      margin-right: auto !important;
+    }
+    /* Outer grid: left rail + inner grid. */
     [data-omx-layout-root] {
-      justify-content: flex-start !important;
-      align-items: flex-start !important;
+      grid-template-columns: var(--omx-left-width) minmax(0, 1fr) !important;
       max-width: 100vw !important;
       margin-left: 0 !important;
       margin-right: 0 !important;
     }
-    /* Centre alignment. The sidebar is positioned independently by X, so
-       justify:center only centres nav+timeline; pad the root instead so the
-       full three-column block is centred. */
-    html[data-omx-align="center"]:not([data-omx-hide-sidebar="1"]) [data-omx-layout-root] {
-      justify-content: flex-start !important;
-      padding-left: max(0px, calc((100vw - var(--omx-left-width) - var(--omx-center-width) - var(--omx-right-width)) / 2)) !important;
-    }
-    html[data-omx-align="center"][data-omx-hide-left="1"]:not([data-omx-hide-sidebar="1"]) [data-omx-layout-root] {
-      padding-left: max(0px, calc((100vw - var(--omx-center-width) - var(--omx-right-width)) / 2)) !important;
+    /* Inner grid: centre + right. */
+    [data-omx-layout-inner] {
+      grid-template-columns: var(--omx-center-width) var(--omx-right-width) !important;
+      min-width: 0 !important;
     }
 
-    /* Left navigation. */
-    header[role="banner"] {
-      flex: 0 0 var(--omx-left-width) !important;
+    /* Left rail: the outer grid's first child wraps the sticky nav.
+       Cap the wrapper chain so a narrow left width is not overflowed
+       by X's own 256px rail width. */
+    [data-omx-layout-root] > div:first-child,
+    [data-omx-layout-root] > div:first-child > div {
       width: var(--omx-left-width) !important;
       min-width: var(--omx-left-width) !important;
       max-width: var(--omx-left-width) !important;
     }
-    header[role="banner"] > div,
-    header[role="banner"] nav {
+    nav[aria-label="主要"] {
       width: var(--omx-left-width) !important;
       max-width: var(--omx-left-width) !important;
     }
 
-    /* Center column. */
-    main[role="main"] {
-      flex: 0 0 auto !important;
+    /* Center column: <main> is the timeline; override X's 600px cap
+       (its max-width comes from --x-main-column-width, set above). */
+    main {
       width: var(--omx-center-width) !important;
       min-width: 0 !important;
       max-width: var(--omx-center-width) !important;
     }
-    [data-testid="primaryColumn"] {
-      width: var(--omx-center-width) !important;
-      min-width: 0 !important;
-      max-width: var(--omx-center-width) !important;
-    }
-    /* Right sidebar. min-width:0 matters: without it the flex item's
-       automatic minimum size (its content, ~X's native 350px) keeps it
-       wider than the width set here, and the extra width pushes the
-       whole block past the viewport's right edge. */
-    [data-testid="sidebarColumn"] {
-      flex: 0 0 var(--omx-right-width) !important;
+    /* Right sidebar: <aside> is the only one on the page. min-width:0
+       matters: without it the grid item's automatic minimum size (its
+       content, ~X's native width) keeps it wider than the width set
+       here, and the extra width pushes the whole block past the
+       viewport's right edge. */
+    [data-omx-layout-inner] > aside {
       width: var(--omx-right-width) !important;
       min-width: 0 !important;
       max-width: var(--omx-right-width) !important;
     }
-    /* The sidebar's inner wrapper is X-native 350px wide too: capping
-       only the column leaves the content itself sticking out past the
+    /* The sidebar's inner wrapper is X-native wide too: capping only
+       the column leaves the content itself sticking out past the
        viewport edge, so the search box, trends and Follow buttons still
-       get clipped even when the column box is exactly 306px. Cap the
-       wrapper to the same width. */
-    [data-testid="sidebarColumn"] > div {
+       get clipped even when the column box is exactly the right width.
+       Cap the wrapper to the same width. */
+    [data-omx-layout-inner] > aside > div {
       width: var(--omx-right-width) !important;
       min-width: 0 !important;
       max-width: var(--omx-right-width) !important;
     }
-    /* v0.8.11 capped only the wrapper, but the sidebar cards themselves
-       (search, trends, follows) each carry X's native 350px width, so
-       they still overflow the wrapper and push the Follow buttons past
-       the viewport edge. Cap every descendant div to the column width. */
-    [data-testid="sidebarColumn"] div {
+    /* The sidebar cards themselves (search, trends, follows) each
+       carry X's native width, so they still overflow the wrapper and
+       push the Follow buttons past the viewport edge. Cap every
+       descendant div to the column width. */
+    [data-omx-layout-inner] > aside div {
       max-width: var(--omx-right-width) !important;
     }
 
-    /* Sidebar hidden: center grows, leaving a tunable gap on the right. */
-    html[data-omx-hide-sidebar="1"] [data-testid="sidebarColumn"] { display: none !important; }
-    html[data-omx-hide-sidebar="1"] main[role="main"] {
-      flex: 1 1 auto !important;
+    /* Sidebar hidden: centre grows, leaving a tunable gap on the right.
+       The inner grid becomes a single column; main takes the space. */
+    html[data-omx-hide-sidebar="1"] [data-omx-layout-inner] > aside { display: none !important; }
+    html[data-omx-hide-sidebar="1"] [data-omx-layout-inner] {
+      grid-template-columns: minmax(0, 1fr) !important;
+    }
+    html[data-omx-hide-sidebar="1"] main {
       width: auto !important;
       min-width: 0 !important;
-      max-width: calc(100% - var(--omx-left-width) - var(--omx-right-gap)) !important;
-    }
-    html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] {
-      width: 100% !important;
-      max-width: none !important;
+      max-width: calc(100vw - var(--omx-left-width) - var(--omx-right-gap)) !important;
     }
     /* 隐藏右栏时正文铺满主列，右侧只留 rightGap。
-       X 的 main 是列向 flex 且 align-items:flex-start，子元素只按内容自然宽度
-       排布，右侧会空出一段；强制拉伸到 main 全宽。 */
-    html[data-omx-hide-sidebar="1"] main[role="main"] > div {
+       X 的 main 是列向 flex，子元素只按内容自然宽度排布，右侧会空出
+       一段；强制拉伸到 main 全宽。 */
+    html[data-omx-hide-sidebar="1"] main > div {
       align-self: stretch !important;
       width: 100% !important;
       min-width: 0 !important;
     }
-    html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
+    html[data-omx-hide-sidebar="1"] main > div:first-child > div:last-child {
       max-width: none !important;
     }
     /* Same, located by content instead of position: on pages whose
-       primaryColumn has extra wrappers (History's title/tabs rows),
+       centre has extra wrappers (History's title/tabs rows),
        :last-child can point at the wrong div. The list container is
        the div holding the post cells. */
-    html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
+    html[data-omx-hide-sidebar="1"] main > div:first-child > div:has(article) {
       max-width: none !important;
     }
     /* Same, located by the section it holds: on History the 600px cap
        lives on the div directly above the tweet-list section, which
        neither selector above reaches (diagnosed live: the capped div
        is the one whose direct child is the section). */
-    html[data-omx-hide-sidebar="1"] [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
+    html[data-omx-hide-sidebar="1"] main div:has(> section:has(article)) {
       max-width: none !important;
     }
 
     /* Center fill: with both side columns shown, the middle column takes
        the remaining width between them instead of its fixed width.
-       The middle column must NOT grow past (viewport - left - right):
-       with max-width:none it took the sidebar's space too and pushed the
-       right column off-screen. And the post text needs an explicit
-       max-width:none here: without any cap rule of ours, X's own ~600px
-       feed cap takes over and the text sits centered in a wide column
-       with blank on both sides. */
-    html[data-omx-center-fill="1"] main[role="main"] {
-      flex: 1 1 auto !important;
+       The inner grid's first track becomes flexible; main must NOT be
+       capped by its fixed width, or it would sit centred in a wide
+       column with blank on both sides. */
+    html[data-omx-center-fill="1"] [data-omx-layout-inner] {
+      grid-template-columns: minmax(0, 1fr) var(--omx-right-width) !important;
+    }
+    html[data-omx-center-fill="1"] main {
       width: auto !important;
       min-width: 0 !important;
-      max-width: calc(100% - var(--omx-left-width) - var(--omx-right-width)) !important;
+      max-width: calc(100vw - var(--omx-left-width) - var(--omx-right-width)) !important;
     }
-    html[data-omx-center-fill="1"][data-omx-hide-left="1"] main[role="main"] {
-      max-width: calc(100% - var(--omx-right-width)) !important;
+    html[data-omx-center-fill="1"][data-omx-hide-left="1"] main {
+      max-width: calc(100vw - var(--omx-right-width)) !important;
     }
-    html[data-omx-center-fill="1"] [data-testid="primaryColumn"] {
-      width: 100% !important;
-      max-width: none !important;
-    }
-    html[data-omx-center-fill="1"] main[role="main"] > div {
+    html[data-omx-center-fill="1"] main > div {
       align-self: stretch !important;
       width: 100% !important;
       min-width: 0 !important;
     }
-    html[data-omx-center-fill="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
+    html[data-omx-center-fill="1"] main > div:first-child > div:last-child {
       max-width: none !important;
     }
     /* Located by content, see the hide-sidebar note above. */
-    html[data-omx-center-fill="1"] [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
+    html[data-omx-center-fill="1"] main > div:first-child > div:has(article) {
       max-width: none !important;
     }
     /* Same, located by the section it holds: on History the 600px cap
        lives on the div directly above the tweet-list section, which
        neither selector above reaches (diagnosed live: the capped div
        is the one whose direct child is the section). */
-    html[data-omx-center-fill="1"] [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
+    html[data-omx-center-fill="1"] main div:has(> section:has(article)) {
       max-width: none !important;
     }
 
-    /* Left nav hidden: center starts at the left edge. */
-    html[data-omx-hide-left="1"] header[role="banner"] { display: none !important; }
-    html[data-omx-hide-left="1"][data-omx-hide-sidebar="1"] main[role="main"] {
-      max-width: calc(100% - var(--omx-right-gap)) !important;
+    /* Left nav hidden: centre starts at the left edge. The outer grid
+       becomes a single column holding only the inner grid. */
+    html[data-omx-hide-left="1"] [data-omx-layout-root] > div:first-child { display: none !important; }
+    html[data-omx-hide-left="1"] [data-omx-layout-root] {
+      grid-template-columns: minmax(0, 1fr) !important;
+    }
+    html[data-omx-hide-left="1"][data-omx-hide-sidebar="1"] main {
+      max-width: calc(100vw - var(--omx-right-gap)) !important;
     }
 
     /* Full-width reading: both side columns are hidden (see the
@@ -903,34 +911,33 @@ export function applyLayout(layout: LayoutSettings): void {
        the rules above so it wins at equal specificity. */
     html[data-omx-full-width="1"] [data-omx-layout-root] {
       padding-left: 16px !important;
+      grid-template-columns: minmax(0, 1fr) !important;
     }
-    html[data-omx-full-width="1"] main[role="main"] {
-      flex: 1 1 auto !important;
+    html[data-omx-full-width="1"] [data-omx-layout-inner] {
+      grid-template-columns: minmax(0, 1fr) !important;
+    }
+    html[data-omx-full-width="1"] main {
       width: auto !important;
       min-width: 0 !important;
       max-width: calc(100vw - 32px) !important;
     }
-    html[data-omx-full-width="1"] [data-testid="primaryColumn"] {
-      width: 100% !important;
-      max-width: none !important;
-    }
-    html[data-omx-full-width="1"] main[role="main"] > div {
+    html[data-omx-full-width="1"] main > div {
       align-self: stretch !important;
       width: 100% !important;
       min-width: 0 !important;
     }
-    html[data-omx-full-width="1"] [data-testid="primaryColumn"] > div:first-child > div:last-child {
+    html[data-omx-full-width="1"] main > div:first-child > div:last-child {
       max-width: none !important;
     }
     /* Located by content, see the hide-sidebar note above. */
-    html[data-omx-full-width="1"] [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
+    html[data-omx-full-width="1"] main > div:first-child > div:has(article) {
       max-width: none !important;
     }
     /* Same, located by the section it holds: on History the 600px cap
        lives on the div directly above the tweet-list section, which
        neither selector above reaches (diagnosed live: the capped div
        is the one whose direct child is the section). */
-    html[data-omx-full-width="1"] [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
+    html[data-omx-full-width="1"] main div:has(> section:has(article)) {
       max-width: none !important;
     }
 

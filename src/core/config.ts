@@ -71,7 +71,7 @@ export const DEFAULT_SETTINGS: Settings = {
     scale: 2,
   },
   posts: {
-    enabled: true,
+    enabled: false,
     maxRecords: 5000,
     autoCleanDays: 30,
     recordDetailPage: false,
@@ -166,6 +166,13 @@ export function getSettings(): Settings {
   // themselves keeps their choice (their stored value wins).
   if (!isObject(stored) || !isObject(stored.layout) || !('fullWidth' in stored.layout)) {
     cache.layout = { ...cache.layout, fullWidth: false };
+  }
+  // v0.9.15 makes "记录浏览过的帖子" opt-in: the old default was
+  // on, so a stored true came from that default rather than an
+  // explicit choice, and recording stops. Anyone who wants it can
+  // turn the switch back on in Settings.
+  if (cache.posts.enabled) {
+    cache.posts = { ...cache.posts, enabled: false };
   }
   return cache;
 }

@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.15
+// @version      0.9.16
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -35,8 +35,8 @@
 (() => {
   // src/core/config.ts
   var STORAGE_KEY = "ohmyx.settings.v1";
-  var DEFAULT_LAYOUT_WIDTHS = { leftWidth: 264, centerWidth: 655, rightWidth: 306, contentWidth: 655 };
-  var OLD_LAYOUT_WIDTHS = { leftWidth: 275, centerWidth: 600, rightWidth: 350, contentWidth: 600 };
+  var DEFAULT_LAYOUT_PCTS = { leftPct: 22, centerPct: 53, rightPct: 25 };
+  var OLD_LAYOUT_PCTS = { leftPct: 22, centerPct: 49, rightPct: 29 };
   var DEFAULT_SETTINGS = {
     enabled: true,
     theme: "auto",
@@ -107,10 +107,9 @@
       enabled: false,
       fullWidth: false,
       centerFill: true,
-      leftWidth: 264,
-      rightWidth: 306,
-      centerWidth: 655,
-      contentWidth: 655,
+      leftPct: 22,
+      centerPct: 53,
+      rightPct: 25,
       imageScale: 0.5,
       imageMaxHeight: 50,
       hideSidebar: false,
@@ -153,10 +152,19 @@
       stored = void 0;
     }
     cache = merge(DEFAULT_SETTINGS, stored);
+    const storedLayout = isObject(stored) && isObject(stored.layout) ? stored.layout : null;
+    if (storedLayout && typeof storedLayout.leftWidth === "number" && typeof storedLayout.centerWidth === "number" && typeof storedLayout.rightWidth === "number" && !("leftPct" in storedLayout) && !("centerPct" in storedLayout) && !("rightPct" in storedLayout)) {
+      const total = storedLayout.leftWidth + storedLayout.centerWidth + storedLayout.rightWidth;
+      if (total > 0) {
+        const leftPct = Math.round(storedLayout.leftWidth / total * 100);
+        const centerPct = Math.round(storedLayout.centerWidth / total * 100);
+        cache.layout = { ...cache.layout, leftPct, centerPct, rightPct: 100 - leftPct - centerPct };
+      }
+    }
     const l = cache.layout;
-    if (l.leftWidth === OLD_LAYOUT_WIDTHS.leftWidth && l.centerWidth === OLD_LAYOUT_WIDTHS.centerWidth && l.rightWidth === OLD_LAYOUT_WIDTHS.rightWidth && l.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth && cache.reading.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth) {
-      cache.layout = { ...l, ...DEFAULT_LAYOUT_WIDTHS };
-      cache.reading = { ...cache.reading, contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth };
+    if (l.leftPct === OLD_LAYOUT_PCTS.leftPct && l.centerPct === OLD_LAYOUT_PCTS.centerPct && l.rightPct === OLD_LAYOUT_PCTS.rightPct && cache.reading.contentWidth === 600) {
+      cache.layout = { ...l, ...DEFAULT_LAYOUT_PCTS };
+      cache.reading = { ...cache.reading, contentWidth: 655 };
     }
     if (l.imageScale === 1 || l.imageScale === 0.85 || l.imageScale === 0.7) {
       cache.layout = { ...cache.layout, imageScale: 0.5 };
@@ -1168,9 +1176,11 @@ ${handle}`.toLowerCase();
     root2.setAttribute("data-omx-full-media", layout.fullWidthMedia ? "1" : "0");
     const css = `
     :root {
-      --omx-left-width: ${layout.leftWidth}px;
-      --omx-right-width: ${layout.rightWidth}px;
-      --omx-center-width: ${layout.centerWidth}px;
+      /* Column widths are viewport percentages (three sum to 100),
+         so the layout scales with the window instead of fixed px. */
+      --omx-left-width: ${layout.leftPct}vw;
+      --omx-right-width: ${layout.rightPct}vw;
+      --omx-center-width: ${layout.centerPct}vw;
       --omx-right-gap: ${layout.rightGap}px;
       --omx-image-scale: ${layout.imageScale};
       --omx-image-max-height: ${layout.imageMaxHeight}vh;
@@ -1187,7 +1197,7 @@ ${handle}`.toLowerCase();
        (main's max-width comes from it). */
     [data-omx-layout-page] {
       --x-main-column-width: var(--omx-center-width) !important;
-      max-width: calc(var(--omx-left-width) + var(--omx-center-width) + var(--omx-right-width)) !important;
+      max-width: 100vw !important;
       margin-left: 0 !important;
       margin-right: auto !important;
     }
@@ -1474,13 +1484,14 @@ ${handle}`.toLowerCase();
     if (old) old.remove();
     const family = FONT_STACKS[reading.fontFamily] ?? FONT_STACKS.system;
     const follow = reading.contentFollowCenter !== false;
-    const effectiveContentWidth = follow && layout && !layout.hideSidebar ? layout.centerWidth : reading.contentWidth;
+    const followCenter = follow && layout && !layout.hideSidebar;
+    const contentWidthValue = followCenter ? `var(--omx-center-width, ${reading.contentWidth}px)` : `${reading.contentWidth}px`;
     const css = `
     :root {
       --omx-reading-font-size: ${reading.fontSize}px;
       --omx-reading-line-height: ${reading.lineHeight};
       --omx-reading-font-family: ${family};
-      --omx-reading-content-width: ${effectiveContentWidth}px;
+      --omx-reading-content-width: ${contentWidthValue};
     }
     [data-testid="tweetText"] {
       font-size: var(--omx-reading-font-size) !important;
@@ -1488,17 +1499,17 @@ ${handle}`.toLowerCase();
       font-family: var(--omx-reading-font-family) !important;
     }
     [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
-    ${layout?.fullWidth || layout && layout.centerFill !== false && !layout.hideSidebar ? "" : `[data-testid="primaryColumn"] > div:first-child > div:last-child {
+    ${layout?.fullWidth || layout && layout.centerFill !== false && !layout.hideSidebar ? "" : `main > div:first-child > div:last-child {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;
     }
-    [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
+    main > div:first-child > div:has(article) {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;
     }
-    [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
+    main div:has(> section:has(article)) {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;
@@ -1815,9 +1826,9 @@ ${handle}`.toLowerCase();
     "settings.layout.hideLeft": "隐藏左侧栏",
     "settings.layout.fullWidth": "正文铺满全宽",
     "settings.layout.centerFill": "中间栏自适应宽度",
-    "settings.layout.editor": "拖动分割线调整占比（吸附 5px，按住 Shift 微调 1px，方向键 ±10px，双击恢复默认），或直接点数字输入",
+    "settings.layout.editor": "拖动分割线调整占比（吸附 1%，方向键 ±1%，双击恢复默认），或直接点数字输入",
     "settings.reading.contentFollow": "正文宽度跟随中栏",
-    "settings.layout.resetLayout": "恢复默认比例 264 / 655 / 306",
+    "settings.layout.resetLayout": "恢复默认比例 22% / 53% / 25%",
     "settings.layout.divider.reset": "双击恢复默认比例",
     "settings.layout.gap": "正文右侧距离",
     "settings.layout.gap.hint": "隐藏右侧栏后，正文右边缘到窗口右边的距离",
@@ -2007,9 +2018,9 @@ ${handle}`.toLowerCase();
     "settings.layout.hideLeft": "Hide left sidebar",
     "settings.layout.fullWidth": "Full-width text",
     "settings.layout.centerFill": "Center column fills available width",
-    "settings.layout.editor": "Drag the dividers to set column ratios (snaps to 5px, hold Shift for 1px, arrow keys ±10px, double-click to reset), or click a number to type it",
+    "settings.layout.editor": "Drag the dividers to set column ratios (snaps to 1%, arrow keys ±1%, double-click to reset), or click a number to type it",
     "settings.reading.contentFollow": "Content width follows center column",
-    "settings.layout.resetLayout": "Reset to default 264 / 655 / 306",
+    "settings.layout.resetLayout": "Reset to default 22% / 53% / 25%",
     "settings.layout.divider.reset": "Double-click to reset to the default ratio",
     "settings.layout.gap": "Right margin",
     "settings.layout.gap.hint": "Gap from the post column to the right edge when the sidebar is hidden",
@@ -2524,9 +2535,16 @@ ${handle}`.toLowerCase();
   var MAX_LEFT = 500;
   var MAX_CENTER = 1400;
   var MAX_RIGHT = 700;
-  var DRAG_STEP = 5;
+  var DRAG_STEP = 1;
   var DRAG_FINE_STEP = 1;
-  var DRAG_KEY_STEP = 10;
+  var DRAG_KEY_STEP = 1;
+  var pctOf = (px) => px / window.innerWidth * 100;
+  var minLeftPct = () => Math.ceil(pctOf(MIN_LEFT));
+  var minCenterPct = () => Math.ceil(pctOf(MIN_CENTER));
+  var minRightPct = () => Math.ceil(pctOf(MIN_RIGHT));
+  var maxLeftPct = () => Math.floor(pctOf(MAX_LEFT));
+  var maxCenterPct = () => Math.floor(pctOf(MAX_CENTER));
+  var maxRightPct = () => Math.floor(pctOf(MAX_RIGHT));
   function createLayoutEditor(onChange) {
     const wrap = document.createElement("div");
     wrap.className = "omx-layout-editor";
@@ -2536,14 +2554,27 @@ ${handle}`.toLowerCase();
     const stage = document.createElement("div");
     stage.className = "omx-stage";
     wrap.append(hint, stage);
-    function centerPatch(centerWidth) {
-      const follow = getSettings().reading.contentFollowCenter !== false;
-      return follow ? { centerWidth, contentWidth: centerWidth } : { centerWidth };
-    }
-    function centerReadingPatch(centerWidth) {
-      const s = getSettings();
-      const follow = s.reading.contentFollowCenter !== false;
-      return follow && !s.layout.hideSidebar ? { contentWidth: centerWidth } : null;
+    function setPct(key, v, extra) {
+      const s = getSettings().layout;
+      const clamped = Math.min(100, Math.max(0, Math.round(v)));
+      const keys = ["leftPct", "centerPct", "rightPct"];
+      const others = keys.filter((k) => k !== key);
+      const otherSum = s[others[0]] + s[others[1]];
+      const rest = 100 - clamped;
+      let a;
+      let b;
+      if (otherSum <= 0) {
+        a = Math.round(rest / 2);
+        b = rest - a;
+      } else {
+        a = Math.round(s[others[0]] / otherSum * rest);
+        b = rest - a;
+      }
+      const patch = {};
+      patch[key] = clamped;
+      patch[others[0]] = a;
+      patch[others[1]] = b;
+      patchSection("layout", { ...patch, ...extra });
     }
     function isCenterFill() {
       const s = getSettings().layout;
@@ -2551,11 +2582,11 @@ ${handle}`.toLowerCase();
     }
     function derivedCenter() {
       const s = getSettings().layout;
-      return Math.max(MIN_CENTER, window.innerWidth - s.leftWidth - s.rightWidth - 32);
+      return Math.max(minCenterPct(), 100 - s.leftPct - s.rightPct);
     }
     function currentWidth(key) {
       const s = getSettings().layout;
-      return key === "left" ? s.leftWidth : key === "right" ? s.rightWidth : isCenterFill() ? derivedCenter() : s.centerWidth;
+      return key === "left" ? s.leftPct : key === "right" ? s.rightPct : isCenterFill() ? derivedCenter() : s.centerPct;
     }
     function commitWidth(key, raw) {
       const v = Math.round(Number(raw));
@@ -2563,13 +2594,11 @@ ${handle}`.toLowerCase();
         render();
         return;
       }
-      if (key === "left") patchSection("layout", { leftWidth: clamp(v, MIN_LEFT, MAX_LEFT) });
-      else if (key === "right") patchSection("layout", { rightWidth: clamp(v, MIN_RIGHT, MAX_RIGHT) });
+      if (key === "left") setPct("leftPct", clamp(v, minLeftPct(), maxLeftPct()));
+      else if (key === "right") setPct("rightPct", clamp(v, minRightPct(), maxRightPct()));
       else if (key === "center") {
-        const c = clamp(v, MIN_CENTER, MAX_CENTER);
-        patchSection("layout", { ...centerPatch(c), centerFill: false });
-        const rp = centerReadingPatch(c);
-        if (rp) patchSection("reading", rp);
+        const c = clamp(v, minCenterPct(), maxCenterPct());
+        setPct("centerPct", c, { centerFill: false });
       }
       render();
     }
@@ -2649,8 +2678,8 @@ ${handle}`.toLowerCase();
     resetBtn.className = "omx-btn";
     resetBtn.textContent = t("settings.layout.resetLayout");
     resetBtn.addEventListener("click", () => {
-      patchSection("layout", { ...DEFAULT_LAYOUT_WIDTHS });
-      patchSection("reading", { contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth, contentFollowCenter: true });
+      patchSection("layout", { ...DEFAULT_LAYOUT_PCTS });
+      patchSection("reading", { contentWidth: DEFAULT_SETTINGS.reading.contentWidth, contentFollowCenter: true });
       render();
     });
     const totalEl = document.createElement("span");
@@ -2659,7 +2688,6 @@ ${handle}`.toLowerCase();
     wrap.append(foot);
     let drag2 = null;
     let pending2 = null;
-    let pendingReading = null;
     let saveTimer = null;
     function flashSave() {
       if (pending2) {
@@ -2667,15 +2695,9 @@ ${handle}`.toLowerCase();
         pending2 = null;
         patchSection("layout", patch);
       }
-      if (pendingReading) {
-        const rp = pendingReading;
-        pendingReading = null;
-        patchSection("reading", rp);
-      }
     }
-    function scheduleSave(patch, readingPatch) {
+    function scheduleSave(patch) {
       pending2 = { ...pending2 || {}, ...patch };
-      if (readingPatch) pendingReading = { ...pendingReading || {}, ...readingPatch };
       if (saveTimer) return;
       saveTimer = setTimeout(() => {
         saveTimer = null;
@@ -2685,17 +2707,16 @@ ${handle}`.toLowerCase();
     function scaleFor(showLeft, showRight) {
       const s = getSettings().layout;
       const W = stage.clientWidth || 344;
-      if (isCenterFill()) return W / (window.innerWidth || 1);
-      const total = (showLeft ? s.leftWidth : 0) + s.centerWidth + (showRight ? s.rightWidth : MAX_RIGHT_GAP);
+      const total = (showLeft ? s.leftPct : 0) + s.centerPct + (showRight ? s.rightPct : pctOf(s.rightGap));
       return W / (total || 1);
     }
     function render(override) {
       const s = getSettings().layout;
       wrap.style.opacity = s.fullWidth ? ".45" : "";
       stage.style.pointerEvents = s.fullWidth ? "none" : "";
-      const l = override?.left ?? s.leftWidth;
-      const c = override?.center ?? (isCenterFill() ? derivedCenter() : s.centerWidth);
-      const r = override?.right ?? s.rightWidth;
+      const l = override?.left ?? s.leftPct;
+      const c = override?.center ?? (isCenterFill() ? derivedCenter() : s.centerPct);
+      const r = override?.right ?? s.rightPct;
       const g = override?.gap ?? s.rightGap;
       const showLeft = !s.hideLeft;
       const showRight = !s.hideSidebar;
@@ -2705,14 +2726,12 @@ ${handle}`.toLowerCase();
       gap.el.style.display = showRight ? "none" : "";
       d2.style.display = "";
       const W = stage.clientWidth || 344;
-      const total = (showLeft ? l : 0) + c + (showRight ? r : 0) || 1;
-      const pct = (v) => `${(v / total * 100).toFixed(1)}%`;
       const setLane = (lane, v) => {
         if (lane.num && document.activeElement !== lane.num) lane.num.value = String(Math.round(v));
-        lane.val.textContent = `${Math.round(v)}px · ${pct(v)}`;
+        lane.val.textContent = `${Math.round(v)}%`;
       };
       if (showRight) {
-        const sum = total;
+        const sum = (showLeft ? l : 0) + c + r || 1;
         const scale2 = W / sum;
         if (showLeft) left.el.style.flex = `0 0 ${(l * scale2).toFixed(2)}px`;
         center.el.style.flex = `0 0 ${(c * scale2).toFixed(2)}px`;
@@ -2721,16 +2740,17 @@ ${handle}`.toLowerCase();
         setLane(center, c);
         setLane(right, r);
       } else {
-        const sum = (showLeft ? l : 0) + c + MAX_RIGHT_GAP || 1;
+        const gapPct = pctOf(g);
+        const sum = (showLeft ? l : 0) + c + gapPct || 1;
         const scale2 = W / sum;
         if (showLeft) left.el.style.flex = `0 0 ${(l * scale2).toFixed(2)}px`;
-        gap.el.style.flex = `0 0 ${(g * scale2).toFixed(2)}px`;
+        gap.el.style.flex = `0 0 ${(gapPct * scale2).toFixed(2)}px`;
         center.el.style.flex = "1 1 auto";
         setLane(left, l);
         setLane(center, c);
         gap.val.textContent = `${Math.round(g)}px`;
       }
-      totalEl.textContent = `合计 ${Math.round(total)}px`;
+      totalEl.textContent = `合计 ${Math.round(l + c + r)}%`;
       d1.setAttribute("aria-valuenow", String(Math.round(l)));
       d2.setAttribute("aria-valuenow", String(Math.round(c)));
     }
@@ -2741,9 +2761,9 @@ ${handle}`.toLowerCase();
         drag2 = {
           which,
           startX: event.clientX,
-          left: s.leftWidth,
-          center: s.centerWidth,
-          right: s.rightWidth,
+          left: s.leftPct,
+          center: s.centerPct,
+          right: s.rightPct,
           gap: s.rightGap,
           scale: scaleFor(!s.hideLeft, !s.hideSidebar),
           moved: false
@@ -2755,6 +2775,8 @@ ${handle}`.toLowerCase();
     d1.addEventListener("pointerdown", startDrag(1));
     d2.addEventListener("pointerdown", startDrag(2));
     const snap = (v, step2) => Math.round(v / step2) * step2;
+    const GAP_DRAG_STEP = 5;
+    const GAP_DRAG_FINE_STEP = 1;
     const applyDragDelta = (which, dx, fine) => {
       const s = getSettings().layout;
       const showRight = !s.hideSidebar;
@@ -2763,50 +2785,52 @@ ${handle}`.toLowerCase();
         if (isCenterFill()) {
           const newLeft2 = clamp(
             snap(drag2.left + dx, step2),
-            MIN_LEFT,
-            window.innerWidth - MIN_CENTER - drag2.right - 32
+            minLeftPct(),
+            100 - minCenterPct() - drag2.right
           );
           drag2.left = Math.round(newLeft2);
-          scheduleSave({ leftWidth: drag2.left });
+          scheduleSave({ leftPct: drag2.left });
           render({
             left: drag2.left,
-            center: Math.max(MIN_CENTER, window.innerWidth - drag2.left - drag2.right - 32),
+            center: Math.max(minCenterPct(), 100 - drag2.left - drag2.right),
             right: drag2.right,
             gap: drag2.gap
           });
           return;
         }
         const pair = drag2.left + drag2.center;
-        const newLeft = clamp(snap(drag2.left + dx, step2), MIN_LEFT, pair - MIN_CENTER);
+        const newLeft = clamp(snap(drag2.left + dx, step2), minLeftPct(), pair - minCenterPct());
         drag2.left = Math.round(newLeft);
         drag2.center = Math.round(pair - newLeft);
-        scheduleSave({ leftWidth: drag2.left, ...centerPatch(drag2.center) }, centerReadingPatch(drag2.center));
+        scheduleSave({ leftPct: drag2.left, centerPct: drag2.center });
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       } else if (showRight) {
         if (isCenterFill()) {
           const newRight2 = clamp(
             snap(drag2.right - dx, step2),
-            MIN_RIGHT,
-            window.innerWidth - MIN_CENTER - drag2.left - 32
+            minRightPct(),
+            100 - minCenterPct() - drag2.left
           );
           drag2.right = Math.round(newRight2);
-          scheduleSave({ rightWidth: drag2.right });
+          scheduleSave({ rightPct: drag2.right });
           render({
             left: drag2.left,
-            center: Math.max(MIN_CENTER, window.innerWidth - drag2.left - drag2.right - 32),
+            center: Math.max(minCenterPct(), 100 - drag2.left - drag2.right),
             right: drag2.right,
             gap: drag2.gap
           });
           return;
         }
         const pair = drag2.center + drag2.right;
-        const newRight = clamp(snap(drag2.right - dx, step2), MIN_RIGHT, pair - MIN_CENTER);
+        const newRight = clamp(snap(drag2.right - dx, step2), minRightPct(), pair - minCenterPct());
         drag2.right = Math.round(newRight);
         drag2.center = Math.round(pair - newRight);
-        scheduleSave({ ...centerPatch(drag2.center), rightWidth: drag2.right }, centerReadingPatch(drag2.center));
+        scheduleSave({ centerPct: drag2.center, rightPct: drag2.right });
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       } else {
-        drag2.gap = Math.round(clamp(snap(drag2.gap - dx, step2), 0, MAX_RIGHT_GAP));
+        const dxPx = dx / 100 * window.innerWidth;
+        const gapStep = fine ? GAP_DRAG_FINE_STEP : GAP_DRAG_STEP;
+        drag2.gap = Math.round(clamp(snap(drag2.gap - dxPx, gapStep), 0, MAX_RIGHT_GAP));
         scheduleSave({ rightGap: drag2.gap });
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       }
@@ -2824,9 +2848,9 @@ ${handle}`.toLowerCase();
       drag2 = {
         which,
         startX: 0,
-        left: s.leftWidth,
-        center: s.centerWidth,
-        right: s.rightWidth,
+        left: s.leftPct,
+        center: s.centerPct,
+        right: s.rightPct,
         gap: s.rightGap,
         scale: scaleFor(!s.hideLeft, !s.hideSidebar),
         moved: true
@@ -2840,8 +2864,8 @@ ${handle}`.toLowerCase();
     d1.addEventListener("keydown", (event) => keyAdjust(1, event));
     d2.addEventListener("keydown", (event) => keyAdjust(2, event));
     const resetLayout = () => {
-      patchSection("layout", { ...DEFAULT_LAYOUT_WIDTHS });
-      patchSection("reading", { contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth, contentFollowCenter: true });
+      patchSection("layout", { ...DEFAULT_LAYOUT_PCTS });
+      patchSection("reading", { contentWidth: DEFAULT_SETTINGS.reading.contentWidth, contentFollowCenter: true });
       render();
     };
     d1.addEventListener("dblclick", resetLayout);
@@ -3173,7 +3197,7 @@ ${handle}`.toLowerCase();
       ], (v) => patchSection("reading", { fontFamily: v })),
       readingContentRow,
       switchRow(t("settings.reading.contentFollow"), s.reading.contentFollowCenter !== false, (v) => {
-        patchSection("reading", v ? { contentFollowCenter: true, contentWidth: getSettings().layout.centerWidth } : { contentFollowCenter: false });
+        patchSection("reading", v ? { contentFollowCenter: true } : { contentFollowCenter: false });
         if (readingContentSlider) readingContentSlider.disabled = v;
       }),
       selectRow(t("settings.reading.theme"), s.reading.theme, [
@@ -3319,23 +3343,42 @@ ${handle}`.toLowerCase();
     const editor = createLayoutEditor((l) => {
       gapRow.style.display = l.hideSidebar ? "" : "none";
     });
-    const leftRow = rangeRow(t("settings.layout.left"), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection("layout", { leftWidth: v }));
+    function setPct(key, v, extra) {
+      const s2 = getSettings().layout;
+      const clamped = Math.min(100, Math.max(0, Math.round(v)));
+      const keys = ["leftPct", "centerPct", "rightPct"];
+      const others = keys.filter((k) => k !== key);
+      const otherSum = s2[others[0]] + s2[others[1]];
+      const rest = 100 - clamped;
+      let a;
+      let b;
+      if (otherSum <= 0) {
+        a = Math.round(rest / 2);
+        b = rest - a;
+      } else {
+        a = Math.round(s2[others[0]] / otherSum * rest);
+        b = rest - a;
+      }
+      const patch = {};
+      patch[key] = clamped;
+      patch[others[0]] = a;
+      patch[others[1]] = b;
+      patchSection("layout", { ...patch, ...extra });
+    }
+    const leftRow = rangeRow(t("settings.layout.left"), s.layout.leftPct, 0, 100, 1, (v) => `${v}%`, (v) => setPct("leftPct", v));
     const centerFillInitial = s.layout.centerFill !== false && !s.layout.fullWidth && !s.layout.hideSidebar;
     const centerRow = rangeRow(
       t("settings.layout.center"),
-      centerFillInitial ? Math.max(400, window.innerWidth - s.layout.leftWidth - s.layout.rightWidth - 32) : s.layout.centerWidth,
-      400,
-      1400,
-      10,
-      (v) => `${v}px`,
+      centerFillInitial ? Math.max(0, 100 - s.layout.leftPct - s.layout.rightPct) : s.layout.centerPct,
+      0,
+      100,
+      1,
+      (v) => `${v}%`,
       (v) => {
-        const cur = getSettings();
-        const follow = cur.reading.contentFollowCenter !== false;
-        patchSection("layout", follow ? { centerWidth: v, contentWidth: v, centerFill: false } : { centerWidth: v, centerFill: false });
-        if (follow && !cur.layout.hideSidebar) patchSection("reading", { contentWidth: v });
+        setPct("centerPct", v, { centerFill: false });
       }
     );
-    const rightRow = rangeRow(t("settings.layout.right"), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection("layout", { rightWidth: v }));
+    const rightRow = rangeRow(t("settings.layout.right"), s.layout.rightPct, 0, 100, 1, (v) => `${v}%`, (v) => setPct("rightPct", v));
     const imageRow = rangeRow(t("settings.layout.image"), s.layout.imageScale, 0.1, 1.6, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => patchSection("layout", { imageScale: v }));
     const imageNum = document.createElement("input");
     imageNum.type = "number";
@@ -3391,10 +3434,10 @@ ${handle}`.toLowerCase();
     };
     maxHeightRow.append(maxHeightNum);
     onSettingsChange((settings) => {
-      leftRow.syncValue(settings.layout.leftWidth);
+      leftRow.syncValue(settings.layout.leftPct);
       const fillOn = settings.layout.centerFill !== false && !settings.layout.fullWidth && !settings.layout.hideSidebar;
-      centerRow.syncValue(fillOn ? Math.max(400, window.innerWidth - settings.layout.leftWidth - settings.layout.rightWidth - 32) : settings.layout.centerWidth);
-      rightRow.syncValue(settings.layout.rightWidth);
+      centerRow.syncValue(fillOn ? Math.max(0, 100 - settings.layout.leftPct - settings.layout.rightPct) : settings.layout.centerPct);
+      rightRow.syncValue(settings.layout.rightPct);
       imageRow.syncValue(settings.layout.imageScale);
       maxHeightRow.syncValue(settings.layout.imageMaxHeight);
       readingContentRow.syncValue(settings.reading.contentWidth);

@@ -42,10 +42,19 @@ export async function captureArticle(article: Element): Promise<void> {
   const width = article.clientWidth || 600;
   const scale = Math.max(1, Math.min(4, options.scale));
 
+  // 1px transparent PNG: a single image/font fetch failure degrades to
+  // a blank placeholder instead of failing the whole capture (the
+  // vendor resolves imagePlaceholder on HTTP >= 300 and on timeout;
+  // without it a failed fetch inlines an empty data URL, which can
+  // make the final image undecodable and reject the capture).
+  const imagePlaceholder =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
   const baseOptions = {
     width: width * scale,
     height: (article as HTMLElement).offsetHeight * scale,
     bgcolor: getComputedStyle(document.body).backgroundColor || '#ffffff',
+    imagePlaceholder,
     style: {
       transform: `scale(${scale})`,
       transformOrigin: 'top left',

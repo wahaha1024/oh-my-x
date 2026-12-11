@@ -99,7 +99,8 @@ function inject(article: HTMLElement): void {
           await captureArticle(article);
         } catch (err) {
           console.error('[Oh My X] screenshot failed', err);
-          toast(t('action.captureFailed'));
+          const reason = err instanceof Error ? err.message : String(err);
+          toast(`${t('action.captureFailed')}: ${reason.slice(0, 120)}`);
         }
       }),
     );
@@ -112,7 +113,9 @@ export function startHotkeys(): void {
   document.addEventListener(
     'mouseover',
     (event) => {
-      const article = (event.target as Element).closest?.('article[data-testid="tweet"]');
+      const article = (event.target as Element).closest?.(
+        'article[data-testid="tweet"], article[role="article"]',
+      );
       if (article) last = article as HTMLElement;
     },
     true,

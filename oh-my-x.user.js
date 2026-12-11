@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.16
+// @version      0.9.17
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -6091,10 +6091,12 @@ ${handle}`.toLowerCase();
     const base = safeFilename(`x_${author}_${postId}`);
     const width = article.clientWidth || 600;
     const scale2 = Math.max(1, Math.min(4, options.scale));
+    const imagePlaceholder = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
     const baseOptions = {
       width: width * scale2,
       height: article.offsetHeight * scale2,
       bgcolor: getComputedStyle(document.body).backgroundColor || "#ffffff",
+      imagePlaceholder,
       style: {
         transform: `scale(${scale2})`,
         transformOrigin: "top left",
@@ -6199,7 +6201,8 @@ ${handle}`.toLowerCase();
             await captureArticle(article);
           } catch (err2) {
             console.error("[Oh My X] screenshot failed", err2);
-            toast(t("action.captureFailed"));
+            const reason = err2 instanceof Error ? err2.message : String(err2);
+            toast(`${t("action.captureFailed")}: ${reason.slice(0, 120)}`);
           }
         })
       );
@@ -6210,7 +6213,9 @@ ${handle}`.toLowerCase();
     document.addEventListener(
       "mouseover",
       (event) => {
-        const article = event.target.closest?.('article[data-testid="tweet"]');
+        const article = event.target.closest?.(
+          'article[data-testid="tweet"], article[role="article"]'
+        );
         if (article) last = article;
       },
       true

@@ -9,7 +9,7 @@ import {
   updateSettings,
 } from '../core/config';
 import { t } from '../core/i18n';
-import type { EyeCareMode } from '../core/types';
+import type { EyeCareMode, LayoutSettings } from '../core/types';
 import { runCustomJs, type CustomJsResult } from '../features/customJs';
 import { createLayoutEditor } from './layout-editor';
 
@@ -368,7 +368,12 @@ export function renderSettingsView(): HTMLElement {
     ], (v) => patchSection('reading', { fontFamily: v })),
     readingContentRow,
     switchRow(t('settings.reading.contentFollow'), s.reading.contentFollowCenter !== false, (v) => {
-      patchSection('reading', v ? { contentFollowCenter: true, contentWidth: getSettings().layout.centerWidth } : { contentFollowCenter: false });
+      // Turning follow on needs no reading.contentWidth sync: when
+      // follow is on, applyReading takes the text width from the
+      // layout's centre percentage (var(--omx-center-width)), and
+      // reading.contentWidth is only the independent px width used
+      // when follow is off.
+      patchSection('reading', v ? { contentFollowCenter: true } : { contentFollowCenter: false });
       if (readingContentSlider) readingContentSlider.disabled = v;
     }),
     selectRow<'follow' | 'paper' | 'oled'>(t('settings.reading.theme'), s.reading.theme, [
@@ -521,25 +526,48 @@ export function renderSettingsView(): HTMLElement {
   // elsewhere (layout editor drag / typed numbers / reset): the rows
   // are built once, so without this they keep showing their initial
   // values until the panel is reopened.
-  const leftRow = rangeRow(t('settings.layout.left'), s.layout.leftWidth, 160, 500, 5, (v) => `${v}px`, (v) => patchSection('layout', { leftWidth: v }));
+  // Column widths are viewport percentages that always sum to 100.
+  // Changing one slider scales the other two proportionally so the
+  // total stays 100; if the other two sum to 0, the remainder splits
+  // evenly between them.
+  function setPct(key: 'leftPct' | 'centerPct' | 'rightPct', v: number, extra?: Partial<LayoutSettings>): void {
+    const s = getSettings().layout;
+    const clamped = Math.min(100, Math.max(0, Math.round(v)));
+    const keys = ['leftPct', 'centerPct', 'rightPct'] as const;
+    const others = keys.filter((k) => k !== key);
+    const otherSum = s[others[0]] + s[others[1]];
+    const rest = 100 - clamped;
+    let a: number;
+    let b: number;
+    if (otherSum <= 0) {
+      a = Math.round(rest / 2);
+      b = rest - a;
+    } else {
+      a = Math.round((s[others[0]] / otherSum) * rest);
+      b = rest - a;
+    }
+    const patch: Partial<LayoutSettings> = {};
+    patch[key] = clamped;
+    patch[others[0]] = a;
+    patch[others[1]] = b;
+    patchSection('layout', { ...patch, ...extra });
+  }
+  const leftRow = rangeRow(t('settings.layout.left'), s.layout.leftPct, 0, 100, 1, (v) => `${v}%`, (v) => setPct('leftPct', v));
   const centerFillInitial = s.layout.centerFill !== false && !s.layout.fullWidth && !s.layout.hideSidebar;
   const centerRow = rangeRow(
     t('settings.layout.center'),
-    centerFillInitial ? Math.max(400, window.innerWidth - s.layout.leftWidth - s.layout.rightWidth - 32) : s.layout.centerWidth,
-    400,
-    1400,
-    10,
-    (v) => `${v}px`,
+    centerFillInitial ? Math.max(0, 100 - s.layout.leftPct - s.layout.rightPct) : s.layout.centerPct,
+    0,
+    100,
+    1,
+    (v) => `${v}%`,
     (v) => {
-      const cur = getSettings();
-      const follow = cur.reading.contentFollowCenter !== false;
       // Choosing an explicit center width turns center fill off, or the
       // slider would move without any visible effect.
-      patchSection('layout', follow ? { centerWidth: v, contentWidth: v, centerFill: false } : { centerWidth: v, centerFill: false });
-      if (follow && !cur.layout.hideSidebar) patchSection('reading', { contentWidth: v });
+      setPct('centerPct', v, { centerFill: false });
     },
   );
-  const rightRow = rangeRow(t('settings.layout.right'), s.layout.rightWidth, 160, 700, 5, (v) => `${v}px`, (v) => patchSection('layout', { rightWidth: v }));
+  const rightRow = rangeRow(t('settings.layout.right'), s.layout.rightPct, 0, 100, 1, (v) => `${v}%`, (v) => setPct('rightPct', v));
   // Image scale: a slider plus a typeable percentage, so an exact
   // ratio (e.g. 45%) can be entered instead of only dragging the
   // slider. Both controls share the 10%-160% range.
@@ -604,12 +632,12 @@ export function renderSettingsView(): HTMLElement {
   };
   maxHeightRow.append(maxHeightNum);
   onSettingsChange((settings) => {
-    leftRow.syncValue(settings.layout.leftWidth);
+    leftRow.syncValue(settings.layout.leftPct);
     // While center fill is on, the slider shows the width the middle
-    // column actually takes (viewport minus both side columns).
+    // column actually takes (100% minus both side columns).
     const fillOn = settings.layout.centerFill !== false && !settings.layout.fullWidth && !settings.layout.hideSidebar;
-    centerRow.syncValue(fillOn ? Math.max(400, window.innerWidth - settings.layout.leftWidth - settings.layout.rightWidth - 32) : settings.layout.centerWidth);
-    rightRow.syncValue(settings.layout.rightWidth);
+    centerRow.syncValue(fillOn ? Math.max(0, 100 - settings.layout.leftPct - settings.layout.rightPct) : settings.layout.centerPct);
+    rightRow.syncValue(settings.layout.rightPct);
     imageRow.syncValue(settings.layout.imageScale);
     maxHeightRow.syncValue(settings.layout.imageMaxHeight);
     readingContentRow.syncValue(settings.reading.contentWidth);

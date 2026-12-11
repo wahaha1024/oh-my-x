@@ -731,9 +731,11 @@ export function applyLayout(layout: LayoutSettings): void {
   root.setAttribute('data-omx-full-media', layout.fullWidthMedia ? '1' : '0');
   const css = `
     :root {
-      --omx-left-width: ${layout.leftWidth}px;
-      --omx-right-width: ${layout.rightWidth}px;
-      --omx-center-width: ${layout.centerWidth}px;
+      /* Column widths are viewport percentages (three sum to 100),
+         so the layout scales with the window instead of fixed px. */
+      --omx-left-width: ${layout.leftPct}vw;
+      --omx-right-width: ${layout.rightPct}vw;
+      --omx-center-width: ${layout.centerPct}vw;
       --omx-right-gap: ${layout.rightGap}px;
       --omx-image-scale: ${layout.imageScale};
       --omx-image-max-height: ${layout.imageMaxHeight}vh;
@@ -750,7 +752,7 @@ export function applyLayout(layout: LayoutSettings): void {
        (main's max-width comes from it). */
     [data-omx-layout-page] {
       --x-main-column-width: var(--omx-center-width) !important;
-      max-width: calc(var(--omx-left-width) + var(--omx-center-width) + var(--omx-right-width)) !important;
+      max-width: 100vw !important;
       margin-left: 0 !important;
       margin-right: auto !important;
     }
@@ -1042,23 +1044,28 @@ export function applyReading(reading: ReadingSettings, layout: LayoutSettings): 
   if (old) old.remove();
   const family = FONT_STACKS[reading.fontFamily] ?? FONT_STACKS.system;
   // The text column is capped by --omx-reading-content-width (see the
-  // primaryColumn rule below). If it stays at its old value while
-  // centerWidth grows, the post column widens but the text does not.
-  // With contentFollowCenter on (default) and the right sidebar shown,
-  // the effective text width is always the center width, so widening
-  // the middle column widens the text and adds characters per line.
-  // When the sidebar is hidden, v0.8.1+ already lets the text fill the
-  // column (layout's max-width:none rule), so follow does not apply
-  // there; turn it off for an independent, narrower reading width.
+  // main rules below). If it stays at its old value while the centre
+  // column grows, the post column widens but the text does not. With
+  // contentFollowCenter on (default) and the right sidebar shown, the
+  // effective text width is always the centre width, so widening the
+  // middle column widens the text and adds characters per line. The
+  // centre width is a viewport percentage, so the variable tracks the
+  // layout variable (falling back to the px reading width if the
+  // layout style is absent, e.g. layout tuning off). When the sidebar
+  // is hidden, v0.8.1+ already lets the text fill the column
+  // (layout's max-width:none rule), so follow does not apply there;
+  // turn it off for an independent, narrower reading width.
   const follow = reading.contentFollowCenter !== false;
-  const effectiveContentWidth =
-    follow && layout && !layout.hideSidebar ? layout.centerWidth : reading.contentWidth;
+  const followCenter = follow && layout && !layout.hideSidebar;
+  const contentWidthValue = followCenter
+    ? `var(--omx-center-width, ${reading.contentWidth}px)`
+    : `${reading.contentWidth}px`;
   const css = `
     :root {
       --omx-reading-font-size: ${reading.fontSize}px;
       --omx-reading-line-height: ${reading.lineHeight};
       --omx-reading-font-family: ${family};
-      --omx-reading-content-width: ${effectiveContentWidth}px;
+      --omx-reading-content-width: ${contentWidthValue};
     }
     [data-testid="tweetText"] {
       font-size: var(--omx-reading-font-size) !important;
@@ -1069,17 +1076,17 @@ export function applyReading(reading: ReadingSettings, layout: LayoutSettings): 
     ${
       layout?.fullWidth || (layout && layout.centerFill !== false && !layout.hideSidebar)
         ? ''
-        : `[data-testid="primaryColumn"] > div:first-child > div:last-child {
+        : `main > div:first-child > div:last-child {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;
     }
-    [data-testid="primaryColumn"] > div:first-child > div:has([data-testid="cellInnerDiv"], article) {
+    main > div:first-child > div:has(article) {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;
     }
-    [data-testid="primaryColumn"] div:has(> section:has([data-testid="cellInnerDiv"], article)) {
+    main div:has(> section:has(article)) {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;

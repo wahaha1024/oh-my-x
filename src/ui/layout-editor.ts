@@ -1,10 +1,13 @@
-import { DEFAULT_LAYOUT_WIDTHS, getSettings, onSettingsChange, patchSection } from '../core/config';
+import { DEFAULT_LAYOUT_PCTS, DEFAULT_SETTINGS, getSettings, onSettingsChange, patchSection } from '../core/config';
 import { t } from '../core/i18n';
 import { clamp } from '../core/utils';
-import type { LayoutSettings, ReadingSettings } from '../core/types';
+import type { LayoutSettings } from '../core/types';
 
 type Lane = { el: HTMLElement; val: HTMLElement; num?: HTMLInputElement };
 
+// Column widths are viewport percentages (three sum to 100). The px
+// bounds below are usability floors/ceilings converted to % against
+// the current viewport width at drag time.
 const MIN_LEFT = 160;
 const MIN_CENTER = 400;
 const MIN_RIGHT = 160;
@@ -12,11 +15,20 @@ const MAX_RIGHT_GAP = 400;
 const MAX_LEFT = 500;
 const MAX_CENTER = 1400;
 const MAX_RIGHT = 700;
-// Drag snapping: coarse drag snaps to 5px so a small mouse move no
-// longer overshoots by a few px; Shift held = 1px fine adjustment.
-const DRAG_STEP = 5;
+// Drag snapping: percentages are integers, so a drag snaps to 1%.
+// (Was 5px coarse / 1px fine when widths were px.)
+const DRAG_STEP = 1;
 const DRAG_FINE_STEP = 1;
-const DRAG_KEY_STEP = 10;
+const DRAG_KEY_STEP = 1;
+
+/** px bounds as viewport percentages, against the current window. */
+const pctOf = (px: number): number => (px / window.innerWidth) * 100;
+const minLeftPct = (): number => Math.ceil(pctOf(MIN_LEFT));
+const minCenterPct = (): number => Math.ceil(pctOf(MIN_CENTER));
+const minRightPct = (): number => Math.ceil(pctOf(MIN_RIGHT));
+const maxLeftPct = (): number => Math.floor(pctOf(MAX_LEFT));
+const maxCenterPct = (): number => Math.floor(pctOf(MAX_CENTER));
+const maxRightPct = (): number => Math.floor(pctOf(MAX_RIGHT));
 
 /**
  * X 三栏布局的迷你预览：
@@ -36,23 +48,37 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   stage.className = 'omx-stage';
   wrap.append(hint, stage);
 
-  // Manual entry for one lane: typing a number changes only that lane
-  // (the others stay put); dragging a divider keeps the dragged pair's
-  // sum constant instead. The text width lives in reading (see
-  // applyReading), so a center change also syncs reading.contentWidth
-  // when "content follows center" is on and the sidebar is shown.
-  function centerPatch(centerWidth: number): Partial<LayoutSettings> {
-    const follow = getSettings().reading.contentFollowCenter !== false;
-    return follow ? { centerWidth, contentWidth: centerWidth } : { centerWidth };
-  }
-  function centerReadingPatch(centerWidth: number): Partial<ReadingSettings> | null {
-    const s = getSettings();
-    const follow = s.reading.contentFollowCenter !== false;
-    return follow && !s.layout.hideSidebar ? { contentWidth: centerWidth } : null;
+  // Manual entry for one lane: typing a number sets that lane's share
+  // and scales the other two proportionally so the three still sum to
+  // 100 (if the other two sum to 0, the remainder splits evenly).
+  // Dragging a divider keeps the dragged pair's sum constant instead.
+  // The text width follows the centre automatically (see applyReading),
+  // so a centre change no longer syncs reading.contentWidth.
+  function setPct(key: 'leftPct' | 'centerPct' | 'rightPct', v: number, extra?: Partial<LayoutSettings>): void {
+    const s = getSettings().layout;
+    const clamped = Math.min(100, Math.max(0, Math.round(v)));
+    const keys = ['leftPct', 'centerPct', 'rightPct'] as const;
+    const others = keys.filter((k) => k !== key);
+    const otherSum = s[others[0]] + s[others[1]];
+    const rest = 100 - clamped;
+    let a: number;
+    let b: number;
+    if (otherSum <= 0) {
+      a = Math.round(rest / 2);
+      b = rest - a;
+    } else {
+      a = Math.round((s[others[0]] / otherSum) * rest);
+      b = rest - a;
+    }
+    const patch: Partial<LayoutSettings> = {};
+    patch[key] = clamped;
+    patch[others[0]] = a;
+    patch[others[1]] = b;
+    patchSection('layout', { ...patch, ...extra });
   }
   // Center fill: with both side columns shown, the middle column's
   // width is whatever the viewport leaves between them. The stored
-  // centerWidth is kept as the fixed width to return to when fill is
+  // centerPct is kept as the fixed width to return to when fill is
   // switched off (e.g. by typing a center number or dragging the
   // center slider below).
   function isCenterFill(): boolean {
@@ -61,11 +87,11 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   }
   function derivedCenter(): number {
     const s = getSettings().layout;
-    return Math.max(MIN_CENTER, window.innerWidth - s.leftWidth - s.rightWidth - 32);
+    return Math.max(minCenterPct(), 100 - s.leftPct - s.rightPct);
   }
   function currentWidth(key: 'left' | 'center' | 'right'): number {
     const s = getSettings().layout;
-    return key === 'left' ? s.leftWidth : key === 'right' ? s.rightWidth : isCenterFill() ? derivedCenter() : s.centerWidth;
+    return key === 'left' ? s.leftPct : key === 'right' ? s.rightPct : isCenterFill() ? derivedCenter() : s.centerPct;
   }
   function commitWidth(key: 'left' | 'center' | 'right', raw: string): void {
     const v = Math.round(Number(raw));
@@ -73,15 +99,13 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       render();
       return;
     }
-    if (key === 'left') patchSection('layout', { leftWidth: clamp(v, MIN_LEFT, MAX_LEFT) });
-    else if (key === 'right') patchSection('layout', { rightWidth: clamp(v, MIN_RIGHT, MAX_RIGHT) });
+    if (key === 'left') setPct('leftPct', clamp(v, minLeftPct(), maxLeftPct()));
+    else if (key === 'right') setPct('rightPct', clamp(v, minRightPct(), maxRightPct()));
     else if (key === 'center') {
-      const c = clamp(v, MIN_CENTER, MAX_CENTER);
+      const c = clamp(v, minCenterPct(), maxCenterPct());
       // Typing an explicit center width turns center fill off, or the
       // number would have no visible effect.
-      patchSection('layout', { ...centerPatch(c), centerFill: false });
-      const rp = centerReadingPatch(c);
-      if (rp) patchSection('reading', rp);
+      setPct('centerPct', c, { centerFill: false });
     }
     render();
   }
@@ -167,8 +191,8 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   resetBtn.className = 'omx-btn';
   resetBtn.textContent = t('settings.layout.resetLayout');
   resetBtn.addEventListener('click', () => {
-    patchSection('layout', { ...DEFAULT_LAYOUT_WIDTHS });
-    patchSection('reading', { contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth, contentFollowCenter: true });
+    patchSection('layout', { ...DEFAULT_LAYOUT_PCTS });
+    patchSection('reading', { contentWidth: DEFAULT_SETTINGS.reading.contentWidth, contentFollowCenter: true });
     render();
   });
   const totalEl = document.createElement('span');
@@ -189,7 +213,6 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       }
     | null = null;
   let pending: Partial<LayoutSettings> | null = null;
-  let pendingReading: Partial<ReadingSettings> | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   function flashSave(): void {
@@ -198,16 +221,10 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       pending = null;
       patchSection('layout', patch);
     }
-    if (pendingReading) {
-      const rp = pendingReading;
-      pendingReading = null;
-      patchSection('reading', rp);
-    }
   }
 
-  function scheduleSave(patch: Partial<LayoutSettings>, readingPatch?: Partial<ReadingSettings> | null): void {
+  function scheduleSave(patch: Partial<LayoutSettings>): void {
     pending = { ...(pending || {}), ...patch };
-    if (readingPatch) pendingReading = { ...(pendingReading || {}), ...readingPatch };
     if (saveTimer) return;
     saveTimer = setTimeout(() => {
       saveTimer = null;
@@ -218,8 +235,11 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   function scaleFor(showLeft: boolean, showRight: boolean): number {
     const s = getSettings().layout;
     const W = stage.clientWidth || 344;
-    if (isCenterFill()) return W / (window.innerWidth || 1);
-    const total = (showLeft ? s.leftWidth : 0) + s.centerWidth + (showRight ? s.rightWidth : MAX_RIGHT_GAP);
+    // The stage shows the three percentages across its width (100 when
+    // all are shown); with the sidebar hidden it shows left + centre +
+    // the right gap (converted to %). The scale converts a screen drag
+    // in px to a percentage change.
+    const total = (showLeft ? s.leftPct : 0) + s.centerPct + (showRight ? s.rightPct : pctOf(s.rightGap));
     return W / (total || 1);
   }
 
@@ -229,9 +249,9 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
     // editor and block dragging until it is switched off again.
     wrap.style.opacity = s.fullWidth ? '.45' : '';
     stage.style.pointerEvents = s.fullWidth ? 'none' : '';
-    const l = override?.left ?? s.leftWidth;
-    const c = override?.center ?? (isCenterFill() ? derivedCenter() : s.centerWidth);
-    const r = override?.right ?? s.rightWidth;
+    const l = override?.left ?? s.leftPct;
+    const c = override?.center ?? (isCenterFill() ? derivedCenter() : s.centerPct);
+    const r = override?.right ?? s.rightPct;
     const g = override?.gap ?? s.rightGap;
     const showLeft = !s.hideLeft;
     const showRight = !s.hideSidebar;
@@ -244,16 +264,14 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
     d2.style.display = '';
 
     const W = stage.clientWidth || 344;
-    // Show px + share of the three columns, e.g. "655px · 53.5%".
+    // Lanes show their viewport percentage, e.g. "53%".
     // Don't overwrite a number box the user is typing in.
-    const total = (showLeft ? l : 0) + c + (showRight ? r : 0) || 1;
-    const pct = (v: number): string => `${((v / total) * 100).toFixed(1)}%`;
     const setLane = (lane: Lane, v: number): void => {
       if (lane.num && document.activeElement !== lane.num) lane.num.value = String(Math.round(v));
-      lane.val.textContent = `${Math.round(v)}px · ${pct(v)}`;
+      lane.val.textContent = `${Math.round(v)}%`;
     };
     if (showRight) {
-      const sum = total;
+      const sum = (showLeft ? l : 0) + c + r || 1;
       const scale = W / sum;
       if (showLeft) left.el.style.flex = `0 0 ${(l * scale).toFixed(2)}px`;
       center.el.style.flex = `0 0 ${(c * scale).toFixed(2)}px`;
@@ -262,16 +280,17 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       setLane(center, c);
       setLane(right, r);
     } else {
-      const sum = (showLeft ? l : 0) + c + MAX_RIGHT_GAP || 1;
+      const gapPct = pctOf(g);
+      const sum = (showLeft ? l : 0) + c + gapPct || 1;
       const scale = W / sum;
       if (showLeft) left.el.style.flex = `0 0 ${(l * scale).toFixed(2)}px`;
-      gap.el.style.flex = `0 0 ${(g * scale).toFixed(2)}px`;
+      gap.el.style.flex = `0 0 ${(gapPct * scale).toFixed(2)}px`;
       center.el.style.flex = '1 1 auto';
       setLane(left, l);
       setLane(center, c);
       gap.val.textContent = `${Math.round(g)}px`;
     }
-    totalEl.textContent = `合计 ${Math.round(total)}px`;
+    totalEl.textContent = `合计 ${Math.round(l + c + r)}%`;
     d1.setAttribute('aria-valuenow', String(Math.round(l)));
     d2.setAttribute('aria-valuenow', String(Math.round(c)));
   }
@@ -283,9 +302,9 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       drag = {
         which,
         startX: event.clientX,
-        left: s.leftWidth,
-        center: s.centerWidth,
-        right: s.rightWidth,
+        left: s.leftPct,
+        center: s.centerPct,
+        right: s.rightPct,
         gap: s.rightGap,
         scale: scaleFor(!s.hideLeft, !s.hideSidebar),
         moved: false,
@@ -298,10 +317,11 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   d1.addEventListener('pointerdown', startDrag(1));
   d2.addEventListener('pointerdown', startDrag(2));
 
-  // Snap helper: coarse drag snaps to DRAG_STEP so a 1px mouse move
-  // (about 3.5px at the editor's scale) no longer overshoots; Shift
-  // held while dragging gives 1px fine adjustment.
+  // Snap helper: column drags snap to 1% (percentages are integers);
+  // the right gap is still px, so it snaps to 5px coarse / 1px fine.
   const snap = (v: number, step: number): number => Math.round(v / step) * step;
+  const GAP_DRAG_STEP = 5;
+  const GAP_DRAG_FINE_STEP = 1;
   const applyDragDelta = (which: 1 | 2, dx: number, fine: boolean): void => {
     const s = getSettings().layout;
     const showRight = !s.hideSidebar;
@@ -312,24 +332,24 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
         // column; the center adapts to the remaining viewport width.
         const newLeft = clamp(
           snap(drag!.left + dx, step),
-          MIN_LEFT,
-          window.innerWidth - MIN_CENTER - drag!.right - 32,
+          minLeftPct(),
+          100 - minCenterPct() - drag!.right,
         );
         drag!.left = Math.round(newLeft);
-        scheduleSave({ leftWidth: drag!.left });
+        scheduleSave({ leftPct: drag!.left });
         render({
           left: drag!.left,
-          center: Math.max(MIN_CENTER, window.innerWidth - drag!.left - drag!.right - 32),
+          center: Math.max(minCenterPct(), 100 - drag!.left - drag!.right),
           right: drag!.right,
           gap: drag!.gap,
         });
         return;
       }
       const pair = drag!.left + drag!.center;
-      const newLeft = clamp(snap(drag!.left + dx, step), MIN_LEFT, pair - MIN_CENTER);
+      const newLeft = clamp(snap(drag!.left + dx, step), minLeftPct(), pair - minCenterPct());
       drag!.left = Math.round(newLeft);
       drag!.center = Math.round(pair - newLeft);
-      scheduleSave({ leftWidth: drag!.left, ...centerPatch(drag!.center) }, centerReadingPatch(drag!.center));
+      scheduleSave({ leftPct: drag!.left, centerPct: drag!.center });
       render({ left: drag!.left, center: drag!.center, right: drag!.right, gap: drag!.gap });
     } else if (showRight) {
       if (isCenterFill()) {
@@ -337,29 +357,32 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
         // right column; the center adapts.
         const newRight = clamp(
           snap(drag!.right - dx, step),
-          MIN_RIGHT,
-          window.innerWidth - MIN_CENTER - drag!.left - 32,
+          minRightPct(),
+          100 - minCenterPct() - drag!.left,
         );
         drag!.right = Math.round(newRight);
-        scheduleSave({ rightWidth: drag!.right });
+        scheduleSave({ rightPct: drag!.right });
         render({
           left: drag!.left,
-          center: Math.max(MIN_CENTER, window.innerWidth - drag!.left - drag!.right - 32),
+          center: Math.max(minCenterPct(), 100 - drag!.left - drag!.right),
           right: drag!.right,
           gap: drag!.gap,
         });
         return;
       }
       const pair = drag!.center + drag!.right;
-      const newRight = clamp(snap(drag!.right - dx, step), MIN_RIGHT, pair - MIN_CENTER);
+      const newRight = clamp(snap(drag!.right - dx, step), minRightPct(), pair - minCenterPct());
       drag!.right = Math.round(newRight);
       drag!.center = Math.round(pair - newRight);
-      scheduleSave({ ...centerPatch(drag!.center), rightWidth: drag!.right }, centerReadingPatch(drag!.center));
+      scheduleSave({ centerPct: drag!.center, rightPct: drag!.right });
       render({ left: drag!.left, center: drag!.center, right: drag!.right, gap: drag!.gap });
     } else {
-      // Sidebar hidden: d2 drags the right gap. Moving right by dx
-      // shrinks the gap by dx.
-      drag!.gap = Math.round(clamp(snap(drag!.gap - dx, step), 0, MAX_RIGHT_GAP));
+      // Sidebar hidden: d2 drags the right gap (px). dx arrives in
+      // percent, so convert it to px against the viewport first.
+      // Moving right by dx shrinks the gap by dx.
+      const dxPx = (dx / 100) * window.innerWidth;
+      const gapStep = fine ? GAP_DRAG_FINE_STEP : GAP_DRAG_STEP;
+      drag!.gap = Math.round(clamp(snap(drag!.gap - dxPx, gapStep), 0, MAX_RIGHT_GAP));
       scheduleSave({ rightGap: drag!.gap });
       render({ left: drag!.left, center: drag!.center, right: drag!.right, gap: drag!.gap });
     }
@@ -372,8 +395,8 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
     applyDragDelta(drag.which, dx, event.shiftKey);
   });
 
-  // Keyboard: focus a divider, ArrowLeft/Right moves it ±10px
-  // (Shift: ±1px). Double-click resets all three columns to default.
+  // Keyboard: focus a divider, ArrowLeft/Right moves it ±1%.
+  // Double-click resets all three columns to default.
   const keyAdjust = (which: 1 | 2, event: KeyboardEvent): void => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
@@ -381,9 +404,9 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
     drag = {
       which,
       startX: 0,
-      left: s.leftWidth,
-      center: s.centerWidth,
-      right: s.rightWidth,
+      left: s.leftPct,
+      center: s.centerPct,
+      right: s.rightPct,
       gap: s.rightGap,
       scale: scaleFor(!s.hideLeft, !s.hideSidebar),
       moved: true,
@@ -397,8 +420,8 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   d1.addEventListener('keydown', (event) => keyAdjust(1, event));
   d2.addEventListener('keydown', (event) => keyAdjust(2, event));
   const resetLayout = (): void => {
-    patchSection('layout', { ...DEFAULT_LAYOUT_WIDTHS });
-    patchSection('reading', { contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth, contentFollowCenter: true });
+    patchSection('layout', { ...DEFAULT_LAYOUT_PCTS });
+    patchSection('reading', { contentWidth: DEFAULT_SETTINGS.reading.contentWidth, contentFollowCenter: true });
     render();
   };
   d1.addEventListener('dblclick', resetLayout);

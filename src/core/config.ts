@@ -2,13 +2,14 @@ import type { Settings } from './types';
 
 const STORAGE_KEY = 'ohmyx.settings.v1';
 
-// Default three-column ratio, from the user's screenshot (total 1225px):
-// left 264px (21.6%) / center 655px (53.5%) / right 306px (25.0%).
-export const DEFAULT_LAYOUT_WIDTHS = { leftWidth: 264, centerWidth: 655, rightWidth: 306, contentWidth: 655 };
-// Previous defaults (v0.8.3 and earlier): untouched installs that still
-// hold exactly these values are migrated to DEFAULT_LAYOUT_WIDTHS on
-// load; a user who customised any width is left alone.
-const OLD_LAYOUT_WIDTHS = { leftWidth: 275, centerWidth: 600, rightWidth: 350, contentWidth: 600 };
+// Default three-column ratio, from the user's screenshot (old px total
+// 1225): left 264px (21.6%) / center 655px (53.5%) / right 306px
+// (25.0%). v0.9.16 stores the ratio as viewport percentages that sum
+// to 100 instead of px.
+export const DEFAULT_LAYOUT_PCTS = { leftPct: 22, centerPct: 53, rightPct: 25 };
+// Previous px defaults (v0.8.3 and earlier: 275/600/350), expressed as
+// the percentages they convert to, for the migration below.
+const OLD_LAYOUT_PCTS = { leftPct: 22, centerPct: 49, rightPct: 29 };
 
 export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
@@ -80,10 +81,9 @@ export const DEFAULT_SETTINGS: Settings = {
     enabled: false,
     fullWidth: false,
     centerFill: true,
-    leftWidth: 264,
-    rightWidth: 306,
-    centerWidth: 655,
-    contentWidth: 655,
+    leftPct: 22,
+    centerPct: 53,
+    rightPct: 25,
     imageScale: 0.5,
     imageMaxHeight: 50,
     hideSidebar: false,
@@ -133,21 +133,42 @@ export function getSettings(): Settings {
     stored = undefined;
   }
   cache = merge(DEFAULT_SETTINGS, stored);
+  // v0.9.16: column widths are viewport percentages summing to 100,
+  // not px. Stored px widths convert by proportion; the old px fields
+  // are dropped by merge (they are no longer in the defaults). This
+  // only runs in memory (cache); the next save persists it.
+  const storedLayout = isObject(stored) && isObject(stored.layout) ? stored.layout : null;
+  if (
+    storedLayout &&
+    typeof storedLayout.leftWidth === 'number' &&
+    typeof storedLayout.centerWidth === 'number' &&
+    typeof storedLayout.rightWidth === 'number' &&
+    !('leftPct' in storedLayout) &&
+    !('centerPct' in storedLayout) &&
+    !('rightPct' in storedLayout)
+  ) {
+    const total =
+      (storedLayout.leftWidth as number) + (storedLayout.centerWidth as number) + (storedLayout.rightWidth as number);
+    if (total > 0) {
+      const leftPct = Math.round(((storedLayout.leftWidth as number) / total) * 100);
+      const centerPct = Math.round(((storedLayout.centerWidth as number) / total) * 100);
+      cache.layout = { ...cache.layout, leftPct, centerPct, rightPct: 100 - leftPct - centerPct };
+    }
+  }
   // One-time migration for untouched installs: if every width is still
-  // exactly the old default, move to the new 264/655/306 default. This
-  // only runs in memory (cache); the next save persists it. Customised
+  // exactly the old default (now expressed as the percentages those px
+  // values convert to), move to the new default ratio. Customised
   // widths are never touched. The text width lives in reading (see
   // applyReading), so it migrates too.
   const l = cache.layout;
   if (
-    l.leftWidth === OLD_LAYOUT_WIDTHS.leftWidth &&
-    l.centerWidth === OLD_LAYOUT_WIDTHS.centerWidth &&
-    l.rightWidth === OLD_LAYOUT_WIDTHS.rightWidth &&
-    l.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth &&
-    cache.reading.contentWidth === OLD_LAYOUT_WIDTHS.contentWidth
+    l.leftPct === OLD_LAYOUT_PCTS.leftPct &&
+    l.centerPct === OLD_LAYOUT_PCTS.centerPct &&
+    l.rightPct === OLD_LAYOUT_PCTS.rightPct &&
+    cache.reading.contentWidth === 600
   ) {
-    cache.layout = { ...l, ...DEFAULT_LAYOUT_WIDTHS };
-    cache.reading = { ...cache.reading, contentWidth: DEFAULT_LAYOUT_WIDTHS.contentWidth };
+    cache.layout = { ...l, ...DEFAULT_LAYOUT_PCTS };
+    cache.reading = { ...cache.reading, contentWidth: 655 };
   }
   // v0.9.1 made photos a bit smaller (imageScale 1 -> 0.85, so
   // multi-photo grids read better); v0.9.5 goes further to 0.7 after

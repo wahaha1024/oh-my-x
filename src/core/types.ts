@@ -95,10 +95,13 @@ export interface LayoutSettings {
   fullWidth: boolean;
   /** With both side columns shown, the center takes the remaining width. */
   centerFill: boolean;
-  leftWidth: number;
-  rightWidth: number;
-  centerWidth: number;
-  contentWidth: number;
+  /** Column widths as percentages of the viewport width; the three
+   *  always sum to 100. (v0.9.16: was px leftWidth/centerWidth/
+   *  rightWidth; layout.contentWidth only mirrored centerWidth and
+   *  was never read, so it is gone. reading.contentWidth stays px.) */
+  leftPct: number;
+  centerPct: number;
+  rightPct: number;
   imageScale: number;
   /** Max photo height in viewport-height units (vh). Taller photos are
    *  capped; shorter ones are untouched (max-height only binds when taller). */

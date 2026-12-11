@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.17
+// @version      0.9.18
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1168,6 +1168,9 @@ ${handle}`.toLowerCase();
     const hideSidebar = layout.hideSidebar || fullWidth;
     const hideLeft = layout.hideLeft || fullWidth;
     const centerFill = layout.centerFill !== false && !fullWidth && !layout.hideSidebar;
+    const centerRightTotal = layout.centerPct + layout.rightPct;
+    const innerCenterPct = centerRightTotal > 0 ? (layout.centerPct / centerRightTotal * 100).toFixed(4) : "100";
+    const innerRightPct = centerRightTotal > 0 ? (layout.rightPct / centerRightTotal * 100).toFixed(4) : "0";
     root2.setAttribute("data-omx-hide-sidebar", hideSidebar ? "1" : "0");
     root2.setAttribute("data-omx-hide-left", hideLeft ? "1" : "0");
     root2.setAttribute("data-omx-full-width", fullWidth ? "1" : "0");
@@ -1207,16 +1210,17 @@ ${handle}`.toLowerCase();
       margin-left: auto !important;
       margin-right: auto !important;
     }
-    /* Outer grid: left rail + inner grid. */
+    /* Outer grid: left rail + inner grid. Container percentages make
+       the two tracks sum to the available width (no scrollbar drift). */
     [data-omx-layout-root] {
-      grid-template-columns: var(--omx-left-width) minmax(0, 1fr) !important;
+      grid-template-columns: ${layout.leftPct}% ${100 - layout.leftPct}% !important;
       max-width: 100vw !important;
       margin-left: 0 !important;
       margin-right: 0 !important;
     }
-    /* Inner grid: centre + right. */
+    /* Inner grid: centre + right, as shares of the inner container. */
     [data-omx-layout-inner] {
-      grid-template-columns: var(--omx-center-width) var(--omx-right-width) !important;
+      grid-template-columns: ${innerCenterPct}% ${innerRightPct}% !important;
       min-width: 0 !important;
     }
 
@@ -1234,51 +1238,69 @@ ${handle}`.toLowerCase();
       max-width: var(--omx-left-width) !important;
     }
 
-    /* Center column: <main> is the timeline; override X's 600px cap
-       (its max-width comes from --x-main-column-width, set above). */
+    /* Center column: <main> is a grid item, so let it stretch to its
+       track instead of giving it an explicit width/max-width. The old
+       explicit pair let the timeline wrapper below collapse to a
+       0-width, auto-margined box (posts invisible) even though main
+       itself measured correctly. --x-timeline-max-width:none removes
+       X's 600px timeline cap so posts fill the centre column. */
     main {
-      width: var(--omx-center-width) !important;
+      flex-grow: 1 !important;
+      width: auto !important;
       min-width: 0 !important;
-      max-width: var(--omx-center-width) !important;
+      max-width: none !important;
+      justify-self: stretch !important;
+      --x-timeline-max-width: none !important;
     }
-    /* Right sidebar: <aside> is the only one on the page. min-width:0
-       matters: without it the grid item's automatic minimum size (its
-       content, ~X's native width) keeps it wider than the width set
-       here, and the extra width pushes the whole block past the
-       viewport's right edge. */
+    /* Inner containers must stretch with main; X sizes some of them
+       shrink-to-fit / capped, which is what left the timeline at 0. */
+    main > div,
+    main > div > div {
+      align-self: stretch !important;
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: none !important;
+    }
+    /* The timeline wrapper must not be centred as a capped box. An
+       independent narrower reading width (applyReading, follow off)
+       re-adds the cap + auto margins with a more specific selector. */
+    main > div > div:last-child {
+      margin-left: 0 !important;
+      margin-right: 0 !important;
+    }
+    /* Right sidebar: <aside> is main's sibling and the inner grid's
+       second item. Stretch it to its track the same way; min-width:0
+       stops its content's automatic minimum size from widening it. */
     [data-omx-layout-inner] > aside {
-      width: var(--omx-right-width) !important;
+      width: auto !important;
       min-width: 0 !important;
-      max-width: var(--omx-right-width) !important;
+      max-width: none !important;
+      justify-self: stretch !important;
     }
-    /* The sidebar's inner wrapper is X-native wide too: capping only
-       the column leaves the content itself sticking out past the
-       viewport edge, so the search box, trends and Follow buttons still
-       get clipped even when the column box is exactly the right width.
-       Cap the wrapper to the same width. */
+    /* Sidebar inner wrapper/cards: fill the column, never overflow it.
+       A percentage cap (not the old vw width) tracks the actual cell. */
     [data-omx-layout-inner] > aside > div {
-      width: var(--omx-right-width) !important;
+      width: auto !important;
       min-width: 0 !important;
-      max-width: var(--omx-right-width) !important;
+      max-width: 100% !important;
     }
-    /* The sidebar cards themselves (search, trends, follows) each
-       carry X's native width, so they still overflow the wrapper and
-       push the Follow buttons past the viewport edge. Cap every
-       descendant div to the column width. */
     [data-omx-layout-inner] > aside div {
-      max-width: var(--omx-right-width) !important;
+      max-width: 100% !important;
     }
 
-    /* Sidebar hidden: centre grows, leaving a tunable gap on the right.
-       The inner grid becomes a single column; main takes the space. */
+    /* Sidebar hidden: centre grows, leaving only the tunable rightGap.
+       The gap is a grid track size, not a max-width on main, so main
+       still stretches (and its timeline fills it) in the stretch model. */
     html[data-omx-hide-sidebar="1"] [data-omx-layout-inner] > aside { display: none !important; }
     html[data-omx-hide-sidebar="1"] [data-omx-layout-inner] {
-      grid-template-columns: minmax(0, 1fr) !important;
+      grid-template-columns: minmax(0, calc(100% - var(--omx-right-gap))) !important;
     }
     html[data-omx-hide-sidebar="1"] main {
       width: auto !important;
       min-width: 0 !important;
-      max-width: calc(100vw - var(--omx-left-width) - var(--omx-right-gap)) !important;
+      max-width: none !important;
+      justify-self: stretch !important;
+      --x-timeline-max-width: none !important;
     }
     /* 隐藏右栏时正文铺满主列，右侧只留 rightGap。
        X 的 main 是列向 flex，子元素只按内容自然宽度排布，右侧会空出
@@ -1307,20 +1329,23 @@ ${handle}`.toLowerCase();
     }
 
     /* Center fill: with both side columns shown, the middle column takes
-       the remaining width between them instead of its fixed width.
-       The inner grid's first track becomes flexible; main must NOT be
-       capped by its fixed width, or it would sit centred in a wide
-       column with blank on both sides. */
+       the remaining width between them instead of its fixed share.
+       The aside keeps its re-based share of the inner grid; main
+       stretches in the flexible track (no explicit width/max-width). */
     html[data-omx-center-fill="1"] [data-omx-layout-inner] {
-      grid-template-columns: minmax(0, 1fr) var(--omx-right-width) !important;
+      grid-template-columns: minmax(0, 1fr) ${innerRightPct}% !important;
+    }
+    /* With the left rail also hidden the inner grid spans the whole
+       page, so the aside share is simply rightPct of the container. */
+    html[data-omx-center-fill="1"][data-omx-hide-left="1"] [data-omx-layout-inner] {
+      grid-template-columns: minmax(0, 1fr) ${layout.rightPct}% !important;
     }
     html[data-omx-center-fill="1"] main {
       width: auto !important;
       min-width: 0 !important;
-      max-width: calc(100vw - var(--omx-left-width) - var(--omx-right-width)) !important;
-    }
-    html[data-omx-center-fill="1"][data-omx-hide-left="1"] main {
-      max-width: calc(100vw - var(--omx-right-width)) !important;
+      max-width: none !important;
+      justify-self: stretch !important;
+      --x-timeline-max-width: none !important;
     }
     html[data-omx-center-fill="1"] main > div {
       align-self: stretch !important;
@@ -1343,21 +1368,24 @@ ${handle}`.toLowerCase();
     }
 
     /* Left nav hidden: centre starts at the left edge. The outer grid
-       becomes a single column holding only the inner grid. */
+       becomes a single column holding only the inner grid, whose
+       centre/right shares then expand to fill the whole container
+       (center-fill + hide-left re-bases the aside share above, and
+       hide-sidebar keeps only the rightGap track). */
     html[data-omx-hide-left="1"] [data-omx-layout-root] > div:first-child { display: none !important; }
     html[data-omx-hide-left="1"] [data-omx-layout-root] {
       grid-template-columns: minmax(0, 1fr) !important;
     }
-    html[data-omx-hide-left="1"][data-omx-hide-sidebar="1"] main {
-      max-width: calc(100vw - var(--omx-right-gap)) !important;
-    }
 
     /* Full-width reading: both side columns are hidden (see the
        effective hide flags above) and the post column uses the whole
-       viewport, leaving only a 16px margin on the left. Placed after
-       the rules above so it wins at equal specificity. */
+       viewport, leaving only a 16px margin on each side (padding on
+       the grid, not a max-width on main). Placed after the rules
+       above so it wins at equal specificity. */
     html[data-omx-full-width="1"] [data-omx-layout-root] {
+      box-sizing: border-box !important;
       padding-left: 16px !important;
+      padding-right: 16px !important;
       grid-template-columns: minmax(0, 1fr) !important;
     }
     html[data-omx-full-width="1"] [data-omx-layout-inner] {
@@ -1366,7 +1394,9 @@ ${handle}`.toLowerCase();
     html[data-omx-full-width="1"] main {
       width: auto !important;
       min-width: 0 !important;
-      max-width: calc(100vw - 32px) !important;
+      max-width: none !important;
+      justify-self: stretch !important;
+      --x-timeline-max-width: none !important;
     }
     html[data-omx-full-width="1"] main > div {
       align-self: stretch !important;
@@ -1486,6 +1516,8 @@ ${handle}`.toLowerCase();
     const follow = reading.contentFollowCenter !== false;
     const followCenter = follow && layout && !layout.hideSidebar;
     const contentWidthValue = followCenter ? `var(--omx-center-width, ${reading.contentWidth}px)` : `${reading.contentWidth}px`;
+    const fillTimeline = Boolean(layout?.enabled && follow);
+    const variantFills = layout?.fullWidth || layout && layout.centerFill !== false && !layout.hideSidebar;
     const css = `
     :root {
       --omx-reading-font-size: ${reading.fontSize}px;
@@ -1499,7 +1531,14 @@ ${handle}`.toLowerCase();
       font-family: var(--omx-reading-font-family) !important;
     }
     [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
-    ${layout?.fullWidth || layout && layout.centerFill !== false && !layout.hideSidebar ? "" : `main > div:first-child > div:last-child {
+    ${fillTimeline ? `main > div:first-child > div:last-child,
+    main > div:first-child > div:has(article),
+    main div:has(> section:has(article)) {
+      width: 100% !important;
+      max-width: none !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
+    }` : variantFills ? "" : `main > div:first-child > div:last-child {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;

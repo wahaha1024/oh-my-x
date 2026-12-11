@@ -718,20 +718,13 @@ export function applyLayout(layout: LayoutSettings): void {
   const fullWidth = layout.fullWidth === true;
   const hideSidebar = layout.hideSidebar || fullWidth;
   const hideLeft = layout.hideLeft || fullWidth;
-  // Center fill: with both side columns shown, the middle column takes
-  // whatever width is left between them instead of its fixed width, so
-  // the text uses the whole middle region and no blank is left outside
-  // the three-column block.
+  // Center fill is the flex model's natural behaviour: the timeline
+  // column flexes into whatever main leaves after the fixed right
+  // column. Turning it off caps that column at centerPct instead
+  // (see the center-fill="0" rules below). It is reported off while
+  // the sidebar is hidden because hide-sidebar has its own fill rule
+  // (timeline fills main, leaving only rightGap).
   const centerFill = layout.centerFill !== false && !fullWidth && !layout.hideSidebar;
-  // The inner grid only spans the centre+right share of the page, so its
-  // two tracks are those percentages re-based to the inner container.
-  // Using container percentages (instead of vw) keeps the three columns
-  // summing to exactly the available width even with a scrollbar.
-  const centerRightTotal = layout.centerPct + layout.rightPct;
-  const innerCenterPct =
-    centerRightTotal > 0 ? ((layout.centerPct / centerRightTotal) * 100).toFixed(4) : '100';
-  const innerRightPct =
-    centerRightTotal > 0 ? ((layout.rightPct / centerRightTotal) * 100).toFixed(4) : '0';
   root.setAttribute('data-omx-hide-sidebar', hideSidebar ? '1' : '0');
   root.setAttribute('data-omx-hide-left', hideLeft ? '1' : '0');
   root.setAttribute('data-omx-full-width', fullWidth ? '1' : '0');
@@ -750,232 +743,181 @@ export function applyLayout(layout: LayoutSettings): void {
       --omx-image-max-height: ${layout.imageMaxHeight}vh;
     }
 
-    /* The layout containers are tagged by layout.ts. Current X is two
-       nested grids, not the old flexbox shell:
-         page container  [data-omx-layout-page]  (defines
-           --x-main-column-width, overall max-width)
-           └─ outer grid  [data-omx-layout-root]  (left rail + inner grid)
-                └─ inner grid  [data-omx-layout-inner]  (main + aside)
-       Column widths are set with grid-template-columns, and the centre
-       width is also pushed into X's own --x-main-column-width variable
-       (main's max-width comes from it). */
-    [data-omx-layout-page] {
-      --x-main-column-width: var(--omx-center-width) !important;
-      max-width: 100vw !important;
-      margin-left: 0 !important;
-      margin-right: auto !important;
-    }
-    /* Centre alignment: the page container is mx-auto by X, so letting
-       both margins stay auto centres the whole three-column block. */
-    html[data-omx-align="center"] [data-omx-layout-page] {
-      margin-left: auto !important;
-      margin-right: auto !important;
-    }
-    /* Outer grid: left rail + inner grid. Container percentages make
-       the two tracks sum to the available width (no scrollbar drift). */
-    [data-omx-layout-root] {
-      grid-template-columns: ${layout.leftPct}% ${100 - layout.leftPct}% !important;
-      max-width: 100vw !important;
-      margin-left: 0 !important;
-      margin-right: 0 !important;
-    }
-    /* Inner grid: centre + right, as shares of the inner container. */
-    [data-omx-layout-inner] {
-      grid-template-columns: ${innerCenterPct}% ${innerRightPct}% !important;
-      min-width: 0 !important;
-    }
+    /* Current X is flex, not grid (verified live 2026-12-11):
+         inner row [data-omx-layout-inner] > [header, main]
+           header = left rail (native flex-grow:1, so it must be
+             pinned to the left width or it eats the leftover space
+             and right-aligns the nav, leaving a blank on the left)
+           main (flex-grow:1) > div > div > div (row) >
+             [timeline column, sidebar column]
+       The centre width is implicit: header takes leftPct, the
+       sidebar column takes rightPct, and the timeline column
+       flexes into the rest, i.e. 100 - left - right = centerPct
+       in the percentage model. The old grid track rules were inert
+       on these flex containers and are gone. */
 
-    /* Left rail: the outer grid's first child wraps the sticky nav.
-       Cap the wrapper chain so a narrow left width is not overflowed
-       by X's own 256px rail width. */
-    [data-omx-layout-root] > div:first-child,
-    [data-omx-layout-root] > div:first-child > div {
+    /* Left rail: pin header and its wrapper chain to the left width.
+       Scoped to the tagged inner row so no other <header> is touched.
+       The 8px horizontal padding on one wrapper is cleared, or the
+       nav sits 8px in from the left edge. */
+    [data-omx-layout-inner] > header {
+      flex: 0 0 var(--omx-left-width) !important;
       width: var(--omx-left-width) !important;
-      min-width: var(--omx-left-width) !important;
       max-width: var(--omx-left-width) !important;
+    }
+    [data-omx-layout-inner] > header > div,
+    [data-omx-layout-inner] > header > div > div,
+    [data-omx-layout-inner] > header > div > div > div,
+    [data-omx-layout-inner] > header > div > div > div > div {
+      width: var(--omx-left-width) !important;
+      max-width: var(--omx-left-width) !important;
+    }
+    [data-omx-layout-inner] > header > div > div > div {
+      padding-left: 0 !important;
+      padding-right: 0 !important;
     }
     nav[aria-label="主要"] {
       width: var(--omx-left-width) !important;
       max-width: var(--omx-left-width) !important;
     }
 
-    /* Center column: <main> is a grid item, so let it stretch to its
-       track instead of giving it an explicit width/max-width. The old
-       explicit pair let the timeline wrapper below collapse to a
-       0-width, auto-margined box (posts invisible) even though main
-       itself measured correctly. --x-timeline-max-width:none removes
-       X's 600px timeline cap so posts fill the centre column. */
+    /* Centre + right: main flexes into the space after the header.
+       min-width:0 lets it shrink below its content's automatic
+       minimum instead of overflowing the row. */
     main {
-      flex-grow: 1 !important;
-      width: auto !important;
+      flex: 1 1 0 !important;
       min-width: 0 !important;
-      max-width: none !important;
-      justify-self: stretch !important;
-      --x-timeline-max-width: none !important;
     }
-    /* Inner containers must stretch with main; X sizes some of them
-       shrink-to-fit / capped, which is what left the timeline at 0. */
+    /* Clear max-width caps on main's structural ancestors of the
+       timeline/sidebar row. The verified test used a blanket
+       a blanket main-div max-width:none rule to clear X's nested hardcoded
+       600px timeline caps; this narrows it to the row ancestors and
+       the two columns (below), so unrelated capped components
+       elsewhere in main keep their caps. Image sizing is unaffected:
+       the photo-frame max-width rule further down has higher
+       specificity than these column-descendant rules. */
     main > div,
-    main > div > div {
-      align-self: stretch !important;
-      width: 100% !important;
-      min-width: 0 !important;
+    main > div > div,
+    main > div > div > div {
       max-width: none !important;
     }
-    /* The timeline wrapper must not be centred as a capped box. An
-       independent narrower reading width (applyReading, follow off)
-       re-adds the cap + auto margins with a more specific selector. */
-    main > div > div:last-child {
-      margin-left: 0 !important;
+    /* The timeline/sidebar row: native justify-content:space-between
+       would park the sidebar at the right edge and leave the slack
+       as a gap; flex-start packs the columns, and the timeline's
+       flex (below) absorbs the slack instead. Guarded on the last
+       column actually holding an aside, so pages whose main row is
+       not timeline+sidebar are left alone. */
+    main > div > div > div:has(> div:last-child aside) {
+      justify-content: flex-start !important;
+    }
+    /* Timeline column: flex:1 1 0 + min-width:0 is load-bearing.
+       Native flex is 1/0/auto (shrink:0, basis:auto), so without
+       this it refuses to shrink and pushes the sidebar off-screen. */
+    main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child),
+    main > div > div > div > div:only-child {
+      flex: 1 1 0 !important;
+      min-width: 0 !important;
+      /* The column itself carries a hardcoded max-width:600px cap;
+         flex-grow alone cannot exceed it, so clear it here too
+         (the descendant rule below only reaches inner wrappers). */
+      max-width: none !important;
+    }
+    /* Sidebar column: fixed at the right width. Native margin-right
+       is 70px and must be cleared or the right edge leaves a blank. */
+    main > div > div > div > div:last-child:not(:first-child):has(aside) {
+      flex: 0 0 var(--omx-right-width) !important;
+      width: var(--omx-right-width) !important;
+      min-width: 0 !important;
       margin-right: 0 !important;
     }
-    /* Right sidebar: <aside> is main's sibling and the inner grid's
-       second item. Stretch it to its track the same way; min-width:0
-       stops its content's automatic minimum size from widening it. */
-    [data-omx-layout-inner] > aside {
-      width: auto !important;
-      min-width: 0 !important;
+    /* Clear the nested 600px caps inside the timeline column, and
+       any fixed caps inside the sidebar column, so both columns'
+       content fills the column width. */
+    main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) div,
+    main > div > div > div > div:only-child div,
+    main > div > div > div > div:last-child:not(:first-child):has(aside) div {
       max-width: none !important;
-      justify-self: stretch !important;
     }
-    /* Sidebar inner wrapper/cards: fill the column, never overflow it.
-       A percentage cap (not the old vw width) tracks the actual cell. */
-    [data-omx-layout-inner] > aside > div {
-      width: auto !important;
-      min-width: 0 !important;
-      max-width: 100% !important;
+    /* Sidebar inner chain is fixed at 350px three layers deep;
+       stretch it (and the aside itself) to the column width. */
+    main > div > div > div > div:last-child:not(:first-child):has(aside) > div > div:last-child,
+    main > div > div > div > div:last-child:not(:first-child):has(aside) > div > div:last-child > div,
+    main > div > div > div > div:last-child:not(:first-child):has(aside) > div > div:last-child > div > div {
+      width: 100% !important;
     }
-    [data-omx-layout-inner] > aside div {
-      max-width: 100% !important;
+    main > div > div > div > div:last-child:not(:first-child):has(aside) aside {
+      width: 100% !important;
+      max-width: none !important;
     }
 
-    /* Sidebar hidden: centre grows, leaving only the tunable rightGap.
-       The gap is a grid track size, not a max-width on main, so main
-       still stretches (and its timeline fills it) in the stretch model. */
-    html[data-omx-hide-sidebar="1"] [data-omx-layout-inner] > aside { display: none !important; }
-    html[data-omx-hide-sidebar="1"] [data-omx-layout-inner] {
-      grid-template-columns: minmax(0, calc(100% - var(--omx-right-gap))) !important;
+    /* Center fill off: cap the timeline column at centerPct instead
+       of letting it flex. With both side columns shown there is no
+       slack (left + center + right = 100), so this only bites when
+       the left rail is hidden: then the slack sits between the
+       timeline and the sidebar (sidebar pinned right via auto
+       margin), or the whole block is centred when align=center. */
+    html[data-omx-center-fill="0"][data-omx-hide-sidebar="0"]
+      main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) {
+      flex: 0 1 var(--omx-center-width) !important;
+      width: var(--omx-center-width) !important;
+      max-width: var(--omx-center-width) !important;
+    }
+    html[data-omx-center-fill="0"][data-omx-hide-sidebar="0"][data-omx-hide-left="1"][data-omx-align="left"]
+      main > div > div > div > div:last-child:not(:first-child):has(aside) {
+      margin-left: auto !important;
+    }
+    html[data-omx-center-fill="0"][data-omx-hide-sidebar="0"][data-omx-align="center"]
+      main > div > div > div:has(> div:last-child aside) {
+      justify-content: center !important;
+    }
+
+    /* Sidebar hidden: hide the sidebar column, timeline fills main
+       leaving only the tunable rightGap on the right. The timeline
+       rules here are unguarded (no aside required) because the user
+       explicitly asked for the fill; the aside is display:none but
+       still in the DOM, so the guarded base rules keep applying. */
+    html[data-omx-hide-sidebar="1"]
+      main > div > div > div > div:last-child:not(:first-child):has(aside),
+    html[data-omx-hide-sidebar="1"] aside {
+      display: none !important;
     }
     html[data-omx-hide-sidebar="1"] main {
-      width: auto !important;
-      min-width: 0 !important;
-      max-width: none !important;
-      justify-self: stretch !important;
-      --x-timeline-max-width: none !important;
+      box-sizing: border-box !important;
+      padding-right: var(--omx-right-gap) !important;
     }
-    /* 隐藏右栏时正文铺满主列，右侧只留 rightGap。
-       X 的 main 是列向 flex，子元素只按内容自然宽度排布，右侧会空出
-       一段；强制拉伸到 main 全宽。 */
-    html[data-omx-hide-sidebar="1"] main > div {
-      align-self: stretch !important;
-      width: 100% !important;
+    html[data-omx-hide-sidebar="1"] main > div > div > div > div:first-child:not(:last-child),
+    html[data-omx-hide-sidebar="1"] main > div > div > div > div:only-child {
+      flex: 1 1 0 !important;
       min-width: 0 !important;
     }
-    html[data-omx-hide-sidebar="1"] main > div:first-child > div:last-child {
-      max-width: none !important;
-    }
-    /* Same, located by content instead of position: on pages whose
-       centre has extra wrappers (History's title/tabs rows),
-       :last-child can point at the wrong div. The list container is
-       the div holding the post cells. */
-    html[data-omx-hide-sidebar="1"] main > div:first-child > div:has(article) {
-      max-width: none !important;
-    }
-    /* Same, located by the section it holds: on History the 600px cap
-       lives on the div directly above the tweet-list section, which
-       neither selector above reaches (diagnosed live: the capped div
-       is the one whose direct child is the section). */
-    html[data-omx-hide-sidebar="1"] main div:has(> section:has(article)) {
+    html[data-omx-hide-sidebar="1"] main > div > div > div > div:first-child:not(:last-child) div,
+    html[data-omx-hide-sidebar="1"] main > div > div > div > div:only-child div {
       max-width: none !important;
     }
 
-    /* Center fill: with both side columns shown, the middle column takes
-       the remaining width between them instead of its fixed share.
-       The aside keeps its re-based share of the inner grid; main
-       stretches in the flexible track (no explicit width/max-width). */
-    html[data-omx-center-fill="1"] [data-omx-layout-inner] {
-      grid-template-columns: minmax(0, 1fr) ${innerRightPct}% !important;
-    }
-    /* With the left rail also hidden the inner grid spans the whole
-       page, so the aside share is simply rightPct of the container. */
-    html[data-omx-center-fill="1"][data-omx-hide-left="1"] [data-omx-layout-inner] {
-      grid-template-columns: minmax(0, 1fr) ${layout.rightPct}% !important;
-    }
-    html[data-omx-center-fill="1"] main {
-      width: auto !important;
-      min-width: 0 !important;
-      max-width: none !important;
-      justify-self: stretch !important;
-      --x-timeline-max-width: none !important;
-    }
-    html[data-omx-center-fill="1"] main > div {
-      align-self: stretch !important;
-      width: 100% !important;
-      min-width: 0 !important;
-    }
-    html[data-omx-center-fill="1"] main > div:first-child > div:last-child {
-      max-width: none !important;
-    }
-    /* Located by content, see the hide-sidebar note above. */
-    html[data-omx-center-fill="1"] main > div:first-child > div:has(article) {
-      max-width: none !important;
-    }
-    /* Same, located by the section it holds: on History the 600px cap
-       lives on the div directly above the tweet-list section, which
-       neither selector above reaches (diagnosed live: the capped div
-       is the one whose direct child is the section). */
-    html[data-omx-center-fill="1"] main div:has(> section:has(article)) {
-      max-width: none !important;
+    /* Left nav hidden: header leaves the row, main (flex:1 1 0)
+       takes the full width, and the timeline/sidebar split inside
+       main is unchanged. */
+    html[data-omx-hide-left="1"] [data-omx-layout-inner] > header {
+      display: none !important;
     }
 
-    /* Left nav hidden: centre starts at the left edge. The outer grid
-       becomes a single column holding only the inner grid, whose
-       centre/right shares then expand to fill the whole container
-       (center-fill + hide-left re-bases the aside share above, and
-       hide-sidebar keeps only the rightGap track). */
-    html[data-omx-hide-left="1"] [data-omx-layout-root] > div:first-child { display: none !important; }
-    html[data-omx-hide-left="1"] [data-omx-layout-root] {
-      grid-template-columns: minmax(0, 1fr) !important;
-    }
-
-    /* Full-width reading: both side columns are hidden (see the
-       effective hide flags above) and the post column uses the whole
-       viewport, leaving only a 16px margin on each side (padding on
-       the grid, not a max-width on main). Placed after the rules
-       above so it wins at equal specificity. */
-    html[data-omx-full-width="1"] [data-omx-layout-root] {
+    /* Full-width reading: both side columns hidden (via the
+       effective hide flags above), timeline fills the viewport
+       leaving a 16px margin on each side. Placed last so its
+       padding wins over the hide-sidebar rightGap padding. */
+    html[data-omx-full-width="1"] main {
       box-sizing: border-box !important;
       padding-left: 16px !important;
       padding-right: 16px !important;
-      grid-template-columns: minmax(0, 1fr) !important;
     }
-    html[data-omx-full-width="1"] [data-omx-layout-inner] {
-      grid-template-columns: minmax(0, 1fr) !important;
-    }
-    html[data-omx-full-width="1"] main {
-      width: auto !important;
-      min-width: 0 !important;
-      max-width: none !important;
-      justify-self: stretch !important;
-      --x-timeline-max-width: none !important;
-    }
-    html[data-omx-full-width="1"] main > div {
-      align-self: stretch !important;
-      width: 100% !important;
+    html[data-omx-full-width="1"] main > div > div > div > div:first-child:not(:last-child),
+    html[data-omx-full-width="1"] main > div > div > div > div:only-child {
+      flex: 1 1 0 !important;
       min-width: 0 !important;
     }
-    html[data-omx-full-width="1"] main > div:first-child > div:last-child {
-      max-width: none !important;
-    }
-    /* Located by content, see the hide-sidebar note above. */
-    html[data-omx-full-width="1"] main > div:first-child > div:has(article) {
-      max-width: none !important;
-    }
-    /* Same, located by the section it holds: on History the 600px cap
-       lives on the div directly above the tweet-list section, which
-       neither selector above reaches (diagnosed live: the capped div
-       is the one whose direct child is the section). */
-    html[data-omx-full-width="1"] main div:has(> section:has(article)) {
+    html[data-omx-full-width="1"] main > div > div > div > div:first-child:not(:last-child) div,
+    html[data-omx-full-width="1"] main > div > div > div > div:only-child div {
       max-width: none !important;
     }
 
@@ -1081,23 +1023,31 @@ export function applyReading(reading: ReadingSettings, layout: LayoutSettings): 
   const family = FONT_STACKS[reading.fontFamily] ?? FONT_STACKS.system;
   // The text column width has two modes:
   //  - Follow-centre (default) with layout tuning on: the timeline
-  //    fills the centre column (width:100%, no cap, no auto margins).
-  //    Capping it to the centre width with margin:auto was part of the
-  //    v0.9.17 collapse — the wrapper shrank to a 0-width centred box
-  //    and posts vanished even though main measured correctly.
-  //  - Independent reading width (follow off): keep the px cap +
-  //    centering, so the user can read in a narrower column.
-  // Full-width / centre-fill already fill via the layout rules, and
-  // with layout tuning off the follow value falls back to the px
-  // reading width (the layout variable is absent then).
+  //    already fills the centre column via the flex layout rules
+  //    (timeline column flex:1 1 0, nested caps cleared), so the
+  //    reading layer only re-asserts width:100% / no cap / no auto
+  //    margins on the tweet-list wrapper and must not re-cap it to
+  //    a centred narrower box.
+  //  - Independent reading width (follow off, or layout off): cap
+  //    the tweet-list wrapper at the px reading width and centre it
+  //    with auto margins. This applies even under center-fill /
+  //    full-width: an explicit narrower reading width is the user's
+  //    choice and wins over the fill variants.
+  // The wrapper is located by the section it holds (the div whose
+  // direct child is the tweet-list section). The second, guarded
+  // selector mirrors the layout rules' timeline-column path with an
+  // extra html attribute so its specificity beats the layout layer's
+  // column-descendant max-width:none when layout is on; the plain
+  // selector covers layout-off and non-sidebar pages.
   const follow = reading.contentFollowCenter !== false;
-  const followCenter = follow && layout && !layout.hideSidebar;
-  const contentWidthValue = followCenter
-    ? `var(--omx-center-width, ${reading.contentWidth}px)`
-    : `${reading.contentWidth}px`;
   const fillTimeline = Boolean(layout?.enabled && follow);
-  const variantFills =
-    layout?.fullWidth || (layout && layout.centerFill !== false && !layout.hideSidebar);
+  const contentWidthValue =
+    fillTimeline && !layout.hideSidebar
+      ? `var(--omx-center-width, ${reading.contentWidth}px)`
+      : `${reading.contentWidth}px`;
+  const textWrapper = 'main div:has(> section:has(article))';
+  const guardedTextWrapper =
+    'html[data-omx-align] main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) div:has(> section:has(article))';
   const css = `
     :root {
       --omx-reading-font-size: ${reading.fontSize}px;
@@ -1113,27 +1063,15 @@ export function applyReading(reading: ReadingSettings, layout: LayoutSettings): 
     [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
     ${
       fillTimeline
-        ? `main > div:first-child > div:last-child,
-    main > div:first-child > div:has(article),
-    main div:has(> section:has(article)) {
+        ? `${textWrapper},
+    ${guardedTextWrapper} {
       width: 100% !important;
       max-width: none !important;
       margin-left: 0 !important;
       margin-right: 0 !important;
     }`
-        : variantFills
-          ? ''
-          : `main > div:first-child > div:last-child {
-      max-width: var(--omx-reading-content-width) !important;
-      margin-left: auto !important;
-      margin-right: auto !important;
-    }
-    main > div:first-child > div:has(article) {
-      max-width: var(--omx-reading-content-width) !important;
-      margin-left: auto !important;
-      margin-right: auto !important;
-    }
-    main div:has(> section:has(article)) {
+        : `${textWrapper},
+    ${guardedTextWrapper} {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;

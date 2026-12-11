@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.19
+// @version      0.9.20
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1174,6 +1174,23 @@ ${handle}`.toLowerCase();
     root2.setAttribute("data-omx-center-fill", centerFill ? "1" : "0");
     root2.setAttribute("data-omx-align", layout.align);
     root2.setAttribute("data-omx-full-media", layout.fullWidthMedia ? "1" : "0");
+    const pct = (n) => `${Number(n.toFixed(4))}%`;
+    const centerRight = layout.centerPct + layout.rightPct;
+    const innerCenterShare = centerRight > 0 ? layout.centerPct / centerRight * 100 : 100;
+    const innerRightShare = centerRight > 0 ? layout.rightPct / centerRight * 100 : 0;
+    const gridRootColumns = hideLeft ? "minmax(0, 1fr)" : `${pct(layout.leftPct)} ${pct(100 - layout.leftPct)}`;
+    let gridInnerColumns;
+    let gridInnerJustify = "";
+    if (hideSidebar) {
+      gridInnerColumns = "minmax(0, 1fr)";
+    } else if (hideLeft && centerFill) {
+      gridInnerColumns = `minmax(0, 1fr) ${pct(layout.rightPct)}`;
+    } else if (hideLeft) {
+      gridInnerColumns = `${pct(layout.centerPct)} ${pct(layout.rightPct)}`;
+      gridInnerJustify = layout.align === "center" ? "justify-content: center !important;" : "justify-content: space-between !important;";
+    } else {
+      gridInnerColumns = `${pct(innerCenterShare)} ${pct(innerRightShare)}`;
+    }
     const css = `
     :root {
       /* Column widths are viewport percentages (three sum to 100),
@@ -1186,7 +1203,7 @@ ${handle}`.toLowerCase();
       --omx-image-max-height: ${layout.imageMaxHeight}vh;
     }
 
-    /* Current X is flex, not grid (verified live 2026-12-11):
+    /* FLEX layout (inner:has(> header); verified live 2026-12-11):
          inner row [data-omx-layout-inner] > [header, main]
            header = left rail (native flex-grow:1, so it must be
              pinned to the left width or it eats the leftover space
@@ -1196,30 +1213,31 @@ ${handle}`.toLowerCase();
        The centre width is implicit: header takes leftPct, the
        sidebar column takes rightPct, and the timeline column
        flexes into the rest, i.e. 100 - left - right = centerPct
-       in the percentage model. The old grid track rules were inert
-       on these flex containers and are gone. */
+       in the percentage model. All flex rules are scoped under
+       inner:has(> header) so they cannot hit the grid layout,
+       where header is the tab bar inside main. */
 
     /* Left rail: pin header and its wrapper chain to the left width.
        Scoped to the tagged inner row so no other <header> is touched.
        The 8px horizontal padding on one wrapper is cleared, or the
        nav sits 8px in from the left edge. */
-    [data-omx-layout-inner] > header {
+    [data-omx-layout-inner]:has(> header) > header {
       flex: 0 0 var(--omx-left-width) !important;
       width: var(--omx-left-width) !important;
       max-width: var(--omx-left-width) !important;
     }
-    [data-omx-layout-inner] > header > div,
-    [data-omx-layout-inner] > header > div > div,
-    [data-omx-layout-inner] > header > div > div > div,
-    [data-omx-layout-inner] > header > div > div > div > div {
+    [data-omx-layout-inner]:has(> header) > header > div,
+    [data-omx-layout-inner]:has(> header) > header > div > div,
+    [data-omx-layout-inner]:has(> header) > header > div > div > div,
+    [data-omx-layout-inner]:has(> header) > header > div > div > div > div {
       width: var(--omx-left-width) !important;
       max-width: var(--omx-left-width) !important;
     }
-    [data-omx-layout-inner] > header > div > div > div {
+    [data-omx-layout-inner]:has(> header) > header > div > div > div {
       padding-left: 0 !important;
       padding-right: 0 !important;
     }
-    nav[aria-label="主要"] {
+    [data-omx-layout-inner]:has(> header) nav[aria-label="主要"] {
       width: var(--omx-left-width) !important;
       max-width: var(--omx-left-width) !important;
     }
@@ -1227,7 +1245,7 @@ ${handle}`.toLowerCase();
     /* Centre + right: main flexes into the space after the header.
        min-width:0 lets it shrink below its content's automatic
        minimum instead of overflowing the row. */
-    main {
+    [data-omx-layout-inner]:has(> header) > main {
       flex: 1 1 0 !important;
       min-width: 0 !important;
     }
@@ -1239,9 +1257,9 @@ ${handle}`.toLowerCase();
        elsewhere in main keep their caps. Image sizing is unaffected:
        the photo-frame max-width rule further down has higher
        specificity than these column-descendant rules. */
-    main > div,
-    main > div > div,
-    main > div > div > div {
+    [data-omx-layout-inner]:has(> header) > main > div,
+    [data-omx-layout-inner]:has(> header) > main > div > div,
+    [data-omx-layout-inner]:has(> header) > main > div > div > div {
       max-width: none !important;
     }
     /* The timeline/sidebar row: native justify-content:space-between
@@ -1250,14 +1268,14 @@ ${handle}`.toLowerCase();
        flex (below) absorbs the slack instead. Guarded on the last
        column actually holding an aside, so pages whose main row is
        not timeline+sidebar are left alone. */
-    main > div > div > div:has(> div:last-child aside) {
+    [data-omx-layout-inner]:has(> header) > main > div > div > div:has(> div:last-child aside) {
       justify-content: flex-start !important;
     }
     /* Timeline column: flex:1 1 0 + min-width:0 is load-bearing.
        Native flex is 1/0/auto (shrink:0, basis:auto), so without
        this it refuses to shrink and pushes the sidebar off-screen. */
-    main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child),
-    main > div > div > div > div:only-child {
+    [data-omx-layout-inner]:has(> header) > main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child),
+    [data-omx-layout-inner]:has(> header) > main > div > div > div > div:only-child {
       flex: 1 1 0 !important;
       min-width: 0 !important;
       /* The column itself carries a hardcoded max-width:600px cap;
@@ -1267,7 +1285,7 @@ ${handle}`.toLowerCase();
     }
     /* Sidebar column: fixed at the right width. Native margin-right
        is 70px and must be cleared or the right edge leaves a blank. */
-    main > div > div > div > div:last-child:not(:first-child):has(aside) {
+    [data-omx-layout-inner]:has(> header) > main > div > div > div > div:last-child:not(:first-child):has(aside) {
       flex: 0 0 var(--omx-right-width) !important;
       width: var(--omx-right-width) !important;
       min-width: 0 !important;
@@ -1276,19 +1294,19 @@ ${handle}`.toLowerCase();
     /* Clear the nested 600px caps inside the timeline column, and
        any fixed caps inside the sidebar column, so both columns'
        content fills the column width. */
-    main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) div,
-    main > div > div > div > div:only-child div,
-    main > div > div > div > div:last-child:not(:first-child):has(aside) div {
+    [data-omx-layout-inner]:has(> header) > main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) div,
+    [data-omx-layout-inner]:has(> header) > main > div > div > div > div:only-child div,
+    [data-omx-layout-inner]:has(> header) > main > div > div > div > div:last-child:not(:first-child):has(aside) div {
       max-width: none !important;
     }
     /* Sidebar inner chain is fixed at 350px three layers deep;
        stretch it (and the aside itself) to the column width. */
-    main > div > div > div > div:last-child:not(:first-child):has(aside) > div > div:last-child,
-    main > div > div > div > div:last-child:not(:first-child):has(aside) > div > div:last-child > div,
-    main > div > div > div > div:last-child:not(:first-child):has(aside) > div > div:last-child > div > div {
+    [data-omx-layout-inner]:has(> header) > main > div > div > div > div:last-child:not(:first-child):has(aside) > div > div:last-child,
+    [data-omx-layout-inner]:has(> header) > main > div > div > div > div:last-child:not(:first-child):has(aside) > div > div:last-child > div,
+    [data-omx-layout-inner]:has(> header) > main > div > div > div > div:last-child:not(:first-child):has(aside) > div > div:last-child > div > div {
       width: 100% !important;
     }
-    main > div > div > div > div:last-child:not(:first-child):has(aside) aside {
+    [data-omx-layout-inner]:has(> header) > main > div > div > div > div:last-child:not(:first-child):has(aside) aside {
       width: 100% !important;
       max-width: none !important;
     }
@@ -1300,17 +1318,17 @@ ${handle}`.toLowerCase();
        timeline and the sidebar (sidebar pinned right via auto
        margin), or the whole block is centred when align=center. */
     html[data-omx-center-fill="0"][data-omx-hide-sidebar="0"]
-      main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) {
+      [data-omx-layout-inner]:has(> header) > main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) {
       flex: 0 1 var(--omx-center-width) !important;
       width: var(--omx-center-width) !important;
       max-width: var(--omx-center-width) !important;
     }
     html[data-omx-center-fill="0"][data-omx-hide-sidebar="0"][data-omx-hide-left="1"][data-omx-align="left"]
-      main > div > div > div > div:last-child:not(:first-child):has(aside) {
+      [data-omx-layout-inner]:has(> header) > main > div > div > div > div:last-child:not(:first-child):has(aside) {
       margin-left: auto !important;
     }
     html[data-omx-center-fill="0"][data-omx-hide-sidebar="0"][data-omx-align="center"]
-      main > div > div > div:has(> div:last-child aside) {
+      [data-omx-layout-inner]:has(> header) > main > div > div > div:has(> div:last-child aside) {
       justify-content: center !important;
     }
 
@@ -1320,28 +1338,28 @@ ${handle}`.toLowerCase();
        explicitly asked for the fill; the aside is display:none but
        still in the DOM, so the guarded base rules keep applying. */
     html[data-omx-hide-sidebar="1"]
-      main > div > div > div > div:last-child:not(:first-child):has(aside),
-    html[data-omx-hide-sidebar="1"] aside {
+      [data-omx-layout-inner]:has(> header) > main > div > div > div > div:last-child:not(:first-child):has(aside),
+    html[data-omx-hide-sidebar="1"] [data-omx-layout-inner]:has(> header) aside {
       display: none !important;
     }
-    html[data-omx-hide-sidebar="1"] main {
+    html[data-omx-hide-sidebar="1"] [data-omx-layout-inner]:has(> header) > main {
       box-sizing: border-box !important;
       padding-right: var(--omx-right-gap) !important;
     }
-    html[data-omx-hide-sidebar="1"] main > div > div > div > div:first-child:not(:last-child),
-    html[data-omx-hide-sidebar="1"] main > div > div > div > div:only-child {
+    html[data-omx-hide-sidebar="1"] [data-omx-layout-inner]:has(> header) > main > div > div > div > div:first-child:not(:last-child),
+    html[data-omx-hide-sidebar="1"] [data-omx-layout-inner]:has(> header) > main > div > div > div > div:only-child {
       flex: 1 1 0 !important;
       min-width: 0 !important;
     }
-    html[data-omx-hide-sidebar="1"] main > div > div > div > div:first-child:not(:last-child) div,
-    html[data-omx-hide-sidebar="1"] main > div > div > div > div:only-child div {
+    html[data-omx-hide-sidebar="1"] [data-omx-layout-inner]:has(> header) > main > div > div > div > div:first-child:not(:last-child) div,
+    html[data-omx-hide-sidebar="1"] [data-omx-layout-inner]:has(> header) > main > div > div > div > div:only-child div {
       max-width: none !important;
     }
 
     /* Left nav hidden: header leaves the row, main (flex:1 1 0)
        takes the full width, and the timeline/sidebar split inside
        main is unchanged. */
-    html[data-omx-hide-left="1"] [data-omx-layout-inner] > header {
+    html[data-omx-hide-left="1"] [data-omx-layout-inner]:has(> header) > header {
       display: none !important;
     }
 
@@ -1349,19 +1367,70 @@ ${handle}`.toLowerCase();
        effective hide flags above), timeline fills the viewport
        leaving a 16px margin on each side. Placed last so its
        padding wins over the hide-sidebar rightGap padding. */
-    html[data-omx-full-width="1"] main {
+    html[data-omx-full-width="1"] [data-omx-layout-inner]:has(> header) > main {
       box-sizing: border-box !important;
       padding-left: 16px !important;
       padding-right: 16px !important;
     }
-    html[data-omx-full-width="1"] main > div > div > div > div:first-child:not(:last-child),
-    html[data-omx-full-width="1"] main > div > div > div > div:only-child {
+    html[data-omx-full-width="1"] [data-omx-layout-inner]:has(> header) > main > div > div > div > div:first-child:not(:last-child),
+    html[data-omx-full-width="1"] [data-omx-layout-inner]:has(> header) > main > div > div > div > div:only-child {
       flex: 1 1 0 !important;
       min-width: 0 !important;
     }
-    html[data-omx-full-width="1"] main > div > div > div > div:first-child:not(:last-child) div,
-    html[data-omx-full-width="1"] main > div > div > div > div:only-child div {
+    html[data-omx-full-width="1"] [data-omx-layout-inner]:has(> header) > main > div > div > div > div:first-child:not(:last-child) div,
+    html[data-omx-full-width="1"] [data-omx-layout-inner]:has(> header) > main > div > div > div > div:only-child div {
       max-width: none !important;
+    }
+
+    /* GRID layout (inner:has(> aside); verified live 2026-12-12 at
+       left 11 / centre 59 / right 30: nav 11%, main 59%, aside
+       30%, side blanks 0). Native shell is a 1280px page centred
+       in the viewport with fixed tracks (root 256+1024, inner
+       600+424) and a 600px cap on main, hence the large side
+       blanks. Fix: uncap page/root to full width and drive both
+       grids with percentage tracks (computed in JS above, variant
+       aware). Every selector carries the grid detection, so none
+       of this can apply in the flex layout. align has no effect
+       while tracks sum to 100; it only places the slack in the
+       hideLeft + centerFill-off case (see gridInnerJustify). */
+    [data-omx-layout-page]:has(> [data-omx-layout-root] > [data-omx-layout-inner] > aside) {
+      max-width: none !important;
+      width: 100% !important;
+    }
+    [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) {
+      max-width: none !important;
+      width: 100% !important;
+      grid-template-columns: ${gridRootColumns} !important;
+      justify-content: stretch !important;
+    }
+    [data-omx-layout-inner]:has(> aside) {
+      grid-template-columns: ${gridInnerColumns} !important;
+      width: 100% !important;
+      ${gridInnerJustify}
+    }
+    /* Left rail wrapper: stretch into its track (native fixed
+       256px). No nav width rule here — the nav fills the wrapper
+       on its own (verified); the flex nav cap is flex-scoped. */
+    [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) > div:first-child {
+      ${hideLeft ? "display: none !important;" : "width: auto !important; justify-self: stretch !important;"}
+    }
+    [data-omx-layout-inner]:has(> aside) > main {
+      max-width: none !important;
+      width: 100% !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
+      justify-self: stretch !important;
+      ${fullWidth ? "box-sizing: border-box !important; padding-left: 16px !important; padding-right: 16px !important;" : hideSidebar ? "box-sizing: border-box !important; padding-right: var(--omx-right-gap) !important;" : ""}
+    }
+    /* Clear the hardcoded 600px cap on the article-ancestor chain
+       inside main so posts fill the centre track. Blanket within
+       grid main (as verified); image frames keep their own
+       higher-specificity max-width rules below. */
+    [data-omx-layout-inner]:has(> aside) > main div {
+      max-width: none !important;
+    }
+    [data-omx-layout-inner]:has(> aside) > aside {
+      ${hideSidebar ? "display: none !important;" : "max-width: none !important; width: auto !important; justify-self: stretch !important;"}
     }
 
     /* Full-width media: photos fill the (possibly wide) post column. */
@@ -1464,6 +1533,7 @@ ${handle}`.toLowerCase();
     const contentWidthValue = fillTimeline && !layout.hideSidebar ? `var(--omx-center-width, ${reading.contentWidth}px)` : `${reading.contentWidth}px`;
     const textWrapper = "main div:has(> section:has(article))";
     const guardedTextWrapper = "html[data-omx-align] main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) div:has(> section:has(article))";
+    const gridGuardedTextWrapper = "html[data-omx-align] [data-omx-layout-inner]:has(> aside) > main div:has(> section:has(article))";
     const css = `
     :root {
       --omx-reading-font-size: ${reading.fontSize}px;
@@ -1478,13 +1548,15 @@ ${handle}`.toLowerCase();
     }
     [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
     ${fillTimeline ? `${textWrapper},
-    ${guardedTextWrapper} {
+    ${guardedTextWrapper},
+    ${gridGuardedTextWrapper} {
       width: 100% !important;
       max-width: none !important;
       margin-left: 0 !important;
       margin-right: 0 !important;
     }` : `${textWrapper},
-    ${guardedTextWrapper} {
+    ${guardedTextWrapper},
+    ${gridGuardedTextWrapper} {
       max-width: var(--omx-reading-content-width) !important;
       margin-left: auto !important;
       margin-right: auto !important;

@@ -134,9 +134,10 @@ async function translateText(text: string): Promise<string> {
   const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${target}&dt=t`;
   const body = `q=${encodeURIComponent(text)}`;
   let raw: string;
-  if (typeof GM_xmlhttpRequest === 'function') {
+  const gmRequest = (globalThis as { GM_xmlhttpRequest?: typeof GM_xmlhttpRequest }).GM_xmlhttpRequest;
+  if (typeof gmRequest === 'function') {
     raw = await new Promise<string>((resolve, reject) => {
-      GM_xmlhttpRequest({
+      gmRequest({
         method: 'POST',
         url,
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },

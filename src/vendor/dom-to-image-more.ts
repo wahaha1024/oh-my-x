@@ -430,6 +430,23 @@ const domtoimage = (function (global) {
             if (util.isHTMLCanvasElement(original)) {
                 return util.makeImage(original.toDataURL());
             }
+            if (util.isHTMLVideoElement(original)) {
+                // A cloned <video> in an SVG foreignObject cannot
+                // load its (external) stream/poster and can stall
+                // decode; substitute its poster as an <img> so the
+                // normal image inlining path handles it (with
+                // placeholder degradation on failure).
+                const img = document.createElement('img');
+                const poster =
+                    original.poster ||
+                    original.getAttribute('poster') ||
+                    options.imagePlaceholder ||
+                    'data:,';
+                img.src = poster;
+                img.alt = '';
+                if (original.className) img.className = original.className;
+                return img;
+            }
             return original.cloneNode(false);
         }
 
@@ -455,6 +472,11 @@ const domtoimage = (function (global) {
         }
 
         function cloneChildren(clone, original) {
+            if (util.isHTMLVideoElement(original)) {
+                // Poster <img> substitute takes no <source>/<track>
+                // children.
+                return Promise.resolve(clone);
+            }
             const originalChildren = getRenderedChildren(original);
             let done = Promise.resolve();
 
@@ -643,7 +665,25 @@ const domtoimage = (function (global) {
     }
 
     function embedFonts(node) {
-        return fontFaces.resolveAll().then(function (cssText) {
+        // Font embedding fetches every @font-face file (abs.twimg.com
+        // on X) and inlines each rule's URLs sequentially; behind a
+        // proxy a hanging font fetch used to block capture for
+        // minutes. Race it: fonts that arrive quickly embed as
+        // before, otherwise capture proceeds with fallback fonts
+        // rather than hanging.
+        const budget = Math.min(
+            6000,
+            domtoimage.impl.options.httpTimeout || 6000
+        );
+        const fonts = fontFaces.resolveAll().catch(function () {
+            return '';
+        });
+        const timedOut = new Promise(function (resolve) {
+            setTimeout(function () {
+                resolve('');
+            }, budget);
+        });
+        return Promise.race([fonts, timedOut]).then(function (cssText) {
             if (cssText !== '') {
                 const styleNode = document.createElement('style');
                 node.appendChild(styleNode);
@@ -687,6 +727,7 @@ const domtoimage = (function (global) {
             isHTMLScriptElement: isHTMLScriptElement,
             isHTMLStyleElement: isHTMLStyleElement,
             isHTMLTextAreaElement: isHTMLTextAreaElement,
+            isHTMLVideoElement: isHTMLVideoElement,
             isShadowSlotElement: isShadowSlotElement,
             isSVGElement: isSVGElement,
             isSVGRectElement: isSVGRectElement,
@@ -754,6 +795,11 @@ const domtoimage = (function (global) {
             return value instanceof getWindow(value).HTMLTextAreaElement;
         }
 
+        function isHTMLVideoElement(value) {
+            const Video = getWindow(value).HTMLVideoElement;
+            return !!Video && value instanceof Video;
+        }
+
         function isShadowSlotElement(value) {
             return (
                 isInShadowRoot(value) && value instanceof getWindow(value).HTMLSlotElement
@@ -796,8 +842,20 @@ const domtoimage = (function (global) {
 
         function canvasToBlob(canvas) {
             if (canvas.toBlob) {
-                return new Promise(function (resolve) {
-                    canvas.toBlob(resolve);
+                return new Promise(function (resolve, reject) {
+                    // toBlob's callback is not guaranteed to fire for
+                    // oversized canvases; bound the wait.
+                    const timer = setTimeout(function () {
+                        reject(new Error('canvas encode timed out'));
+                    }, 10000);
+                    canvas.toBlob(function (blob) {
+                        clearTimeout(timer);
+                        if (blob) {
+                            resolve(blob);
+                        } else {
+                            reject(new Error('canvas encode returned no blob'));
+                        }
+                    });
                 });
             }
 
@@ -836,19 +894,42 @@ const domtoimage = (function (global) {
                 if (domtoimage.impl.options.useCredentials) {
                     image.crossOrigin = 'use-credentials';
                 }
+                // Neither onload nor onerror is guaranteed for a
+                // huge/malformed SVG data URI, and rAF does not fire
+                // in a backgrounded tab; bound both waits so decode
+                // can never hang capture silently.
+                let settled = false;
+                const timer = setTimeout(function () {
+                    if (!settled) {
+                        settled = true;
+                        reject(new Error('screenshot image decode timed out'));
+                    }
+                }, 10000);
+                function done() {
+                    if (!settled) {
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(image);
+                    }
+                }
                 image.onload = function () {
                     if (window && window.requestAnimationFrame) {
                         // In order to work around a Firefox bug (webcompat/web-bugs#119834) we
                         // need to wait one extra frame before it's safe to read the image data.
-                        window.requestAnimationFrame(function () {
-                            resolve(image);
-                        });
+                        window.requestAnimationFrame(done);
+                        setTimeout(done, 250);
                     } else {
                         // If we don't have a window or requestAnimationFrame function proceed immediately.
-                        resolve(image);
+                        done();
                     }
                 };
-                image.onerror = reject;
+                image.onerror = function (err) {
+                    if (!settled) {
+                        settled = true;
+                        clearTimeout(timer);
+                        reject(err instanceof Error ? err : new Error('screenshot image decode failed'));
+                    }
+                };
                 image.src = uri;
             });
         }
@@ -876,9 +957,35 @@ const domtoimage = (function (global) {
                 cacheEntry.promise = new Promise(function (resolve) {
                     const httpTimeout = domtoimage.impl.options.httpTimeout;
                     const request = new XMLHttpRequest();
+                    let settled = false;
+                    function settle(value) {
+                        if (!settled) {
+                            settled = true;
+                            resolve(value);
+                        }
+                    }
+                    // Full data URL, not just the base64 payload: the
+                    // old code resolved split(',')[1], so a degraded
+                    // <img> got a bare base64 string as src (a bogus
+                    // relative URL) and CSS url() inlining produced
+                    // an invalid reference.
+                    const placeholder =
+                        domtoimage.impl.options.imagePlaceholder || '';
 
                     request.onreadystatechange = done;
                     request.ontimeout = timeout;
+                    // Without onerror, a CORS/network failure never
+                    // settled this promise (readyState 4 with status
+                    // 0 fell into the success path and FileReader on
+                    // a null response threw) — capture hung silently.
+                    request.onerror = function () {
+                        if (placeholder) {
+                            settle(placeholder);
+                        } else {
+                            fail(`cannot fetch resource: ${url}, network error`);
+                        }
+                    };
+                    request.onabort = request.onerror;
                     request.responseType = 'blob';
                     request.timeout = httpTimeout;
 
@@ -939,22 +1046,15 @@ const domtoimage = (function (global) {
                         request.send();
                     }
 
-                    let placeholder;
-                    if (domtoimage.impl.options.imagePlaceholder) {
-                        const split = domtoimage.impl.options.imagePlaceholder.split(/,/);
-                        if (split && split[1]) {
-                            placeholder = split[1];
-                        }
-                    }
-
                     function done() {
                         if (request.readyState !== 4) {
                             return;
                         }
 
-                        if (request.status >= 300) {
+                        // status 0 = network/CORS failure, not success.
+                        if (request.status === 0 || request.status >= 300 || !request.response) {
                             if (placeholder) {
-                                resolve(placeholder);
+                                settle(placeholder);
                             } else {
                                 fail(
                                     `cannot fetch resource: ${url}, status: ${request.status}`
@@ -966,14 +1066,22 @@ const domtoimage = (function (global) {
 
                         const encoder = new FileReader();
                         encoder.onloadend = function () {
-                            resolve(encoder.result);
+                            settle(encoder.result || placeholder);
                         };
-                        encoder.readAsDataURL(request.response);
+                        encoder.onerror = function () {
+                            settle(placeholder);
+                        };
+                        encoder.onabort = encoder.onerror;
+                        try {
+                            encoder.readAsDataURL(request.response);
+                        } catch (e) {
+                            settle(placeholder);
+                        }
                     }
 
                     function timeout() {
                         if (placeholder) {
-                            resolve(placeholder);
+                            settle(placeholder);
                         } else {
                             fail(
                                 `timeout of ${httpTimeout}ms occured while fetching resource: ${url}`
@@ -992,7 +1100,7 @@ const domtoimage = (function (global) {
 
                     function fail(message) {
                         console.error(message);
-                        resolve('');
+                        settle('');
                     }
                 });
             }
@@ -1093,6 +1201,9 @@ const domtoimage = (function (global) {
                     return baseUrl ? util.resolveUrl(urlValue, baseUrl) : urlValue;
                 })
                 .then(get || util.getAndEncode)
+                .catch(function () {
+                    return domtoimage.impl.options.imagePlaceholder || '';
+                })
                 .then(function (dataUrl) {
                     return string.replace(urlAsRegex(url), `$1${dataUrl}$3`);
                 });
@@ -1220,18 +1331,51 @@ const domtoimage = (function (global) {
             };
 
             function inline(get) {
-                if (util.isDataUrl(element.src)) {
+                // srcset candidates are external URLs; an SVG-as-image
+                // document cannot load them, and in the live document
+                // they can override the inlined src and stall onload.
+                element.removeAttribute('srcset');
+                element.removeAttribute('sizes');
+                if (!element.src || util.isDataUrl(element.src)) {
                     return Promise.resolve();
                 }
 
                 return Promise.resolve(element.src)
                     .then(get || util.getAndEncode)
+                    .catch(function () {
+                        return domtoimage.impl.options.imagePlaceholder || '';
+                    })
                     .then(function (dataUrl) {
                         return new Promise(function (resolve) {
-                            element.onload = resolve;
+                            if (!dataUrl) {
+                                // Degrade to placeholder/blank instead
+                                // of assigning src='' (which may fire
+                                // neither load nor error and hang).
+                                element.src =
+                                    domtoimage.impl.options.imagePlaceholder ||
+                                    'data:,';
+                                resolve();
+                                return;
+                            }
+                            let settled = false;
+                            const timer = setTimeout(done, 10000);
+                            function done() {
+                                if (!settled) {
+                                    settled = true;
+                                    clearTimeout(timer);
+                                    resolve();
+                                }
+                            }
+                            element.onload = done;
                             // for any image with invalid src(such as <img src />), just ignore it
-                            element.onerror = resolve;
+                            element.onerror = done;
                             element.src = dataUrl;
+                            if (util.isDataUrl(dataUrl)) {
+                                // Inlined data URLs need no load wait
+                                // (the SVG renderer decodes them); some
+                                // environments never fire load for them.
+                                done();
+                            }
                         });
                     });
             }

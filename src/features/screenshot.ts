@@ -53,6 +53,11 @@ export async function captureArticle(article: Element): Promise<void> {
     height: (article as HTMLElement).offsetHeight * scale,
     bgcolor: getComputedStyle(document.body).backgroundColor || '#ffffff',
     imagePlaceholder,
+    // Per-resource fetch budget (vendor default is 30s, and font
+    // rules inline their URLs sequentially, so a few hanging
+    // resources behind a proxy could block capture for minutes).
+    // 8s per resource degrades to the placeholder instead.
+    httpTimeout: timeoutOverride('__OMX_HTTP_TIMEOUT_MS__', 8000),
     style: {
       transform: `scale(${scale})`,
       transformOrigin: 'top left',
@@ -63,11 +68,40 @@ export async function captureArticle(article: Element): Promise<void> {
       return !node.hasAttribute('data-omx-skip-capture');
     },
   };
-  const blob = (
+  // Overall budget: whatever stage stalls (resource fetch, font
+  // embedding, SVG decode, canvas encode), capture must fail with
+  // a reason instead of leaving the "正在生成截图…" toast hanging
+  // forever (observed live: 2 minutes, no outcome). The vendor
+  // promise may keep running in the background; its result is
+  // discarded once we time out.
+  const overallMs = timeoutOverride('__OMX_SCREENSHOT_TIMEOUT_MS__', 25000);
+  const capture =
     options.format === 'jpeg'
-      ? await domtoimage.toJpeg(article, { ...baseOptions, quality: options.quality })
-      : await domtoimage.toBlob(article, baseOptions)
-  ) as Blob;
+      ? domtoimage.toJpeg(article, { ...baseOptions, quality: options.quality })
+      : domtoimage.toBlob(article, baseOptions);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const blob = (await Promise.race([
+    capture,
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new Error(
+              `截图超时（${Math.round(overallMs / 1000)} 秒未完成，可能是图片/字体抓取被网络拖住）`,
+            ),
+          ),
+        overallMs,
+      );
+    }),
+  ]).finally(() => clearTimeout(timer))) as Blob;
+  if (!blob) throw new Error('截图生成失败（空结果）');
   const ext = options.format === 'jpeg' ? 'jpg' : 'png';
   blobToSave(blob, `${base}.${ext}`);
+}
+
+// Test hooks: let the jsdom suite shrink the budgets instead of
+// waiting out the real ones. Unset in production.
+function timeoutOverride(key: string, fallback: number): number {
+  const v = (globalThis as Record<string, unknown>)[key];
+  return typeof v === 'number' && v > 0 ? v : fallback;
 }

@@ -234,3 +234,111 @@ test('screenshot capture runs end to end (no TDZ at any layer)', async () => {
   assert.doesNotMatch(toastText, /before initialization|截图失败/);
   assert.deepEqual(downloads, ['x_alice_111.png']);
 });
+
+function setupCaptureMocks(window, downloads, { imageLoads = true } = {}) {
+  Object.defineProperty(window.HTMLElement.prototype, 'innerText', {
+    configurable: true,
+    get() { return this.textContent; },
+    set(v) { this.textContent = v; },
+  });
+  Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', {
+    configurable: true, get() { return 600; },
+  });
+  Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', {
+    configurable: true, get() { return 200; },
+  });
+  window.Image = class {
+    set src(_v) {
+      if (imageLoads) setTimeout(() => this.onload && this.onload(), 0);
+    }
+  };
+  const ctx = {
+    scale() {}, drawImage() {}, fillRect() {},
+    set fillStyle(_v) {}, set imageSmoothingEnabled(_v) {},
+    set msImageSmoothingEnabled(_v) {},
+  };
+  window.HTMLCanvasElement.prototype.getContext = () => ctx;
+  window.HTMLCanvasElement.prototype.toDataURL = () =>
+    'data:image/png;base64,iVBORw0KGgo=';
+  window.HTMLCanvasElement.prototype.toBlob = function (cb) {
+    cb(new window.Blob(['png'], { type: 'image/png' }));
+  };
+  window.URL.createObjectURL = () => 'blob:mock';
+  window.URL.revokeObjectURL = () => {};
+  window.HTMLAnchorElement.prototype.click = function () {
+    if (this.download) downloads.push(this.download);
+  };
+}
+
+const shotFixture = (extra = '') => `<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">hello screenshot</div>
+      ${extra}
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+  </main>`;
+
+async function waitForToastOrDownload(window, downloads, deadlineMs) {
+  const deadline = Date.now() + deadlineMs;
+  let toastText = '';
+  while (Date.now() < deadline && downloads.length === 0) {
+    toastText = [...window.document.querySelectorAll('.omx-toast')]
+      .map((el) => el.textContent)
+      .join(' | ');
+    if (/截图失败/.test(toastText)) break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return toastText;
+}
+
+test('screenshot degrades a hanging image fetch to placeholder', async () => {
+  const dom = makeDom(shotFixture(
+    '<img src="https://pbs.twimg.com/media/hang.jpg" srcset="https://pbs.twimg.com/media/hang.jpg 1x">',
+  ));
+  const { window } = dom;
+  const downloads = [];
+  setupCaptureMocks(window, downloads);
+  // XHR that never responds; only its timeout fires (browser
+  // behaviour for a hanging request behind a proxy).
+  window.XMLHttpRequest = class {
+    open() {}
+    send() {
+      setTimeout(() => this.ontimeout && this.ontimeout(), this.timeout || 0);
+    }
+  };
+  window.__OMX_HTTP_TIMEOUT_MS__ = 300;
+  window.__OMX_SCREENSHOT_TIMEOUT_MS__ = 5000;
+
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 50));
+  window.document.querySelector('[data-omx-shot]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+
+  const toastText = await waitForToastOrDownload(window, downloads, 5000);
+  assert.doesNotMatch(toastText, /截图失败/);
+  assert.deepEqual(downloads, ['x_alice_111.png']);
+});
+
+test('screenshot overall timeout fails with reason instead of hanging', async () => {
+  const dom = makeDom(shotFixture());
+  const { window } = dom;
+  const downloads = [];
+  // SVG decode image never loads or errors.
+  setupCaptureMocks(window, downloads, { imageLoads: false });
+  window.__OMX_SCREENSHOT_TIMEOUT_MS__ = 700;
+
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 50));
+  const started = Date.now();
+  window.document.querySelector('[data-omx-shot]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+
+  const toastText = await waitForToastOrDownload(window, downloads, 5000);
+  assert.match(toastText, /截图失败: 截图超时/);
+  assert.ok(Date.now() - started < 4000, 'should fail within the timeout budget');
+  assert.deepEqual(downloads, []);
+});

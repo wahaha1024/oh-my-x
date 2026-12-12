@@ -6,16 +6,16 @@ import { indexedDB } from 'fake-indexeddb';
 
 const bundle = await readFile(new URL('../dist/oh-my-x.user.js', import.meta.url), 'utf8');
 
-function makeDom() {
+function makeDom(bodyHtml) {
   const dom = new JSDOM(
     `<!doctype html><html><head></head><body>
-      <main>
+      ${bodyHtml ?? `<main>
         <article data-testid="tweet" role="article">
           <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
           <div data-testid="tweetText">hello world</div>
           <div role="group"></div>
         </article>
-      </main>
+      </main>`}
     </body></html>`,
     { url: 'https://x.com/home', runScripts: 'outside-only', pretendToBeVisual: true },
   );
@@ -65,4 +65,66 @@ test('theme switching updates the root data attribute', async () => {
   await new Promise((r) => setTimeout(r, 50));
   const root = window.document.getElementById('omx-root');
   assert.equal(root.dataset.theme, 'dark');
+});
+
+test('popup links open by default and quoted card navigates', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">main text</div>
+      <div class="quote-card">
+        <div><a href="/bob"><span>Bob</span></a>
+        <a href="/bob/status/222"><time>2h</time></a></div>
+        <div dir="auto" class="text-body font-normal">quoted text</div>
+      </div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+        <a href="/alice/status/111/analytics">views</a>
+      </div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 50));
+  const doc = window.document;
+
+  // Clicking the post body opens the popup.
+  const mainText = doc.querySelector('main div[dir="auto"]');
+  mainText.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup should open');
+
+  // Author link inside the popup: default must not be prevented,
+  // and the click must be shielded from page-level handlers.
+  let documentSawPopupLink = false;
+  doc.addEventListener('click', (e) => {
+    if (e.target.closest?.('.omx-tweet-popup a')) documentSawPopupLink = true;
+  });
+  const authorLink = popup.querySelector('a[href="/alice"]');
+  const linkClick = new window.MouseEvent('click', { bubbles: true, cancelable: true });
+  authorLink.dispatchEvent(linkClick);
+  assert.equal(linkClick.defaultPrevented, false, 'popup link default must proceed');
+  assert.equal(documentSawPopupLink, false, 'popup link click should be shielded');
+
+  // Quoted card (not an anchor in X's DOM) navigates to the quoted
+  // post via a default anchor activation.
+  let navigatedTo = '';
+  doc.addEventListener(
+    'click',
+    (e) => {
+      const a = e.target.closest?.('a[href]');
+      if (a && a.href.endsWith('/bob/status/222') && !popup.contains(a)) {
+        navigatedTo = a.href;
+        e.preventDefault(); // keep jsdom from attempting navigation
+      }
+    },
+    true,
+  );
+  const quotedText = [...popup.querySelectorAll('div[dir="auto"]')].find(
+    (el) => el.textContent === 'quoted text',
+  );
+  assert.ok(quotedText.closest('[data-omx-quote-url]'), 'quoted card should be tagged');
+  quotedText.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.equal(navigatedTo, 'https://x.com/bob/status/222');
 });

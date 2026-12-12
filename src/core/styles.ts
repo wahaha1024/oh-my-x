@@ -399,6 +399,10 @@ const BASE_CSS = `
    wires them up inside the popup, so make them inert rather than
    letting users click dead buttons. */
 .omx-tp-body [role="group"] { pointer-events: none; }
+/* ...but links inside it (e.g. the views/analytics link) still
+   open with the browser's default behaviour. */
+.omx-tp-body [role="group"] a { pointer-events: auto; }
+.omx-tp-body [data-omx-quote-url] { cursor: pointer; }
 /* Comments (API, v0.9.11): replies fetched via TweetDetail and
    rendered by the script — no iframe, X refuses to be framed. */
 .omx-tp-comments { border-top: 1px solid rgba(128, 128, 128, .35); flex: none; }
@@ -887,6 +891,11 @@ export function applyLayout(layout: LayoutSettings): void {
     [data-omx-layout-inner]:has(> header) > main > div,
     [data-omx-layout-inner]:has(> header) > main > div > div,
     [data-omx-layout-inner]:has(> header) > main > div > div > div {
+      /* width:100% clears X's native fixed container width (1050px
+         on some flex rollouts, verified macOS 2026-12-12: without it
+         the row stays 1050px left-aligned and the slack piles up as
+         a right-side blank inside main). */
+      width: 100% !important;
       max-width: none !important;
     }
     /* The timeline/sidebar row: native justify-content:space-between

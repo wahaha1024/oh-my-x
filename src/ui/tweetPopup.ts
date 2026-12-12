@@ -1,7 +1,7 @@
 import { getSettings } from '../core/config';
 import { t } from '../core/i18n';
 import { formatRelativeTime } from '../core/utils';
-import { ARTICLE_SELECTOR, handleOf, isPostImage, statusLinkOf, tweetIdOf } from '../core/dom';
+import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, handleOf, isPostImage, statusLinkOf, tweetIdOf } from '../core/dom';
 import {
   clearRepliesCache,
   fetchTweetReplies,
@@ -65,6 +65,48 @@ function ensureTweetPopup(): void {
   tpOverlay.addEventListener('click', (event) => {
     if (event.target === tpOverlay) closeTweetPopup();
   });
+  // Links inside the popup open with the browser's default
+  // behaviour. The clone lives outside X's React root, so X's
+  // delegated SPA click handling cannot route these clicks — and
+  // if a page-level handler does intercept them it can only
+  // preventDefault into a dead end. Shield anchor clicks from
+  // every other handler (stopPropagation in the capture phase)
+  // but never preventDefault: author/handle/time/mention/hashtag/
+  // external links and the comment rows then navigate natively,
+  // honouring each anchor's own target. The quoted-post card is
+  // not an anchor at all in X's DOM (React wires its click), so
+  // the clone's card carries data-omx-quote-url (see
+  // markQuotedCard) and a click on it navigates to the quoted
+  // post the same way X would: same tab, new tab on Cmd/Ctrl.
+  tpOverlay.addEventListener(
+    'click',
+    (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest('a[href]')) {
+        event.stopPropagation();
+        return;
+      }
+      const card = target.closest<HTMLElement>('[data-omx-quote-url]');
+      if (!card) return;
+      // Media keeps the lightbox / native player, buttons stay inert.
+      if (target.closest('button, video, img, [role="group"]')) return;
+      const url = card.dataset.omxQuoteUrl;
+      if (!url) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const link = document.createElement('a');
+      link.href = url;
+      if (event.metaKey || event.ctrlKey) {
+        link.target = '_blank';
+        link.rel = 'noopener';
+      }
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    },
+    true,
+  );
   document.addEventListener(
     'keydown',
     (event) => {
@@ -273,7 +315,49 @@ function cloneArticleIntoPopup(article: Element, body: HTMLElement): void {
   clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
   // Our own inline buttons are dead weight in the clone.
   clone.querySelectorAll('[data-omx-skip-capture]').forEach((el) => el.remove());
+  markQuotedCard(clone, tweetIdOf(article));
   body.replaceChildren(clone);
+}
+
+// The quoted-post card inside a post is a plain clickable block in
+// X's DOM — React's delegated handler does the navigation, and the
+// popup clone sits outside React's root, so the cloned card is
+// dead. Tag the card with the quoted post's URL; the overlay click
+// handler above turns a click on it into a default navigation.
+// The card is the nested post element when there is one, else the
+// highest block around the second body-text element (the quoted
+// text) that contains neither the main text nor the action bar —
+// the same shape hasQuote() in features/filter.ts relies on.
+function markQuotedCard(clone: Element, mainId: string): void {
+  const texts = clone.querySelectorAll(POST_TEXT_SELECTOR);
+  const mainText = texts[0] ?? null;
+  const quotedText = texts.length > 1 ? texts[1] : null;
+  let card: Element | null = null;
+  const nested = clone.querySelector(ARTICLE_SELECTOR);
+  if (nested && nested !== clone) {
+    card = nested;
+  } else if (quotedText) {
+    let node = quotedText.parentElement;
+    while (node && node !== clone) {
+      if (mainText && node.contains(mainText)) break;
+      if (node.querySelector('[role="group"] .x-engagement-button')) break;
+      card = node;
+      node = node.parentElement;
+    }
+  }
+  if (!card || card === clone) return;
+  // Prefer a status link inside the card itself; a status link
+  // embedded in the main text must not become the card's target.
+  const scopes: Element[] = [card, clone];
+  for (const scope of scopes) {
+    for (const link of scope.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]')) {
+      if (/\/analytics\/?$/.test(new URL(link.href).pathname)) continue;
+      const match = link.href.match(/^(https?:\/\/[^/]+\/[A-Za-z0-9_]+\/status\/(\d+))/);
+      if (!match || match[2] === mainId) continue;
+      card.setAttribute('data-omx-quote-url', match[1]);
+      return;
+    }
+  }
 }
 
 // Find X's "显示更多" / "Show more" control inside the article and

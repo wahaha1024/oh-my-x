@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.24
+// @version      0.9.25
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -5817,6 +5817,14 @@ ${handle}`.toLowerCase();
         if (util.isHTMLCanvasElement(original)) {
           return util.makeImage(original.toDataURL());
         }
+        if (util.isHTMLVideoElement(original)) {
+          const img = document.createElement("img");
+          const poster = original.poster || original.getAttribute("poster") || options.imagePlaceholder || "data:,";
+          img.src = poster;
+          img.alt = "";
+          if (original.className) img.className = original.className;
+          return img;
+        }
         return original.cloneNode(false);
       }
       function adjustCloneBefore(clone) {
@@ -5838,6 +5846,9 @@ ${handle}`.toLowerCase();
         return original;
       }
       function cloneChildren(clone, original) {
+        if (util.isHTMLVideoElement(original)) {
+          return Promise.resolve(clone);
+        }
         const originalChildren = getRenderedChildren(original);
         let done = Promise.resolve();
         if (originalChildren.length !== 0) {
@@ -5987,7 +5998,19 @@ ${handle}`.toLowerCase();
       }
     }
     function embedFonts(node) {
-      return fontFaces.resolveAll().then(function(cssText) {
+      const budget = Math.min(
+        6e3,
+        domtoimage2.impl.options.httpTimeout || 6e3
+      );
+      const fonts = fontFaces.resolveAll().catch(function() {
+        return "";
+      });
+      const timedOut = new Promise(function(resolve) {
+        setTimeout(function() {
+          resolve("");
+        }, budget);
+      });
+      return Promise.race([fonts, timedOut]).then(function(cssText) {
         if (cssText !== "") {
           const styleNode = document.createElement("style");
           node.appendChild(styleNode);
@@ -6029,6 +6052,7 @@ ${handle}`.toLowerCase();
         isHTMLScriptElement,
         isHTMLStyleElement,
         isHTMLTextAreaElement,
+        isHTMLVideoElement,
         isShadowSlotElement,
         isSVGElement,
         isSVGRectElement,
@@ -6074,6 +6098,10 @@ ${handle}`.toLowerCase();
       function isHTMLTextAreaElement(value) {
         return value instanceof getWindow(value).HTMLTextAreaElement;
       }
+      function isHTMLVideoElement(value) {
+        const Video = getWindow(value).HTMLVideoElement;
+        return !!Video && value instanceof Video;
+      }
       function isShadowSlotElement(value) {
         return isInShadowRoot(value) && value instanceof getWindow(value).HTMLSlotElement;
       }
@@ -6106,8 +6134,18 @@ ${handle}`.toLowerCase();
       }
       function canvasToBlob(canvas) {
         if (canvas.toBlob) {
-          return new Promise(function(resolve) {
-            canvas.toBlob(resolve);
+          return new Promise(function(resolve, reject) {
+            const timer = setTimeout(function() {
+              reject(new Error("canvas encode timed out"));
+            }, 1e4);
+            canvas.toBlob(function(blob) {
+              clearTimeout(timer);
+              if (blob) {
+                resolve(blob);
+              } else {
+                reject(new Error("canvas encode returned no blob"));
+              }
+            });
           });
         }
         return asBlob(canvas);
@@ -6139,16 +6177,35 @@ ${handle}`.toLowerCase();
           if (domtoimage2.impl.options.useCredentials) {
             image.crossOrigin = "use-credentials";
           }
-          image.onload = function() {
-            if (window && window.requestAnimationFrame) {
-              window.requestAnimationFrame(function() {
-                resolve(image);
-              });
-            } else {
+          let settled = false;
+          const timer = setTimeout(function() {
+            if (!settled) {
+              settled = true;
+              reject(new Error("screenshot image decode timed out"));
+            }
+          }, 1e4);
+          function done() {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
               resolve(image);
             }
+          }
+          image.onload = function() {
+            if (window && window.requestAnimationFrame) {
+              window.requestAnimationFrame(done);
+              setTimeout(done, 250);
+            } else {
+              done();
+            }
           };
-          image.onerror = reject;
+          image.onerror = function(err2) {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              reject(err2 instanceof Error ? err2 : new Error("screenshot image decode failed"));
+            }
+          };
           image.src = uri;
         });
       }
@@ -6170,8 +6227,24 @@ ${handle}`.toLowerCase();
           cacheEntry.promise = new Promise(function(resolve) {
             const httpTimeout = domtoimage2.impl.options.httpTimeout;
             const request = new XMLHttpRequest();
+            let settled = false;
+            function settle(value) {
+              if (!settled) {
+                settled = true;
+                resolve(value);
+              }
+            }
+            const placeholder = domtoimage2.impl.options.imagePlaceholder || "";
             request.onreadystatechange = done;
             request.ontimeout = timeout;
+            request.onerror = function() {
+              if (placeholder) {
+                settle(placeholder);
+              } else {
+                fail(`cannot fetch resource: ${url}, network error`);
+              }
+            };
+            request.onabort = request.onerror;
             request.responseType = "blob";
             request.timeout = httpTimeout;
             if (domtoimage2.impl.options.useCredentialsFilters.length > 0) {
@@ -6213,20 +6286,13 @@ ${handle}`.toLowerCase();
               request.open("GET", url, true);
               request.send();
             }
-            let placeholder;
-            if (domtoimage2.impl.options.imagePlaceholder) {
-              const split = domtoimage2.impl.options.imagePlaceholder.split(/,/);
-              if (split && split[1]) {
-                placeholder = split[1];
-              }
-            }
             function done() {
               if (request.readyState !== 4) {
                 return;
               }
-              if (request.status >= 300) {
+              if (request.status === 0 || request.status >= 300 || !request.response) {
                 if (placeholder) {
-                  resolve(placeholder);
+                  settle(placeholder);
                 } else {
                   fail(
                     `cannot fetch resource: ${url}, status: ${request.status}`
@@ -6236,13 +6302,21 @@ ${handle}`.toLowerCase();
               }
               const encoder = new FileReader();
               encoder.onloadend = function() {
-                resolve(encoder.result);
+                settle(encoder.result || placeholder);
               };
-              encoder.readAsDataURL(request.response);
+              encoder.onerror = function() {
+                settle(placeholder);
+              };
+              encoder.onabort = encoder.onerror;
+              try {
+                encoder.readAsDataURL(request.response);
+              } catch (e) {
+                settle(placeholder);
+              }
             }
             function timeout() {
               if (placeholder) {
-                resolve(placeholder);
+                settle(placeholder);
               } else {
                 fail(
                   `timeout of ${httpTimeout}ms occured while fetching resource: ${url}`
@@ -6259,7 +6333,7 @@ ${handle}`.toLowerCase();
             }
             function fail(message) {
               console.error(message);
-              resolve("");
+              settle("");
             }
           });
         }
@@ -6339,7 +6413,9 @@ ${handle}`.toLowerCase();
       function inline(string, url, baseUrl, get) {
         return Promise.resolve(url).then(function(urlValue) {
           return baseUrl ? util.resolveUrl(urlValue, baseUrl) : urlValue;
-        }).then(get || util.getAndEncode).then(function(dataUrl) {
+        }).then(get || util.getAndEncode).catch(function() {
+          return domtoimage2.impl.options.imagePlaceholder || "";
+        }).then(function(dataUrl) {
           return string.replace(urlAsRegex(url), `$1${dataUrl}$3`);
         });
         function urlAsRegex(urlValue) {
@@ -6442,14 +6518,35 @@ ${handle}`.toLowerCase();
           inline
         };
         function inline(get) {
-          if (util.isDataUrl(element.src)) {
+          element.removeAttribute("srcset");
+          element.removeAttribute("sizes");
+          if (!element.src || util.isDataUrl(element.src)) {
             return Promise.resolve();
           }
-          return Promise.resolve(element.src).then(get || util.getAndEncode).then(function(dataUrl) {
+          return Promise.resolve(element.src).then(get || util.getAndEncode).catch(function() {
+            return domtoimage2.impl.options.imagePlaceholder || "";
+          }).then(function(dataUrl) {
             return new Promise(function(resolve) {
-              element.onload = resolve;
-              element.onerror = resolve;
+              if (!dataUrl) {
+                element.src = domtoimage2.impl.options.imagePlaceholder || "data:,";
+                resolve();
+                return;
+              }
+              let settled = false;
+              const timer = setTimeout(done, 1e4);
+              function done() {
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timer);
+                  resolve();
+                }
+              }
+              element.onload = done;
+              element.onerror = done;
               element.src = dataUrl;
+              if (util.isDataUrl(dataUrl)) {
+                done();
+              }
             });
           });
         }
@@ -6681,6 +6778,11 @@ ${handle}`.toLowerCase();
       height: article.offsetHeight * scale2,
       bgcolor: getComputedStyle(document.body).backgroundColor || "#ffffff",
       imagePlaceholder,
+      // Per-resource fetch budget (vendor default is 30s, and font
+      // rules inline their URLs sequentially, so a few hanging
+      // resources behind a proxy could block capture for minutes).
+      // 8s per resource degrades to the placeholder instead.
+      httpTimeout: timeoutOverride("__OMX_HTTP_TIMEOUT_MS__", 8e3),
       style: {
         transform: `scale(${scale2})`,
         transformOrigin: "top left",
@@ -6691,9 +6793,29 @@ ${handle}`.toLowerCase();
         return !node.hasAttribute("data-omx-skip-capture");
       }
     };
-    const blob = options.format === "jpeg" ? await dom_to_image_more_default.toJpeg(article, { ...baseOptions, quality: options.quality }) : await dom_to_image_more_default.toBlob(article, baseOptions);
+    const overallMs = timeoutOverride("__OMX_SCREENSHOT_TIMEOUT_MS__", 25e3);
+    const capture = options.format === "jpeg" ? dom_to_image_more_default.toJpeg(article, { ...baseOptions, quality: options.quality }) : dom_to_image_more_default.toBlob(article, baseOptions);
+    let timer;
+    const blob = await Promise.race([
+      capture,
+      new Promise((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(
+            new Error(
+              `截图超时（${Math.round(overallMs / 1e3)} 秒未完成，可能是图片/字体抓取被网络拖住）`
+            )
+          ),
+          overallMs
+        );
+      })
+    ]).finally(() => clearTimeout(timer));
+    if (!blob) throw new Error("截图生成失败（空结果）");
     const ext = options.format === "jpeg" ? "jpg" : "png";
     blobToSave(blob, `${base}.${ext}`);
+  }
+  function timeoutOverride(key, fallback) {
+    const v = globalThis[key];
+    return typeof v === "number" && v > 0 ? v : fallback;
   }
 
   // src/ui/inline.ts

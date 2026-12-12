@@ -128,3 +128,30 @@ test('popup links open by default and quoted card navigates', async () => {
   quotedText.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
   assert.equal(navigatedTo, 'https://x.com/bob/status/222');
 });
+
+test('screenshot button does not die with ELEMENT_NODE TDZ', async () => {
+  const dom = makeDom();
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 50));
+
+  const shot = window.document.querySelector('[data-omx-shot]');
+  assert.ok(shot, 'screenshot button should exist');
+  shot.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+
+  // The vendored dom-to-image-more once declared ELEMENT_NODE after
+  // `return domtoimage`, so capture threw a TDZ ReferenceError
+  // instantly. jsdom has no real canvas, so capture may still fail
+  // later for unrelated reasons — but never with that TDZ.
+  const deadline = Date.now() + 3000;
+  let toastText = '';
+  while (Date.now() < deadline) {
+    toastText = [...window.document.querySelectorAll('.omx-toast')]
+      .map((el) => el.textContent)
+      .join(' | ');
+    if (/ELEMENT_NODE|before initialization/.test(toastText)) break;
+    if (toastText && !/capturing|截图中|生成/.test(toastText)) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.doesNotMatch(toastText, /ELEMENT_NODE|before initialization/);
+});

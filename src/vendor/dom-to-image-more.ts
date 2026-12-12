@@ -3,6 +3,22 @@
 const domtoimage = (function (global) {
     'use strict';
 
+    // support node and browsers
+    // NOTE: these consts must be declared before `return domtoimage`
+    // below; they were originally after it (unreachable), so every
+    // capture threw "Cannot access 'ELEMENT_NODE' before
+    // initialization" (TDZ) on first use.
+    const ELEMENT_NODE =
+        (typeof Node !== 'undefined' ? Node.ELEMENT_NODE : undefined) || 1;
+    const getComputedStyle =
+        (typeof global !== 'undefined' ? global.getComputedStyle : undefined) ||
+        (typeof window !== 'undefined' ? window.getComputedStyle : undefined) ||
+        globalThis.getComputedStyle;
+    const atob =
+        (typeof global !== 'undefined' ? global.atob : undefined) ||
+        (typeof window !== 'undefined' ? window.atob : undefined) ||
+        globalThis.atob;
+
     const util = newUtil();
     const inliner = newInliner();
     const fontFaces = newFontFaces();
@@ -48,18 +64,6 @@ const domtoimage = (function (global) {
     };
 
     return domtoimage;
-
-    // support node and browsers
-    const ELEMENT_NODE =
-        (typeof Node !== 'undefined' ? Node.ELEMENT_NODE : undefined) || 1;
-    const getComputedStyle =
-        (typeof global !== 'undefined' ? global.getComputedStyle : undefined) ||
-        (typeof window !== 'undefined' ? window.getComputedStyle : undefined) ||
-        globalThis.getComputedStyle;
-    const atob =
-        (typeof global !== 'undefined' ? global.atob : undefined) ||
-        (typeof window !== 'undefined' ? window.atob : undefined) ||
-        globalThis.atob;
 
     /**
      * @param {Node} node - The DOM Node object to render

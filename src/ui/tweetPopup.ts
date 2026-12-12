@@ -1,7 +1,7 @@
 import { getSettings } from '../core/config';
 import { t } from '../core/i18n';
 import { formatRelativeTime } from '../core/utils';
-import { handleOf, tweetIdOf } from '../features/filter';
+import { ARTICLE_SELECTOR, handleOf, isPostImage, statusLinkOf, tweetIdOf } from '../core/dom';
 import {
   clearRepliesCache,
   fetchTweetReplies,
@@ -84,7 +84,7 @@ function openTweetPopup(article: Element): void {
   if (!tpOverlay || !tpBody || !tpTitle || !tpOpenBtn) return;
   const id = tweetIdOf(article);
   const handle = handleOf(article);
-  const link = article.querySelector<HTMLAnchorElement>('a[href*="/status/"]');
+  const link = statusLinkOf(article);
   const statusUrl = link?.href || (id ? `https://x.com/${handle}/status/${id}` : 'https://x.com/home');
   // Static title: the cloned tweet below already shows the author,
   // handle and time, so repeating them in the header showed the time
@@ -271,6 +271,8 @@ function formatCount(n: number): string {
 function cloneArticleIntoPopup(article: Element, body: HTMLElement): void {
   const clone = article.cloneNode(true) as Element;
   clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+  // Our own inline buttons are dead weight in the clone.
+  clone.querySelectorAll('[data-omx-skip-capture]').forEach((el) => el.remove());
   body.replaceChildren(clone);
 }
 
@@ -278,16 +280,21 @@ function cloneArticleIntoPopup(article: Element, body: HTMLElement): void {
 // click it. The full text is not in the DOM until React re-renders
 // after the click, so callers must wait a tick before cloning.
 // Returns true when a control was clicked.
+const SHOW_MORE_LABELS = ['显示更多', '顯示更多', 'Show more', 'もっと見る', '더 보기'];
+
 function expandShowMore(article: Element): boolean {
   const all = article.querySelectorAll('*');
   for (const el of all) {
     // Leaf element whose whole text is exactly the label: the
-    // innermost span, not a parent that merely contains it.
+    // innermost span, not a parent that merely contains it. In the
+    // new DOM the label sits inside a <button>; click the button
+    // (React listens there), falling back to the leaf itself.
     if (el.children.length !== 0) continue;
     const text = (el.textContent || '').trim();
-    if (text === '显示更多' || text === 'Show more') {
+    if (SHOW_MORE_LABELS.includes(text)) {
       try {
-        (el as HTMLElement).click();
+        const btn = el.closest<HTMLElement>('button, [role="button"]');
+        (btn || (el as HTMLElement)).click();
         return true;
       } catch {
         return false;
@@ -312,15 +319,26 @@ export function startTweetPopup(): void {
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (target.closest('.omx-tweet-popup')) return;
-      const article = target.closest('article[data-testid="tweet"]');
+      // Both DOM generations: old article[data-testid="tweet"] and
+      // new div[role="article"] wrapping article[role="none"] (flex
+      // and grid shells alike — post-level structure is the same).
+      const article = target.closest(ARTICLE_SELECTOR);
       if (!article) return;
       // Already viewing this tweet's detail page: no need for a popup.
       const current = location.pathname.match(/\/status\/(\d+)/)?.[1];
       if (current && tweetIdOf(article) === current) return;
+      // Exclusions: media (lightbox / native player), the action
+      // bar, links (author, time, mentions, cards) and buttons
+      // keep their native behaviour; only the post body opens the
+      // popup.
       if (target.closest('[data-testid="tweetPhoto"]')) return;
+      const img = target.closest('img');
+      if (img && isPostImage(img)) return;
+      if (target.closest('video')) return;
       if (target.closest('[role="group"]')) return;
       if (target.closest('a')) return;
       if (target.closest('button')) return;
+      if (target.closest('[data-omx-skip-capture]')) return;
       event.preventDefault();
       event.stopPropagation();
       openTweetPopup(article);

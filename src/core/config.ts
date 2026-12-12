@@ -2,11 +2,11 @@ import type { Settings } from './types';
 
 const STORAGE_KEY = 'ohmyx.settings.v1';
 
-// Default three-column ratio, from the user's screenshot (old px total
-// 1225): left 264px (21.6%) / center 655px (53.5%) / right 306px
-// (25.0%). v0.9.16 stores the ratio as viewport percentages that sum
-// to 100 instead of px.
-export const DEFAULT_LAYOUT_PCTS = { leftPct: 22, centerPct: 53, rightPct: 25 };
+// Default three-column ratio (v0.9.21, user-set): left 16% /
+// center 68% / right 16% of the viewport. Only the built-in
+// default and the reset target use this; saved percentages are
+// never overwritten.
+export const DEFAULT_LAYOUT_PCTS = { leftPct: 16, centerPct: 68, rightPct: 16 };
 // Previous px defaults (v0.8.3 and earlier: 275/600/350), expressed as
 // the percentages they convert to, for the migration below.
 const OLD_LAYOUT_PCTS = { leftPct: 22, centerPct: 49, rightPct: 29 };
@@ -73,6 +73,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   posts: {
     enabled: false,
+    optInMigrated: false,
     maxRecords: 5000,
     autoCleanDays: 30,
     recordDetailPage: false,
@@ -81,9 +82,9 @@ export const DEFAULT_SETTINGS: Settings = {
     enabled: false,
     fullWidth: false,
     centerFill: true,
-    leftPct: 22,
-    centerPct: 53,
-    rightPct: 25,
+    leftPct: 16,
+    centerPct: 68,
+    rightPct: 16,
     imageScale: 0.5,
     imageMaxHeight: 50,
     hideSidebar: false,
@@ -190,10 +191,14 @@ export function getSettings(): Settings {
   }
   // v0.9.15 makes "记录浏览过的帖子" opt-in: the old default was
   // on, so a stored true came from that default rather than an
-  // explicit choice, and recording stops. Anyone who wants it can
-  // turn the switch back on in Settings.
-  if (cache.posts.enabled) {
-    cache.posts = { ...cache.posts, enabled: false };
+  // explicit choice, and recording stops. That force-off must run
+  // only once, though: the previous code re-applied it on every
+  // load, so manually turning the switch back on never survived a
+  // reload. The optInMigrated marker records that the one-time
+  // force-off has happened; after that the stored choice (on or
+  // off) is respected and persists. Default stays off.
+  if (!cache.posts.optInMigrated) {
+    cache.posts = { ...cache.posts, enabled: false, optInMigrated: true };
   }
   return cache;
 }

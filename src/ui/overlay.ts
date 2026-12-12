@@ -83,7 +83,9 @@ export function toast(message: string, ms = 2200): void {
   const el = document.createElement('div');
   el.className = 'omx-toast';
   el.textContent = message;
-  document.body.appendChild(el);
+  // Inside #omx-root so the glass/theme CSS variables resolve
+  // (position:fixed keeps it viewport-anchored regardless).
+  (root || document.body).appendChild(el);
   setTimeout(() => el.remove(), ms);
 }
 
@@ -123,18 +125,32 @@ export function togglePanel(force?: boolean): void {
   }
 }
 
-/** After load, if the key X container is missing, surface a hint in the panel. */
+/**
+ * After load, if the core X anchors are missing, surface a hint in
+ * the panel. Criteria follow the rewritten web app: posts are
+ * div[role="article"] and the shell is main + nav; the old
+ * primaryColumn testid is gone and must not trigger the warning
+ * on a healthy page. Re-checked a few times because the timeline
+ * can render late; the warning is removed again if anchors appear.
+ */
 function installHealthCheck(): void {
-  window.setTimeout(() => {
+  const check = (): void => {
     if (!panel) return;
-    const ok = !!document.querySelector('[data-testid="primaryColumn"]');
-    if (!ok && !panel.querySelector('.omx-health')) {
+    const ok =
+      !!document.querySelector('[role="article"], article[data-testid="tweet"]') ||
+      (!!document.querySelector('main') && !!document.querySelector('nav a'));
+    const existing = panel.querySelector('.omx-health');
+    if (ok) {
+      existing?.remove();
+    } else if (!existing) {
       const warn = document.createElement('div');
       warn.className = 'omx-health';
       warn.textContent = t('health.warning');
       panel.insertBefore(warn, panel.firstChild);
     }
-  }, 10000);
+  };
+  window.setTimeout(check, 3000);
+  window.setTimeout(check, 10000);
 }
 
 export function mountOverlay(): void {
@@ -251,7 +267,31 @@ export function mountOverlay(): void {
   window.addEventListener('scroll', () => { backTop.hidden = window.scrollY < 600; }, { passive: true });
 
   document.body.appendChild(root);
-  document.body.appendChild(backTop);
+  // Inside root for the glass/theme variables (fixed positioning
+  // is unaffected; root has no transform/filter).
+  root.appendChild(backTop);
+
+  // Click outside closes the panel. Panel and badge both live in
+  // root, so any pointerdown whose target is outside root closes;
+  // clicks inside (sliders, selects, textareas, badge drag) never
+  // do. Registered once here — mountOverlay returns early on
+  // re-entry, so the listener cannot stack.
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (!open || !root) return;
+      const target = event.target;
+      if (target instanceof Node && root.contains(target)) return;
+      togglePanel(false);
+    },
+    true,
+  );
+  document.addEventListener('keydown', (event) => {
+    if (!open || event.key !== 'Escape') return;
+    // Esc belongs to the tweet popup / lightbox when either is open.
+    if (document.querySelector('.omx-tweet-popup:not([hidden]), .omx-lightbox:not([hidden])')) return;
+    togglePanel(false);
+  });
 
   applyBadgePos();
   setTheme();

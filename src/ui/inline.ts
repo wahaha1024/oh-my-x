@@ -2,6 +2,7 @@ import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
 import { isTypingTarget, safeFilename, withMediaName } from '../core/utils';
 import { putPost } from '../core/store';
+import { ARTICLE_SELECTOR, actionBarOf, articleTextOf, handleOf, isPostImage, postElements, statusLinkOf, tweetIdOf } from '../core/dom';
 import { downloadArticleMedia } from '../features/download';
 import { captureArticle } from '../features/screenshot';
 import { toast } from './overlay';
@@ -27,12 +28,13 @@ function makeButton(attr: string, label: string, title: string, handler: () => v
 }
 
 function articleMeta(article: HTMLElement): { id: string; handle: string; text: string; url: string } {
-  const link = article.querySelector<HTMLAnchorElement>('a[href*="/status/"]');
-  const id = link?.href.match(/\/status\/(\d+)/)?.[1] || String(Date.now());
-  const nameNode = article.querySelector<HTMLElement>('[data-testid="User-Name"]');
-  const handle = nameNode?.innerText.match(/@([A-Za-z0-9_]+)/)?.[1] || '';
-  const text = article.querySelector<HTMLElement>('[data-testid="tweetText"]')?.innerText || '';
-  return { id, handle, text, url: link?.href || '' };
+  const link = statusLinkOf(article);
+  return {
+    id: tweetIdOf(article) || String(Date.now()),
+    handle: handleOf(article),
+    text: articleTextOf(article),
+    url: link?.href || '',
+  };
 }
 
 async function saveReadLater(article: HTMLElement): Promise<void> {
@@ -64,9 +66,11 @@ function copyToClipboard(value: string): void {
 
 function inject(article: HTMLElement): void {
   const settings = getSettings();
-  const bar = article.querySelector<HTMLElement>('[role="group"]');
+  // Action bar via .x-engagement-button (new DOM); a video post's
+  // player group must not receive the buttons.
+  const bar = actionBarOf(article);
   if (!bar) return;
-  if (!article.querySelector('[data-omx-save]')) {
+  if (!bar.querySelector('[data-omx-save]')) {
     bar.appendChild(makeButton('data-omx-save', '⏱', t('action.readLater'), () => void saveReadLater(article)));
     bar.appendChild(makeButton('data-omx-copytext', '⧉', t('action.copyText'), () => copyToClipboard(articleMeta(article).text)));
     bar.appendChild(makeButton('data-omx-copylink', '🔗', t('action.copyLink'), () => copyToClipboard(articleMeta(article).url)));
@@ -81,7 +85,7 @@ function inject(article: HTMLElement): void {
       }),
     );
   }
-  if (settings.download.enabled && !article.querySelector(`[${DOWNLOAD_ATTR}]`)) {
+  if (settings.download.enabled && !bar.querySelector(`[${DOWNLOAD_ATTR}]`)) {
     bar.appendChild(
       makeButton(DOWNLOAD_ATTR, '⤓', t('action.download'), async () => {
         const n = await downloadArticleMedia(article);
@@ -91,7 +95,7 @@ function inject(article: HTMLElement): void {
       }),
     );
   }
-  if (settings.screenshot.enabled && !article.querySelector(`[${SHOT_ATTR}]`)) {
+  if (settings.screenshot.enabled && !bar.querySelector(`[${SHOT_ATTR}]`)) {
     bar.appendChild(
       makeButton(SHOT_ATTR, '⎙', t('action.screenshot'), async () => {
         toast(t('action.capturing'));
@@ -113,9 +117,7 @@ export function startHotkeys(): void {
   document.addEventListener(
     'mouseover',
     (event) => {
-      const article = (event.target as Element).closest?.(
-        'article[data-testid="tweet"], article[role="article"]',
-      );
+      const article = (event.target as Element).closest?.(ARTICLE_SELECTOR);
       if (article) last = article as HTMLElement;
     },
     true,
@@ -152,8 +154,8 @@ export function startLongPress(): void {
     (event) => {
       const s = getSettings().download;
       if (!s.longPressSelect || s.lightbox) return;
-      const img = (event.target as Element).closest?.('[data-testid="tweetPhoto"] img') as HTMLImageElement | null;
-      if (!img) return;
+      const img = (event.target as Element).closest?.('img') as HTMLImageElement | null;
+      if (!img || !isPostImage(img)) return;
       const url = withMediaName(img.src, 'orig');
       timer = setTimeout(() => {
         timer = null;
@@ -170,12 +172,28 @@ export function startLongPress(): void {
 }
 
 export function startInlineButtons(): void {
+  // React re-renders strip foreign children from the action bar, so
+  // re-scan on mutations (coalesced to one scan per frame) and
+  // re-inject whatever went missing. Dedupe is per-bar, so a bar
+  // that kept its buttons is left alone.
+  let queued = false;
   const scan = () => {
-    const articles = document.querySelectorAll<HTMLElement>('article[data-testid="tweet"], article[role="article"]');
-    for (const article of articles) inject(article);
+    queued = false;
+    for (const article of postElements()) {
+      try {
+        inject(article);
+      } catch {
+        /* one bad article must not stop the rest */
+      }
+    }
+  };
+  const queueScan = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(scan);
   };
   scan();
-  const observer = new MutationObserver(() => scan());
+  const observer = new MutationObserver(queueScan);
   observer.observe(document.documentElement, { childList: true, subtree: true });
-  onSettingsChange(() => scan());
+  onSettingsChange(queueScan);
 }

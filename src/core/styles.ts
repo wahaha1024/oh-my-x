@@ -35,6 +35,19 @@ const BASE_CSS = `
   --omx-warn: #d8a03d;
   --omx-danger: #e5645c;
   --omx-radius: 4px;
+  /* Liquid glass material (html-styles/liquid-glass.md): frosted
+     pane = translucent tint + backdrop blur/saturate + 1px rim +
+     top inner highlight + large radius + soft diffuse shadow.
+     Tint is strong (~0.9) because panel text must stay readable
+     over a busy timeline. */
+  --omx-glass-bg: rgba(19, 20, 23, .9);
+  --omx-glass-bg-soft: rgba(33, 36, 43, .72);
+  --omx-glass-btn: rgba(255, 255, 255, .12);
+  --omx-glass-border: rgba(255, 255, 255, .2);
+  --omx-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .12);
+  --omx-glass-blur: blur(10.25px) saturate(1.5);
+  --omx-glass-shadow: 0 12px 40px rgba(0, 0, 0, .6);
+  --omx-glass-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --omx-font: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --omx-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
   position: fixed;
@@ -62,6 +75,12 @@ const BASE_CSS = `
   --omx-ok: #2f7d52;
   --omx-warn: #9a6b12;
   --omx-danger: #b3362f;
+  --omx-glass-bg: rgba(255, 255, 255, .88);
+  --omx-glass-bg-soft: rgba(255, 255, 255, .72);
+  --omx-glass-btn: rgba(255, 255, 255, .25);
+  --omx-glass-border: rgba(0, 0, 0, .15);
+  --omx-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .65);
+  --omx-glass-shadow: 0 8px 32px rgba(0, 0, 0, .16);
 }
 
 #${ROOT_ID} * { box-sizing: border-box; }
@@ -71,9 +90,11 @@ const BASE_CSS = `
   height: 44px;
   display: grid;
   place-items: center;
-  background: var(--omx-surface);
+  background: var(--omx-glass-bg-soft);
+  -webkit-backdrop-filter: var(--omx-glass-blur);
+  backdrop-filter: var(--omx-glass-blur);
   color: var(--omx-accent);
-  border: 1px solid var(--omx-line-strong);
+  border: 1px solid var(--omx-glass-border);
   border-radius: 50%;
   font-family: var(--omx-mono);
   font-weight: 700;
@@ -82,16 +103,16 @@ const BASE_CSS = `
   cursor: grab;
   user-select: none;
   touch-action: none;
-  box-shadow: 0 6px 20px rgba(0,0,0,.28);
-  opacity: .42;
-  transition: opacity .16s ease, border-color .14s ease, transform .14s ease;
+  box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
+  opacity: .55;
+  transition: opacity .22s var(--omx-glass-ease), border-color .22s var(--omx-glass-ease), transform .22s var(--omx-glass-ease);
 }
 .omx-badge:hover,
 .omx-badge:focus-visible,
 .omx-badge.omx-dragging {
   opacity: 1;
   border-color: var(--omx-accent);
-  transform: translateY(-1px);
+  transform: scale(1.02);
 }
 .omx-badge.omx-dragging { cursor: grabbing; transform: none; }
 .omx-badge:focus-visible { outline: 2px solid var(--omx-accent); outline-offset: 2px; }
@@ -103,12 +124,14 @@ const BASE_CSS = `
   max-height: min(74vh, 720px);
   display: flex;
   flex-direction: column;
-  background: var(--omx-bg);
-  border: 1px solid var(--omx-line-strong);
-  border-radius: var(--omx-radius);
-  box-shadow: 0 18px 48px rgba(0,0,0,.42);
+  background: var(--omx-glass-bg);
+  -webkit-backdrop-filter: var(--omx-glass-blur);
+  backdrop-filter: var(--omx-glass-blur);
+  border: 1px solid var(--omx-glass-border);
+  border-radius: 24px;
+  box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
   overflow: hidden;
-  animation: omx-in .16s ease-out;
+  animation: omx-glass-in .28s var(--omx-glass-ease);
 }
 .omx-panel[data-side="right"] { right: 0; left: auto; }
 .omx-panel[data-side="left"] { left: 0; right: auto; }
@@ -116,15 +139,16 @@ const BASE_CSS = `
 .omx-panel[data-vert="down"] { top: 56px; bottom: auto; }
 .omx-panel[hidden] { display: none; }
 @keyframes omx-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes omx-glass-in { from { opacity: 0; transform: scale(.92) translateY(8px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .omx-panel { animation: none; } }
 
 .omx-head {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 12px 16px 10px;
   border-bottom: 1px solid var(--omx-line);
-  background: var(--omx-surface);
+  background: transparent;
 }
 .omx-title {
   font-size: 12px;
@@ -136,20 +160,26 @@ const BASE_CSS = `
 .omx-version { font-family: var(--omx-mono); font-size: 11px; color: var(--omx-faint); }
 .omx-spacer { flex: 1; }
 
-.omx-tabs { display: flex; gap: 2px; padding: 6px 8px 0; background: var(--omx-surface); }
+.omx-tabs { display: flex; gap: 4px; padding: 8px 12px 2px; background: transparent; }
 .omx-tab {
   appearance: none;
-  border: 0;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--omx-muted);
   font: inherit;
   font-size: 12px;
-  padding: 7px 10px 8px;
+  padding: 5px 12px;
   cursor: pointer;
-  border-bottom: 2px solid transparent;
+  border-radius: 9999px;
+  transition: background .22s var(--omx-glass-ease), color .22s var(--omx-glass-ease), transform .22s var(--omx-glass-ease);
 }
-.omx-tab[aria-selected="true"] { color: var(--omx-text); border-bottom-color: var(--omx-accent); }
-.omx-tab:hover { color: var(--omx-text); }
+.omx-tab[aria-selected="true"] {
+  color: var(--omx-text);
+  background: var(--omx-glass-btn);
+  border-color: var(--omx-glass-border);
+  box-shadow: var(--omx-glass-highlight);
+}
+.omx-tab:hover { color: var(--omx-text); transform: scale(1.02); }
 
 .omx-body { overflow: auto; padding: 10px 12px 14px; }
 .omx-body::-webkit-scrollbar { width: 8px; }
@@ -158,10 +188,10 @@ const BASE_CSS = `
 .omx-toolbar { display: flex; gap: 6px; margin-bottom: 8px; }
 .omx-input, .omx-select, .omx-textarea {
   width: 100%;
-  background: var(--omx-surface);
+  background: var(--omx-glass-btn);
   color: var(--omx-text);
-  border: 1px solid var(--omx-line);
-  border-radius: var(--omx-radius);
+  border: 1px solid var(--omx-glass-border);
+  border-radius: 12px;
   font: inherit;
   font-size: 12px;
   padding: 6px 8px;
@@ -174,17 +204,20 @@ const BASE_CSS = `
 
 .omx-btn {
   appearance: none;
-  border: 1px solid var(--omx-line-strong);
-  background: var(--omx-surface);
+  border: 1px solid var(--omx-glass-border);
+  background: var(--omx-glass-btn);
+  box-shadow: var(--omx-glass-highlight);
   color: var(--omx-text);
   font: inherit;
   font-size: 12px;
-  padding: 5px 10px;
-  border-radius: var(--omx-radius);
+  padding: 5px 12px;
+  border-radius: 9999px;
   cursor: pointer;
   white-space: nowrap;
+  transition: transform .22s var(--omx-glass-ease), border-color .22s var(--omx-glass-ease), background .22s var(--omx-glass-ease);
 }
-.omx-btn:hover { border-color: var(--omx-accent); }
+.omx-btn:hover { border-color: var(--omx-accent); transform: scale(1.02); }
+.omx-btn:active { transform: scale(.98); }
 .omx-btn:focus-visible { outline: 2px solid var(--omx-accent); outline-offset: 1px; }
 .omx-btn[data-variant="accent"] { background: var(--omx-accent); color: var(--omx-accent-ink); border-color: var(--omx-accent); }
 .omx-btn[data-variant="danger"] { color: var(--omx-danger); border-color: var(--omx-line-strong); }
@@ -194,13 +227,14 @@ const BASE_CSS = `
 .omx-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
 .omx-chip {
   appearance: none;
-  border: 1px solid var(--omx-line);
-  background: transparent;
+  border: 1px solid var(--omx-glass-border);
+  background: var(--omx-glass-btn);
   color: var(--omx-muted);
   font: inherit;
   font-size: 11px;
-  padding: 3px 8px;
-  border-radius: 999px;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  transition: transform .22s var(--omx-glass-ease), color .22s var(--omx-glass-ease);
   cursor: pointer;
 }
 .omx-chip[aria-pressed="true"] { color: var(--omx-accent-ink); background: var(--omx-accent); border-color: var(--omx-accent); }
@@ -241,13 +275,15 @@ const BASE_CSS = `
   display: grid;
   place-items: center;
   border-radius: 50%;
-  border: 1px solid var(--omx-line-strong);
-  background: var(--omx-surface);
+  border: 1px solid var(--omx-glass-border);
+  background: var(--omx-glass-bg-soft);
+  -webkit-backdrop-filter: var(--omx-glass-blur);
+  backdrop-filter: var(--omx-glass-blur);
   color: var(--omx-accent);
   font-size: 18px;
   cursor: pointer;
-  opacity: .55;
-  box-shadow: 0 6px 20px rgba(0,0,0,.28);
+  opacity: .7;
+  box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
   z-index: 2147482999;
   transition: opacity .15s ease;
 }
@@ -538,10 +574,11 @@ const BASE_CSS = `
 .omx-stage {
   display: flex;
   height: 104px;
-  border: 1px solid var(--omx-line-strong);
-  border-radius: var(--omx-radius);
+  border: 1px solid var(--omx-glass-border);
+  border-radius: 16px;
   overflow: hidden;
-  background: var(--omx-surface);
+  background: var(--omx-glass-btn);
+  box-shadow: var(--omx-glass-highlight);
   user-select: none;
   touch-action: none;
 }
@@ -623,14 +660,16 @@ const BASE_CSS = `
   position: fixed;
   right: 18px;
   bottom: 74px;
-  background: var(--omx-surface);
+  background: var(--omx-glass-bg);
+  -webkit-backdrop-filter: var(--omx-glass-blur);
+  backdrop-filter: var(--omx-glass-blur);
   color: var(--omx-text);
-  border: 1px solid var(--omx-line-strong);
+  border: 1px solid var(--omx-glass-border);
   border-left: 3px solid var(--omx-accent);
-  border-radius: var(--omx-radius);
-  padding: 7px 11px;
+  border-radius: 9999px;
+  padding: 7px 14px;
   font-size: 12px;
-  box-shadow: 0 10px 30px rgba(0,0,0,.35);
+  box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
   animation: omx-in .14s ease-out;
   z-index: 2147483001;
 }
@@ -661,14 +700,15 @@ const BASE_CSS = `
   appearance: none;
   border: 0;
   background: transparent;
-  color: var(--omx-faint);
+  color: var(--omx-faint, #71767b);
   font: inherit;
   font-size: 12px;
   padding: 3px 6px;
-  border-radius: var(--omx-radius);
+  border-radius: 9999px;
   cursor: pointer;
 }
-.omx-inline-btn:hover { color: var(--omx-accent); background: var(--omx-surface-2); }
+.omx-inline-btn { border-radius: 9999px; transition: transform .22s var(--omx-glass-ease), color .22s var(--omx-glass-ease), background .22s var(--omx-glass-ease); }
+.omx-inline-btn:hover { color: var(--omx-accent, #f0a04b); background: rgba(127, 127, 127, .16); transform: scale(1.02); }
 
 @media (max-width: 700px) {
   .omx-panel { position: fixed; inset: 8px; width: auto; max-height: none; bottom: 8px; }
@@ -1035,6 +1075,8 @@ export function applyLayout(layout: LayoutSettings): void {
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
     html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
     html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) { width: 100% !important; }
+    /* New DOM frames are tagged .omx-media-frame by mediaFrames.ts. */
+    html[data-omx-full-media="1"] .omx-media-frame { max-width: 100% !important; }
 
     /* Media size: the photo block takes a share of the post column
        (--omx-image-scale, default 0.5) instead of the full width, so
@@ -1059,7 +1101,8 @@ export function applyLayout(layout: LayoutSettings): void {
        blank 458px-tall gap (2026-12-09, Karl_13jh tweet). A max-width
        only shrinks frames wider than the cap and leaves X's natural
        width alone when it is already smaller, so it cannot collapse. */
-    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo) {
+    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo),
+    .omx-media-frame:not(.omx-multi-photo) {
       max-width: min(calc(var(--omx-image-scale) * 100%), 100%) !important;
       margin-inline: auto !important;
     }
@@ -1087,6 +1130,14 @@ export function applyLayout(layout: LayoutSettings): void {
       background-repeat: no-repeat !important;
       background-position: center !important;
     }
+    /* New DOM: the photo is a real <img> (absolute inset-0, h-full,
+       object-cover) in an aspect-ratio wrapper. Contain so the
+       whole photo shows inside the capped frame instead of the
+       sides/top being cropped. Avatars (/profile_images/) and
+       card images (/card_img/) are not matched. */
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"] {
+      object-fit: contain !important;
+    }
     /* The photo container must not paint its own background: with
        contain the photo no longer fills its cell, so any background
        colour X puts on the frame / photo / wrapper shows through as a
@@ -1096,16 +1147,33 @@ export function applyLayout(layout: LayoutSettings): void {
        coloured slab. (v0.9.14) */
     :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     [data-testid="tweetPhoto"],
-    div:has(> [data-testid="tweetPhoto"]) {
+    div:has(> [data-testid="tweetPhoto"]),
+    .omx-media-frame {
       background-color: transparent !important;
     }
     /* Max photo height: a photo taller than this share of the viewport
        is capped (short photos are untouched — max-height only binds
        when taller). The value comes from the "图片最大高度" setting
-       (--omx-image-max-height, default 50vh). */
+       (--omx-image-max-height, default 50vh). In the new DOM the cap
+       must land on the img/video AND every h-full ancestor up to the
+       overflow-hidden container or the layout box keeps its uncapped
+       height; mediaFrames.ts tags that whole chain .omx-media-cap
+       (verified live). The frame is the outermost capped ancestor. */
     :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
-    [data-testid="tweetPhoto"] {
+    [data-testid="tweetPhoto"],
+    .omx-media-frame,
+    .omx-media-cap {
       max-height: var(--omx-image-max-height, 50vh) !important;
+    }
+    /* Cap the media element itself too: in the new DOM the img fills
+       its h-full wrapper chain, so capping the chain +
+       object-fit:contain letterboxes the full photo inside the
+       capped box instead of cropping it; a static img is capped
+       directly. Video posters/players get the same height cap. */
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"],
+    .omx-media-frame video {
+      max-height: var(--omx-image-max-height, 50vh) !important;
+      object-fit: contain !important;
     }
   `;
   const style = document.createElement('style');
@@ -1157,11 +1225,11 @@ export function applyReading(reading: ReadingSettings, layout: LayoutSettings): 
     fillTimeline && !layout.hideSidebar
       ? `var(--omx-center-width, ${reading.contentWidth}px)`
       : `${reading.contentWidth}px`;
-  const textWrapper = 'main div:has(> section:has(article))';
+  const textWrapper = 'main div:has(> section:has([role="article"], article[data-testid="tweet"]))';
   const guardedTextWrapper =
-    'html[data-omx-align] main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) div:has(> section:has(article))';
+    'html[data-omx-align] main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) div:has(> section:has([role="article"], article[data-testid="tweet"]))';
   const gridGuardedTextWrapper =
-    'html[data-omx-align] [data-omx-layout-inner]:has(> aside) > main div:has(> section:has(article))';
+    'html[data-omx-align] [data-omx-layout-inner]:has(> aside) > main div:has(> section:has([role="article"], article[data-testid="tweet"]))';
   const css = `
     :root {
       --omx-reading-font-size: ${reading.fontSize}px;
@@ -1169,7 +1237,9 @@ export function applyReading(reading: ReadingSettings, layout: LayoutSettings): 
       --omx-reading-font-family: ${family};
       --omx-reading-content-width: ${contentWidthValue};
     }
-    [data-testid="tweetText"] {
+    [data-testid="tweetText"],
+    div[dir="auto"].text-body.font-normal,
+    div[dir="auto"][class~="whitespace-pre-wrap"].font-normal {
       font-size: var(--omx-reading-font-size) !important;
       line-height: var(--omx-reading-line-height) !important;
       font-family: var(--omx-reading-font-family) !important;
@@ -1252,13 +1322,18 @@ export function applyAppearance(a: AppearanceSettings): void {
   const css = `
     :root { --omx-ui-accent: ${a.accent}; }
     [data-testid="tweetPhoto"] img,
-    [data-testid="tweetPhoto"] video { border-radius: ${a.radius}px !important; }
-    ${a.density === 'compact' ? '[data-testid="cellInnerDiv"] article { padding-top: 8px !important; padding-bottom: 8px !important; }' : ''}
-    ${a.borders ? '' : '[data-testid="cellInnerDiv"] { border-bottom: 0 !important; }'}
+    [data-testid="tweetPhoto"] video,
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"],
+    .omx-media-frame video { border-radius: ${a.radius}px !important; }
+    ${a.density === 'compact' ? '[data-testid="cellInnerDiv"] article, [role="article"] > article { padding-top: 8px !important; padding-bottom: 8px !important; }' : ''}
+    ${a.borders ? '' : '[data-testid="cellInnerDiv"], [role="article"], [role="article"] > article { border-bottom: 0 !important; }'}
     [data-testid="Tweet-User-Avatar"] img,
-    [data-testid="UserAvatar-Container"] img { border-radius: ${a.avatar === 'rounded' ? '12px' : '50%'} !important; }
-    [data-testid="primaryColumn"] a[href]:not([role="link"]) { color: var(--omx-ui-accent); }
-    [data-testid="primaryColumn"] [role="tab"][aria-selected="true"] { color: var(--omx-ui-accent) !important; }
+    [data-testid="UserAvatar-Container"] img,
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/profile_images/"] { border-radius: ${a.avatar === 'rounded' ? '12px' : '50%'} !important; }
+    [data-testid="primaryColumn"] a[href]:not([role="link"]),
+    main a[href]:not([role="link"]) { color: var(--omx-ui-accent); }
+    [data-testid="primaryColumn"] [role="tab"][aria-selected="true"],
+    main [role="tab"][aria-selected="true"] { color: var(--omx-ui-accent) !important; }
   `;
   const style = document.createElement('style');
   style.id = APPEARANCE_STYLE_ID;

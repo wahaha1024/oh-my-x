@@ -1,0 +1,269 @@
+/**
+ * DOM anchors for X's rewritten web app (2026-12), with the old
+ * data-testid anchors kept alongside so any remaining old DOM (and
+ * the flex layout variant) keeps working.
+ *
+ * The rewrite removed almost every data-testid (tweet, tweetText,
+ * tweetPhoto, cellInnerDiv, primaryColumn, User-Name,
+ * app-text-transition-container, like/reply/... are all gone).
+ * What survived, verified live on x.com/home (grid shell):
+ *  - posts are li > div[role="article"] > article[role="none"]
+ *    (an <article> with role="article" matches nothing; the role
+ *    is on the outer div, the <article> tag inside is role="none")
+ *  - post text and the author nickname are both
+ *    div[dir="auto"].text-body; the body carries .font-normal,
+ *    the nickname .font-semibold.truncate — body selectors must
+ *    include .font-normal or they hit the nickname too
+ *  - post images are <img src="https://pbs.twimg.com/media/...">
+ *    (avatars are /profile_images/, card images /card_img/,
+ *    video posters /amplify_video_thumb/)
+ *  - the action bar is div[role="group"] whose aria-label carries
+ *    the counts, and its buttons carry .x-engagement-button;
+ *    count numbers are span.x-animated-count-visual leaves
+ *  - post links are a[href*="/status/"] (the views link ends in
+ *    /analytics and must be excluded)
+ * Prefer these structural/class hooks over aria-label text, which
+ * varies with the UI language.
+ */
+
+export const ARTICLE_SELECTOR = 'article[data-testid="tweet"], [role="article"]';
+export const POST_IMAGE_SELECTOR =
+  '[data-testid="tweetPhoto"] img, :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"]';
+export const POST_TEXT_SELECTOR =
+  '[data-testid="tweetText"], div[dir="auto"].text-body.font-normal, div[dir="auto"][class~="whitespace-pre-wrap"].font-normal';
+
+/**
+ * All post elements under root, deduped: an element matching both
+ * selector branches is returned once (querySelectorAll already
+ * guarantees that), and a post nested inside another matched post
+ * (quoted post, or a transitional wrapper matching both DOM
+ * generations) is dropped in favour of the outermost element, so
+ * a post is never scanned/injected/hidden twice.
+ */
+export function postElements(root: ParentNode = document): HTMLElement[] {
+  const all = Array.from(root.querySelectorAll<HTMLElement>(ARTICLE_SELECTOR));
+  if (all.length < 2) return all;
+  const set = new Set<Element>(all);
+  return all.filter((el) => {
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      if (set.has(p)) return false;
+    }
+    return true;
+  });
+}
+
+/** The post's own status link (never the /analytics views link). */
+export function statusLinkOf(article: Element): HTMLAnchorElement | null {
+  const links = article.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]');
+  let fallback: HTMLAnchorElement | null = null;
+  for (const link of links) {
+    let path = '';
+    try {
+      path = new URL(link.href, location.href).pathname;
+    } catch {
+      path = link.getAttribute('href') || '';
+    }
+    if (!/\/status\/\d+/.test(path)) continue;
+    if (/\/analytics\/?$/.test(path)) continue;
+    // The timestamp link is the canonical one; prefer it when present.
+    if (link.querySelector('time')) return link;
+    fallback ??= link;
+  }
+  return fallback;
+}
+
+export function tweetIdOf(article: Element): string {
+  const link = statusLinkOf(article);
+  const match = link?.href.match(/\/status\/(\d+)/);
+  return match?.[1] ?? '';
+}
+
+/**
+ * The inner content root of a post: in the new DOM the post element
+ * is div[role="article"] wrapping article[role="none"], whose first
+ * child is the header block. In the old DOM the post element is the
+ * <article> itself.
+ */
+function contentRootOf(article: Element): Element {
+  return article.querySelector(':scope > article') || article;
+}
+
+/** Author handle without the @, from the status link path or header text. */
+export function handleOf(article: Element): string {
+  const link = statusLinkOf(article);
+  if (link) {
+    try {
+      const match = new URL(link.href, location.href).pathname.match(/^\/([A-Za-z0-9_]+)\/status\//);
+      if (match && match[1] !== 'i') return match[1];
+    } catch {
+      /* fall through to text */
+    }
+  }
+  const nameNode = article.querySelector<HTMLElement>('[data-testid="User-Name"]');
+  const fromName = nameNode?.innerText.match(/@([A-Za-z0-9_]+)/)?.[1];
+  if (fromName) return fromName;
+  // New DOM: the header block carries "@handle" text.
+  const head = contentRootOf(article).firstElementChild as HTMLElement | null;
+  return head?.innerText.match(/@([A-Za-z0-9_]+)/)?.[1] ?? '';
+}
+
+/**
+ * Post body text (first body block; quoted-post text comes later).
+ * The nickname is also div[dir="auto"].text-body, so the body is
+ * pinned by .font-normal (nickname is .font-semibold); the
+ * :not(.font-semibold) fallback covers a weight-class rename.
+ */
+export function articleTextOf(article: Element): string {
+  const node =
+    article.querySelector<HTMLElement>('[data-testid="tweetText"]') ||
+    article.querySelector<HTMLElement>('div[dir="auto"].text-body.font-normal') ||
+    article.querySelector<HTMLElement>('div[dir="auto"][class~="whitespace-pre-wrap"].font-normal') ||
+    article.querySelector<HTMLElement>('div[dir="auto"].text-body:not(.font-semibold)');
+  return node?.innerText ?? '';
+}
+
+/**
+ * The engagement action bar. A video post has an extra
+ * div[role="group"] for the player, so prefer the group that holds
+ * .x-engagement-button controls (language-agnostic; verified: on
+ * video posts with two groups this is always the metrics bar),
+ * then a group with several buttons, then the last group.
+ */
+export function actionBarOf(article: Element): HTMLElement | null {
+  const groups = Array.from(article.querySelectorAll<HTMLElement>('[role="group"]'));
+  if (groups.length === 0) return null;
+  return (
+    groups.find((g) => g.querySelector('.x-engagement-button')) ||
+    groups.find((g) => g.querySelectorAll('button').length >= 3) ||
+    groups[groups.length - 1]
+  );
+}
+
+/** Post media <img> elements (old tweetPhoto + new pbs.twimg.com/media), deduped. */
+export function postImagesOf(article: Element): HTMLImageElement[] {
+  const seen = new Set<string>();
+  const out: HTMLImageElement[] = [];
+  for (const img of article.querySelectorAll<HTMLImageElement>(POST_IMAGE_SELECTOR)) {
+    const src = img.src || img.getAttribute('src') || '';
+    if (!src || seen.has(src)) continue;
+    seen.add(src);
+    out.push(img);
+  }
+  return out;
+}
+
+export function isPostImage(img: Element): boolean {
+  if (img.closest('[data-testid="tweetPhoto"]')) return true;
+  const src = (img as HTMLImageElement).src || img.getAttribute('src') || '';
+  return src.includes('pbs.twimg.com/media/');
+}
+
+export interface EngagementCounts {
+  replies: number;
+  reposts: number;
+  likes: number;
+  bookmarks: number;
+  views: number;
+  total: number;
+  /** True when at least one metric was matched by its label. */
+  labelled: boolean;
+}
+
+/**
+ * Metric label names per locale. The action-bar aria-label omits
+ * zero metrics entirely (e.g. "7 回复、19 点赞、2693 次观看" has no
+ * repost/bookmark entry), so counts must be extracted by label —
+ * positional parsing misaligns as soon as a metric is missing.
+ * A metric with no labelled entry counts as 0.
+ */
+const METRIC_LABELS: Record<keyof Omit<EngagementCounts, 'total' | 'labelled'>, string[]> = {
+  replies: [
+    '回复', '回覆', 'replies', 'reply', '返信', '답글', 'respuestas', 'respostas',
+    'réponses', 'antworten', 'risposte', 'ответы', 'ردود', 'yanıtlar',
+  ],
+  reposts: [
+    '转帖', '轉帖', '转推', '轉推', 'reposts', 'repost', 'リポスト', '리포스트', '리트윗',
+    'republicaciones', 'repostagens', 'republications', 'retweets', 'retweet',
+    'репосты', 'إعادة نشر', 'yeniden gönderiler',
+  ],
+  likes: [
+    '点赞', '點讚', '喜欢', '喜歡', 'likes', 'like', 'いいね', '좋아요', '마음에 들어요',
+    'me gusta', 'curtidas', 'j’aime', "j'aime", 'gefällt mir', 'mi piace',
+    'лайки', 'إعجاب', 'beğeniler',
+  ],
+  bookmarks: [
+    '书签', '書籤', 'bookmarks', 'bookmark', 'ブックマーク', '북마크', 'marcadores',
+    'signets', 'lesezeichen', 'segnalibri', 'закладки', 'علامات مرجعية', 'yer işaretleri',
+  ],
+  views: [
+    '次观看', '观看', '觀看', 'views', 'view', '表示', '조회', 'visualizaciones',
+    'visualizações', 'vues', 'aufrufe', 'visualizzazioni', 'просмотры',
+    'مشاهدات', 'görüntülemeler',
+  ],
+};
+
+const COUNT_PATTERN = String.raw`([\d][\d,.]*\s*[KkMm万億亿]?)`;
+
+function parseCountValue(text: string): number {
+  const m = text.trim().replace(/,/g, '').match(/^([\d.]+)\s*([KkMm万億亿]?)/);
+  if (!m) return 0;
+  let n = parseFloat(m[1].replace(/,/g, ''));
+  const unit = m[2].toLowerCase();
+  if (unit === 'k') n *= 1e3;
+  else if (unit === 'm') n *= 1e6;
+  else if (unit === '万') n *= 1e4;
+  else if (unit === '亿' || unit === '億') n *= 1e8;
+  return Math.round(n);
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Parse engagement counts out of an action-bar (or single button)
+ * aria-label, by metric label. Handles both "7 回复" / "7 replies"
+ * and "回复 7" orderings, plus count units (1.2万 / 12.3K). Each
+ * number in the label is consumed at most once, so overlapping
+ * labels （次观看 vs 观看） cannot double-count.
+ */
+export function engagementFromLabel(label: string): EngagementCounts {
+  const counts: EngagementCounts = {
+    replies: 0,
+    reposts: 0,
+    likes: 0,
+    bookmarks: 0,
+    views: 0,
+    total: 0,
+    labelled: false,
+  };
+  if (!label) return counts;
+  const lower = label.toLowerCase();
+  const used: Array<[number, number]> = [];
+  const overlaps = (start: number, end: number): boolean =>
+    used.some(([s, e]) => start < e && end > s);
+
+  for (const metric of Object.keys(METRIC_LABELS) as Array<keyof typeof METRIC_LABELS>) {
+    // Longest labels first so 次观看 wins over 观看， reposts over repost.
+    const labels = [...METRIC_LABELS[metric]].sort((a, b) => b.length - a.length);
+    for (const name of labels) {
+      const escaped = escapeRegExp(name.toLowerCase());
+      // "7 回复" / "97 次点赞" / "7 replies" — number before label,
+      // with an optional counter word （次/回/個/개) in between.
+      const before = new RegExp(`${COUNT_PATTERN}\\s*(?:次|回|個|개)?\\s*${escaped}`, 'i');
+      // "回复 7" / "replies: 7" — label before number.
+      const after = new RegExp(`${escaped}\\s*[:：]?\\s*${COUNT_PATTERN}`, 'i');
+      const match = before.exec(lower) || after.exec(lower);
+      if (!match || match.index === undefined) continue;
+      const start = match.index;
+      const end = start + match[0].length;
+      if (overlaps(start, end)) continue;
+      used.push([start, end]);
+      counts[metric] = parseCountValue(match[1]);
+      counts.labelled = true;
+      break;
+    }
+  }
+  counts.total = counts.replies + counts.reposts + counts.likes + counts.bookmarks + counts.views;
+  return counts;
+}

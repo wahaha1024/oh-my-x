@@ -2,6 +2,7 @@ import { zipSync } from 'fflate';
 import { getSettings } from '../core/config';
 import { recordDownload } from '../core/store';
 import { safeFilename, renderFilename, withMediaName } from '../core/utils';
+import { handleOf, postImagesOf, tweetIdOf } from '../core/dom';
 import type { MediaItem } from '../core/types';
 
 interface DownloadJob {
@@ -19,7 +20,7 @@ function absolute(url: string): string {
 
 export function mediaFromArticle(article: Element): MediaItem[] {
   const out: MediaItem[] = [];
-  const photos = article.querySelectorAll<HTMLImageElement>('[data-testid="tweetPhoto"] img');
+  const photos = postImagesOf(article);
   photos.forEach((img, index) => {
     const src = img.src;
     if (!src) return;
@@ -35,14 +36,11 @@ export function mediaFromArticle(article: Element): MediaItem[] {
 }
 
 function postIdOf(article: Element): string {
-  const link = article.querySelector<HTMLAnchorElement>('a[href*="/status/"]');
-  return link?.href.match(/\/status\/(\d+)/)?.[1] ?? String(Date.now());
+  return tweetIdOf(article) || String(Date.now());
 }
 
 function authorOf(article: Element): string {
-  const node = article.querySelector<HTMLElement>('[data-testid="User-Name"]');
-  const match = node?.innerText.match(/@([A-Za-z0-9_]+)/);
-  return match?.[1] ?? 'unknown';
+  return handleOf(article) || 'unknown';
 }
 
 function buildJobs(article: Element, items: MediaItem[]): DownloadJob[] {

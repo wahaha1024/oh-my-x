@@ -1,5 +1,6 @@
 import domtoimage from '../vendor/dom-to-image-more';
 import { getSettings } from '../core/config';
+import { handleOf, tweetIdOf } from '../core/dom';
 import { safeFilename } from '../core/utils';
 
 interface CaptureOptions {
@@ -9,12 +10,9 @@ interface CaptureOptions {
 }
 
 function postMeta(article: Element): { author: string; postId: string } {
-  const nameNode = article.querySelector<HTMLElement>('[data-testid="User-Name"]');
-  const match = nameNode?.innerText.match(/@([A-Za-z0-9_]+)/);
-  const link = article.querySelector<HTMLAnchorElement>('a[href*="/status/"]');
   return {
-    author: match?.[1] ?? 'x',
-    postId: link?.href.match(/\/status\/(\d+)/)?.[1] ?? String(Date.now()),
+    author: handleOf(article) || 'x',
+    postId: tweetIdOf(article) || String(Date.now()),
   };
 }
 

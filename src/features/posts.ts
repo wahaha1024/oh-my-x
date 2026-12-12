@@ -1,4 +1,5 @@
 import { getSettings } from '../core/config';
+import { articleTextOf, handleOf, postElements, postImagesOf, statusLinkOf, tweetIdOf } from '../core/dom';
 import { onTweet } from '../core/network';
 import { autoClean, getPost, putPost, trimPosts } from '../core/store';
 import { debounce } from '../core/utils';
@@ -55,7 +56,61 @@ const flush = debounce(async () => {
   await trimPosts(settings.maxRecords);
 }, 800);
 
+/**
+ * DOM fallback capture. The primary path is network harvesting
+ * (onTweet); the rewritten web app may not emit the same GraphQL
+ * payloads, so also record posts straight from the timeline DOM:
+ * div[role="article"] + status link + <time>. Shares the seen/
+ * pending maps with the network path, so a post captured either
+ * way is stored once. Only runs while recording is enabled
+ * (default off; manual opt-in persists — see config migration).
+ */
+function captureFromDom(): void {
+  const settings = getSettings();
+  if (!settings.enabled || !settings.posts.enabled) return;
+  if (sourceOfPath() === 'detail' && !settings.posts.recordDetailPage) return;
+  for (const article of postElements()) {
+    try {
+      const id = tweetIdOf(article);
+      if (!id || seen.has(id) || pending.has(id)) continue;
+      const time = article.querySelector<HTMLTimeElement>('time[datetime]');
+      // Promoted posts have no timestamp; don't record ads.
+      if (!time) continue;
+      const createdAt = time?.dateTime ? Date.parse(time.dateTime) : NaN;
+      const handle = handleOf(article);
+      seen.set(id, { firstSeen: Date.now(), lastSeen: Date.now() });
+      pending.set(id, {
+        id,
+        author: handle,
+        handle,
+        text: articleTextOf(article),
+        createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+        capturedAt: Date.now(),
+        source: sourceOfPath(),
+        url: statusLinkOf(article)?.href || `https://x.com/${handle || 'i'}/status/${id}`,
+        media: postImagesOf(article).map((img) => ({
+          kind: 'image' as const,
+          url: img.src,
+          thumb: img.src,
+          ext: 'jpg',
+        })),
+        favorite: false,
+        pinned: false,
+        note: '',
+        quickGone: false,
+      });
+    } catch {
+      /* one bad article must not stop the rest */
+    }
+  }
+  if (pending.size > 0) flush();
+}
+
 export function startPostCapture(): void {
+  const domScan = debounce(captureFromDom, 600);
+  domScan();
+  const observer = new MutationObserver(domScan);
+  observer.observe(document.documentElement, { childList: true, subtree: true });
   onTweet((tweet) => {
     const settings = getSettings();
     if (!settings.enabled || !settings.posts.enabled) return;

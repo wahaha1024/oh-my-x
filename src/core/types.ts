@@ -84,6 +84,9 @@ export interface ScreenshotSettings {
 
 export interface PostSettings {
   enabled: boolean;
+  /** One-time opt-in migration marker (see config.ts): once true,
+   *  the stored enabled choice is the user's and persists. */
+  optInMigrated: boolean;
   maxRecords: number;
   autoCleanDays: number;
   recordDetailPage: boolean;

@@ -1,10 +1,20 @@
 import { getSettings, onSettingsChange } from '../core/config';
+import {
+  ARTICLE_SELECTOR,
+  POST_TEXT_SELECTOR,
+  actionBarOf,
+  articleTextOf,
+  engagementFromLabel,
+  handleOf as domHandleOf,
+  postElements,
+  tweetIdOf as domTweetIdOf,
+} from '../core/dom';
 import { matchesCustomBlock, onTweet } from '../core/network';
 import { debounce } from '../core/utils';
 import type { HarvestedTweet } from '../core/types';
 
 const HIDDEN_ATTR = 'data-omx-hidden';
-const PROMOTED_LABELS = ['Promoted', '推广', '廣告', '广告', 'Ad', 'プロモーション', '프로모션'];
+const PROMOTED_LABELS = ['Promoted', 'Sponsored', '推广', '廣告', '广告', 'Ad', 'プロモーション', '프로모션'];
 const FILTERED_IDS = new Set<string>();
 const HIDDEN_NODES = new WeakSet<HTMLElement>();
 const hiddenStats: Record<string, number> = {};
@@ -15,16 +25,33 @@ export function getHiddenStats(): Record<string, number> {
 
 function isRetweet(article: Element): boolean {
   const ctx = article.querySelector<HTMLElement>('[data-testid="socialContext"]');
-  return /retweeted|转推了|轉推了|转发|リポスト|리트윗/i.test(ctx?.textContent || '');
+  if (/retweeted|转推了|轉推了|转发|リポスト|리트윗/i.test(ctx?.textContent || '')) return true;
+  // New DOM: the social-context line is a small header leaf such as
+  // "X 转推了" / "X reposted". Only look at short leaves in the
+  // first child block so body text mentioning reposts cannot match.
+  const inner = article.querySelector(':scope > article') || article;
+  const head = inner.firstElementChild;
+  if (!head) return false;
+  for (const el of head.querySelectorAll<HTMLElement>('*')) {
+    if (el.children.length !== 0) continue;
+    const text = (el.textContent || '').trim();
+    if (text.length > 0 && text.length < 40 && /(转推了|轉推了|reposted|retweeted|リポスト|리트윗)$/i.test(text)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function hasQuote(article: Element): boolean {
-  // 引用推文块会额外包含一个推文正文容器。
-  return article.querySelectorAll('[data-testid="tweetText"]').length > 1;
+  // 引用推文块会额外包含一个推文正文容器（旧 DOM），新 DOM 里
+  // 引用块是嵌套的帖子元素或第二个正文块。注意新 DOM 每帖都含
+  // article[role="none"] 标签，不能再用裸 article 标签判断。
+  if (article.querySelector(ARTICLE_SELECTOR)) return true;
+  return article.querySelectorAll(POST_TEXT_SELECTOR).length > 1;
 }
 
 function parseCount(text: string): number {
-  const m = text.trim().match(/^([\d.]+)\s*([KkMm万億亿]?)/);
+  const m = text.trim().replace(/,/g, '').match(/^([\d.]+)\s*([KkMm万億亿]?)/);
   if (!m) return 0;
   let n = parseFloat(m[1]);
   const unit = m[2].toLowerCase();
@@ -36,15 +63,52 @@ function parseCount(text: string): number {
 }
 
 function engagementOf(article: Element): number {
+  // Old DOM: one transition container per count.
   let total = 0;
+  let found = false;
   for (const node of article.querySelectorAll<HTMLElement>('[role="group"] [data-testid="app-text-transition-container"]')) {
     total += parseCount(node.textContent || '');
+    found = true;
+  }
+  if (found) return total;
+  // New DOM: the action bar's aria-label carries the counts, e.g.
+  // "5 回复、16 转帖、97 点赞、122 书签、6061 次观看" — but zero
+  // metrics are omitted entirely ("7 回复、19 点赞、2693 次观看"
+  // has no repost/bookmark), so extract each metric by its label
+  // name; a missing metric is 0. Positional parsing would misalign.
+  const bar = actionBarOf(article);
+  const label = bar?.getAttribute('aria-label') || '';
+  const parsed = engagementFromLabel(label);
+  if (parsed.labelled) return parsed.total;
+  // Unknown locale: no label matched, but the sum of every number
+  // in the label is still the total regardless of omitted zeros.
+  const numbers = label.match(/[\d][\d,.]*\s*[KkMm万億亿]?/g) || [];
+  if (numbers.length >= 2) {
+    return numbers.reduce((sum, n) => sum + parseCount(n), 0);
+  }
+  // Fallback: parse each engagement button's own aria-label
+  // ("97 次点赞。点赞") by label as well.
+  if (bar) {
+    for (const btn of bar.querySelectorAll<HTMLElement>('.x-engagement-button, button')) {
+      total += engagementFromLabel(btn.getAttribute('aria-label') || '').total;
+    }
   }
   return total;
 }
 
 function cellOf(article: Element): HTMLElement | null {
-  return article.closest<HTMLElement>('[data-testid="cellInnerDiv"]') || article.closest<HTMLElement>('article');
+  const cell = article.closest<HTMLElement>('[data-testid="cellInnerDiv"]');
+  if (cell) return cell;
+  // New DOM: li > div[role="article"] > article[role="none"]. Hide
+  // the outermost post element — hiding only the inner <article>
+  // would leave an empty shell — and its <li> wrapper when the li
+  // holds just this post, so no empty row remains either.
+  const post = article.closest<HTMLElement>(ARTICLE_SELECTOR) || (article as HTMLElement);
+  const li = post.parentElement;
+  if (li && li.tagName === 'LI' && li.querySelectorAll(ARTICLE_SELECTOR).length === 1) {
+    return li;
+  }
+  return post;
 }
 
 function hideCell(cell: HTMLElement, reason: string): void {
@@ -56,30 +120,37 @@ function hideCell(cell: HTMLElement, reason: string): void {
 }
 
 export function tweetIdOf(article: Element): string {
-  const link = article.querySelector<HTMLAnchorElement>('a[href*="/status/"]');
-  const match = link?.href.match(/\/status\/(\d+)/);
-  return match?.[1] ?? '';
+  return domTweetIdOf(article);
 }
 
 function articleText(article: Element): string {
-  const node = article.querySelector<HTMLElement>('[data-testid="tweetText"]');
-  return node?.innerText ?? '';
+  return articleTextOf(article);
 }
 
 export function handleOf(article: Element): string {
-  const node = article.querySelector<HTMLElement>('[data-testid="User-Name"]');
-  const match = node?.innerText.match(/@([A-Za-z0-9_]+)/);
-  return match?.[1] ?? '';
+  return domHandleOf(article);
 }
 
 function isPromotedCell(article: Element): boolean {
   if (article.querySelector('[data-testid="placementTracking"]')) return true;
+  // Heuristic (new DOM has no placementTracking marker): promoted
+  // posts carry an exact label leaf ("广告" / "Promoted" / ...) in
+  // the header area and have no <time> timestamp. Requiring both —
+  // exact-match leaf outside the body-text element, and no time —
+  // keeps normal posts that merely mention those words (they have
+  // a timestamp, and the word sits inside the body text) visible.
+  const social = article.querySelector<HTMLElement>('[data-testid="socialContext"]');
+  if (social && PROMOTED_LABELS.some((label) => (social.innerText || '').trim() === label)) return true;
+  const hasTime = !!article.querySelector('time');
+  const bodyText = article.querySelector(POST_TEXT_SELECTOR);
   const candidates = article.querySelectorAll<HTMLElement>('[data-testid="socialContext"], span, div');
-  for (const el of Array.from(candidates).slice(0, 40)) {
-    const text = (el.innerText || '').trim();
-    if (text.length > 0 && text.length < 24 && PROMOTED_LABELS.some((label) => text === label || text.includes(label))) {
-      return true;
-    }
+  for (const el of Array.from(candidates).slice(0, 60)) {
+    if (el.children.length !== 0) continue;
+    if (bodyText && bodyText.contains(el)) continue;
+    const text = (el.innerText || el.textContent || '').trim();
+    if (!PROMOTED_LABELS.includes(text)) continue;
+    if (el.closest('[data-testid="socialContext"]')) return true;
+    if (!hasTime) return true;
   }
   return false;
 }
@@ -117,7 +188,7 @@ function shouldHide(article: Element): string {
 }
 
 function scan(root: ParentNode): void {
-  const articles = root.querySelectorAll<HTMLElement>('article[data-testid="tweet"], article[role="article"]');
+  const articles = postElements(root);
   for (const article of articles) {
     const reason = shouldHide(article);
     if (!reason) continue;
@@ -170,7 +241,7 @@ export function startFiltering(): void {
 function hideById(id: string, reason: string): void {
   const links = document.querySelectorAll<HTMLAnchorElement>(`a[href*="/status/${id}"]`);
   for (const link of links) {
-    const article = link.closest<HTMLElement>('article');
+    const article = link.closest<HTMLElement>(ARTICLE_SELECTOR);
     if (!article) continue;
     const cell = cellOf(article);
     if (cell) hideCell(cell, reason);

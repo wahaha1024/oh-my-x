@@ -1,4 +1,5 @@
 import { getSettings } from '../core/config';
+import { ARTICLE_SELECTOR, isPostImage, postImagesOf } from '../core/dom';
 import { withMediaName } from '../core/utils';
 
 let overlay: HTMLElement | null = null;
@@ -109,8 +110,7 @@ function close(): void {
 }
 
 function imagesOf(article: Element): string[] {
-  const imgs = article.querySelectorAll<HTMLImageElement>('[data-testid="tweetPhoto"] img');
-  return Array.from(imgs)
+  return postImagesOf(article)
     .map((img) => withMediaName(img.src, 'orig'))
     .filter(Boolean);
 }
@@ -120,9 +120,9 @@ export function startLightbox(): void {
     'click',
     (event) => {
       if (!getSettings().download.lightbox) return;
-      const img = (event.target as Element).closest?.('[data-testid="tweetPhoto"] img') as HTMLImageElement | null;
-      if (!img) return;
-      const article = img.closest('article');
+      const img = (event.target as Element).closest?.('img') as HTMLImageElement | null;
+      if (!img || !isPostImage(img)) return;
+      const article = img.closest(ARTICLE_SELECTOR);
       if (!article) return;
       const list = imagesOf(article);
       if (list.length === 0) return;

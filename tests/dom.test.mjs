@@ -1004,6 +1004,63 @@ test('image click opens lightbox only, not popup', async () => {
   assert.ok(!popup || popup.hidden, 'popup must not open on media click');
 });
 
+test('video play click passes through and post survives poster->video swap', async () => {
+  const dom = makeDom(`<main><ul><li>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/401"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">video post</div>
+      <div class="flex flex-col">
+        <div class="video-shell group relative w-full overflow-hidden rounded-md">
+          <div class="relative overflow-hidden w-full">
+            <img class="poster" alt="嵌入式视频" src="https://pbs.twimg.com/media/poster401.jpg">
+            <button class="play" aria-label="播放此视频"><svg></svg></button>
+            <span class="duration">0:42</span>
+          </div>
+        </div>
+      </div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+  </li></ul></main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const doc = window.document;
+  const li = doc.querySelector('li');
+  const shell = doc.querySelector('.video-shell');
+  // Poster shell is classified/scaled before play, not multi.
+  assert.equal(shell.classList.contains('omx-media-frame'), true, 'poster shell should be frame');
+  assert.equal(shell.classList.contains('omx-multi-photo'), false, 'poster+video is one medium');
+
+  for (const sel of ['.play', '.poster', '.duration']) {
+    const ev = new window.MouseEvent('click', { bubbles: true, cancelable: true });
+    doc.querySelector(sel).dispatchEvent(ev);
+    assert.equal(ev.defaultPrevented, false, `${sel} click must not be prevented`);
+    const lightbox = doc.querySelector('.omx-lightbox');
+    assert.ok(!lightbox || lightbox.hidden, 'lightbox must not open on video click');
+    const popup = doc.querySelector('.omx-tweet-popup');
+    assert.ok(!popup || popup.hidden, 'popup must not open on video click');
+    assert.notEqual(li.style.display, 'none', 'post must stay visible');
+  }
+
+  // X swaps poster -> <video> and adds player chrome (including a
+  // promoted-looking label inside the player); filter/media
+  // rescans must not hide or cap the whole post.
+  const inner = shell.querySelector('.relative');
+  inner.innerHTML = `<video src="https://video.twimg.com/v401.mp4"></video>
+    <span aria-label="广告">广告</span><span>0:42</span>
+    <button aria-label="暂停">pause</button>`;
+  await new Promise((r) => setTimeout(r, 800));
+  assert.notEqual(li.style.display, 'none', 'post must survive poster->video rescan');
+  assert.equal(li.hasAttribute('data-omx-hidden'), false);
+  assert.equal(doc.querySelector('[role="article"]').classList.contains('omx-media-frame'), false);
+  assert.equal(doc.querySelector('article').classList.contains('omx-media-cap'), false);
+  assert.equal(shell.classList.contains('omx-media-frame'), true);
+  assert.equal(shell.classList.contains('omx-multi-photo'), false);
+});
+
 test('popup article card: grid-DOM badge leaf and cover img alt mark the card', async () => {
   const dom = makeDom(`<main>
     <div role="article"><article role="none">

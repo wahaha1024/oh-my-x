@@ -1,7 +1,7 @@
 import { getSettings } from '../core/config';
 import { t } from '../core/i18n';
 import { formatRelativeTime } from '../core/utils';
-import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, handleOf, isPostImage, statusLinkOf, tweetIdOf } from '../core/dom';
+import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, handleOf, isPostImage, isVideoTarget, statusLinkOf, tweetIdOf } from '../core/dom';
 import {
   clearRepliesCache,
   fetchTweetReplies,
@@ -769,6 +769,8 @@ export function startTweetPopup(): void {
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (target.closest('.omx-tweet-popup')) return;
+      // Video player / poster / play button keeps native behaviour.
+      if (isVideoTarget(target)) return;
       // Both DOM generations: old article[data-testid="tweet"] and
       // new div[role="article"] wrapping article[role="none"] (flex
       // and grid shells alike — post-level structure is the same).

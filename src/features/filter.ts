@@ -139,6 +139,39 @@ export function handleOf(article: Element): string {
   return domHandleOf(article);
 }
 
+/**
+ * Ancestors (below the post root) of every video player / lazy
+ * poster / play button in the post. Labels inside that region are
+ * player UI (duration, play/pause, captions, ad-break chrome),
+ * not promoted markers: after play swaps poster -> <video>, the
+ * filter rescan must not reclassify the post from player labels
+ * and hide it mid-playback (live 2026-12-12: whole post vanished
+ * on play, hidden count unchanged).
+ */
+function videoRegionAncestors(article: Element): Set<Element> {
+  const region = new Set<Element>();
+  const seeds = article.querySelectorAll(
+    'video, [aria-label="播放此视频"], [aria-label="Play video"], img[alt="嵌入式视频"], img[src*="amplify_video_thumb/"], img[src*="ext_tw_video_thumb/"]',
+  );
+  for (const seed of seeds) {
+    for (let el: Element | null = seed; el && el !== article; el = el.parentElement) {
+      // Stop below post chrome: the content column containing the
+      // header/body/action bar is not player region.
+      if (
+        el !== seed &&
+        (el.querySelector('.x-engagement-button') ||
+          el.querySelector(POST_TEXT_SELECTOR) ||
+          el.querySelector('a[href*="/status/"] time'))
+      ) {
+        break;
+      }
+      region.add(el);
+      if (el.classList.contains('omx-media-frame')) break;
+    }
+  }
+  return region;
+}
+
 function isPromotedCell(article: Element): boolean {
   if (article.querySelector('[data-testid="placementTracking"]')) return true;
   // Heuristic (new DOM has no placementTracking marker): promoted
@@ -158,8 +191,16 @@ function isPromotedCell(article: Element): boolean {
       return true;
     }
   }
+  const videoRegion = videoRegionAncestors(article);
+  const inVideoRegion = (el: Element) => {
+    for (let node: Element | null = el; node && node !== article; node = node.parentElement) {
+      if (videoRegion.has(node)) return true;
+    }
+    return false;
+  };
   // aria-labels on the post/header sometimes carry the label.
   for (const el of article.querySelectorAll<HTMLElement>('[aria-label]')) {
+    if (inVideoRegion(el)) continue;
     const label = (el.getAttribute('aria-label') || '').trim();
     if (PROMOTED_LABELS.includes(label)) return true;
     if (el === article && PROMOTED_ATTRIBUTION_RE.test(label)) return true;
@@ -184,6 +225,7 @@ function isPromotedCell(article: Element): boolean {
   const candidates = article.querySelectorAll<HTMLElement>('span, div, a');
   for (const el of candidates) {
     if (el.children.length !== 0) continue;
+    if (inVideoRegion(el)) continue;
     if (mainBody && mainBody.contains(el)) continue;
     if (inQuoted(el)) continue;
     if (actionBar && actionBar.contains(el)) continue;

@@ -1279,7 +1279,8 @@ export function applyLayout(layout: LayoutSettings): void {
     [data-testid="tweetPhoto"],
     div:has(> [data-testid="tweetPhoto"]),
     .omx-media-frame,
-    .omx-media-shell {
+    .omx-media-shell,
+    .omx-media-cap {
       background-color: transparent !important;
     }
     /* Max photo height: a photo taller than this share of the viewport
@@ -1312,6 +1313,8 @@ export function applyLayout(layout: LayoutSettings): void {
        directly. Video posters/players get the same height cap. */
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"],
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/card_img/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/amplify_video_thumb/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
     .omx-media-frame video,
     .omx-media-shell video {
       max-height: var(--omx-image-max-height, 50vh) !important;

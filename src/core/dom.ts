@@ -119,7 +119,7 @@ export function articleTextOf(article: Element): string {
     article.querySelector<HTMLElement>('div[dir="auto"].text-body.font-normal') ||
     article.querySelector<HTMLElement>('div[dir="auto"][class~="whitespace-pre-wrap"].font-normal') ||
     article.querySelector<HTMLElement>('div[dir="auto"].text-body:not(.font-semibold)');
-  return node?.innerText ?? '';
+  return node?.innerText ?? node?.textContent ?? '';
 }
 
 /**
@@ -130,8 +130,14 @@ export function articleTextOf(article: Element): string {
  * then a group with several buttons, then the last group.
  */
 export function actionBarOf(article: Element): HTMLElement | null {
-  const groups = Array.from(article.querySelectorAll<HTMLElement>('[role="group"]'));
-  if (groups.length === 0) return null;
+  const all = Array.from(article.querySelectorAll<HTMLElement>('[role="group"]'));
+  if (all.length === 0) return null;
+  // Prefer the post's own bar over a nested (quoted/reply) post's:
+  // on detail pages the focal post's container also holds reply
+  // bars, and picking the first engagement group could inject
+  // into a reply instead of the focal post.
+  const own = all.filter((g) => g.closest(ARTICLE_SELECTOR) === article);
+  const groups = own.length > 0 ? own : all;
   return (
     groups.find((g) => g.querySelector('.x-engagement-button')) ||
     groups.find((g) => g.querySelectorAll('button').length >= 3) ||
@@ -150,6 +156,40 @@ export function postImagesOf(article: Element): HTMLImageElement[] {
     out.push(img);
   }
   return out;
+}
+
+const VIDEO_POSTER_ALT_RE =
+  /嵌入式视频|嵌入式影片|embedded video|埋め込み動画|삽입된 동영상|video insertado|vídeo incorporado|vidéo intégrée|eingebettetes video|video incorporato|встроенное видео|فيديو مضمّن|gömülü video/i;
+const PLAY_LABEL_RE =
+  /播放此视频|播放视频|播放影片|play video|動画を再生|동영상 재생|reproducir video|reproduzir vídeo|lire la vidéo|video abspielen|riproduci video|воспроизвести видео|تشغيل الفيديو|videoyu oynat/i;
+
+/** Lazy video poster <img> (no <video> exists until play is clicked). */
+export function isVideoPoster(img: Element): boolean {
+  const src = (img as HTMLImageElement).src || img.getAttribute('src') || '';
+  if (/pbs\.twimg\.com\/(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(src)) {
+    return true;
+  }
+  return VIDEO_POSTER_ALT_RE.test(img.getAttribute('alt') || '');
+}
+
+/**
+ * Is this click aimed at a video player / lazy poster / play
+ * button? Such clicks must pass through untouched: the lightbox
+ * frame fallback otherwise resolves the poster as a photo and
+ * stopImmediatePropagation()s the click X needs to start playback
+ * (live 2026-12-12: clicking play made the whole post vanish, no
+ * player, no lightbox, no popup).
+ */
+export function isVideoTarget(target: Element): boolean {
+  if (target.closest('video')) return true;
+  const labelled = target.closest('[aria-label]');
+  if (labelled && PLAY_LABEL_RE.test(labelled.getAttribute('aria-label') || '')) return true;
+  const img = target.closest('img');
+  if (img && isVideoPoster(img)) return true;
+  // Overlay/badge inside a frame that holds a player or poster.
+  const frame = target.closest('.omx-media-frame, .omx-media-shell');
+  if (frame && frame.querySelector('video')) return true;
+  return false;
 }
 
 export function isPostImage(img: Element): boolean {

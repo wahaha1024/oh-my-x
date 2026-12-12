@@ -2,7 +2,7 @@ import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
 import { isTypingTarget, safeFilename, withMediaName } from '../core/utils';
 import { deletePost, getPost, putPost } from '../core/store';
-import { ARTICLE_SELECTOR, actionBarOf, articleTextOf, handleOf, isPostImage, statusLinkOf, tweetIdOf } from '../core/dom';
+import { ARTICLE_SELECTOR, actionBarOf, articleTextOf, handleOf, isPostImage, isVideoPoster, isVideoTarget, statusLinkOf, tweetIdOf } from '../core/dom';
 import { downloadArticleMedia, mediaFromArticle } from '../features/download';
 import { captureArticle } from '../features/screenshot';
 import { toast } from './overlay';
@@ -207,8 +207,9 @@ export function startLongPress(): void {
     (event) => {
       const s = getSettings().download;
       if (!s.longPressSelect || s.lightbox) return;
+      if (isVideoTarget(event.target as Element)) return;
       const img = (event.target as Element).closest?.('img') as HTMLImageElement | null;
-      if (!img || !isPostImage(img)) return;
+      if (!img || !isPostImage(img) || isVideoPoster(img)) return;
       const url = withMediaName(img.src, 'orig');
       timer = setTimeout(() => {
         timer = null;

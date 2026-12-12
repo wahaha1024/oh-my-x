@@ -1,5 +1,5 @@
 import { getSettings } from '../core/config';
-import { ARTICLE_SELECTOR, isPostImage, postImagesOf } from '../core/dom';
+import { ARTICLE_SELECTOR, isPostImage, isVideoPoster, isVideoTarget, postImagesOf } from '../core/dom';
 import { withMediaName } from '../core/utils';
 
 let overlay: HTMLElement | null = null;
@@ -121,6 +121,8 @@ export function startLightbox(): void {
     (event) => {
       if (!getSettings().download.lightbox) return;
       const target = event.target as Element;
+      // Video player / poster / play button: never claim the click.
+      if (isVideoTarget(target)) return;
       // The click may land on a media overlay/frame element rather
       // than the <img> itself (new DOM wraps photos in aspect
       // shells); resolve the photo inside the clicked frame.
@@ -133,12 +135,13 @@ export function startLightbox(): void {
         if (target.closest('button, a, [role="group"], [data-omx-skip-capture]')) return;
         const frame = target.closest?.('.omx-media-frame, [data-testid="tweetPhoto"]');
         if (!frame || frame.querySelector('.x-engagement-button')) return;
+        if (frame.querySelector('video')) return;
         img =
-          (Array.from(frame.querySelectorAll('img')).find((el) =>
-            isPostImage(el),
+          (Array.from(frame.querySelectorAll('img')).find(
+            (el) => isPostImage(el) && !isVideoPoster(el),
           ) as HTMLImageElement | undefined) ?? null;
       }
-      if (!img || !isPostImage(img)) return;
+      if (!img || !isPostImage(img) || isVideoPoster(img)) return;
       const article = img.closest(ARTICLE_SELECTOR);
       if (!article) return;
       const list = imagesOf(article);

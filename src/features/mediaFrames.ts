@@ -47,7 +47,7 @@
  * and each photo inside gets object-fit: contain.
  */
 
-import { POST_TEXT_SELECTOR, postElements, postImagesOf } from '../core/dom';
+import { POST_TEXT_SELECTOR, isVideoPoster, postElements, postImagesOf } from '../core/dom';
 
 const OLD_FRAME_SELECTOR =
   ':is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"])';
@@ -169,6 +169,18 @@ function capChainOf(
   let el = media.parentElement;
   while (el && el !== postRoot && el !== document.body) {
     if (isFlexCol(el)) break;
+    // Never cap an ancestor holding post chrome (body text, author
+    // time link, action bar): if the player structure has no
+    // overflow-hidden layer below the content column, the blind
+    // climb would tag the whole post content as the frame and
+    // max-width/max-height would shrink/clip the entire post.
+    if (
+      el.querySelector('.x-engagement-button') ||
+      el.querySelector(POST_TEXT_SELECTOR) ||
+      el.querySelector('a[href*="/status/"] time')
+    ) {
+      break;
+    }
     if (reachedBoundary && !isMediaShell(el)) break;
     chain.push(el);
     frame = el;
@@ -226,12 +238,16 @@ export function classifyMediaFrames(): void {
       // A shell that ends up holding several media (carousel track,
       // photo grid) is multi even when reached from one photo, so
       // the width rule never narrows the shared container.
-      const frameMulti =
-        multi ||
-        (!!frame &&
-          frame.querySelectorAll(
-            'img[src*="pbs.twimg.com/media/"], video',
-          ).length > 1);
+      // A lazy poster + its <video> are one medium, not multi:
+      // counting both left the shell full-column (light frame,
+      // side blanks, badge at shell corner) instead of scaled.
+      const frameMediaCount = frame
+        ? frame.querySelectorAll('video').length +
+          Array.from(
+            frame.querySelectorAll<HTMLImageElement>('img[src*="pbs.twimg.com/media/"]'),
+          ).filter((img) => !isVideoPoster(img)).length
+        : 0;
+      const frameMulti = multi || frameMediaCount > 1;
       mark(frame, frameMulti);
     };
 
@@ -265,6 +281,12 @@ export function classifyMediaFrames(): void {
         }
         for (const video of article.querySelectorAll<HTMLVideoElement>('video')) {
           markChain(video, article, false);
+        }
+        // Lazy posters: no <video> exists until play, so classify
+        // the poster shell up front or it renders as a full-column
+        // light frame and only rescales after the click.
+        for (const img of article.querySelectorAll<HTMLImageElement>('img')) {
+          if (isVideoPoster(img)) markChain(img, article, false);
         }
         // Link-card thumbnails and article covers: single-media
         // cards whose cover shell reserves the blank height. The

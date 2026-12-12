@@ -4,10 +4,13 @@ const domtoimage = (function (global) {
     'use strict';
 
     // support node and browsers
-    // NOTE: these consts must be declared before `return domtoimage`
-    // below; they were originally after it (unreachable), so every
-    // capture threw "Cannot access 'ELEMENT_NODE' before
-    // initialization" (TDZ) on first use.
+    // NOTE: ALL lexical (const/let) declarations in this IIFE scope
+    // must live here, before `return domtoimage` below. The vendored
+    // conversion originally placed them after the return (unreachable),
+    // so they stayed in TDZ forever and capture threw
+    // "Cannot access '<name>' before initialization" on first use —
+    // first ELEMENT_NODE (fixed 0.9.23), then sandbox (0.9.24).
+    // Function declarations below the return are fine (hoisted).
     const ELEMENT_NODE =
         (typeof Node !== 'undefined' ? Node.ELEMENT_NODE : undefined) || 1;
     const getComputedStyle =
@@ -18,6 +21,56 @@ const domtoimage = (function (global) {
         (typeof global !== 'undefined' ? global.atob : undefined) ||
         (typeof window !== 'undefined' ? window.atob : undefined) ||
         globalThis.atob;
+
+    // Sandbox iframe + default-style cache state (used by cloneNode,
+    // getDefaultStyle, ensureSandboxWindow, removeSandbox).
+    let sandbox = null;
+    let removeDefaultStylesTimeoutId = null;
+    let tagNameDefaultStyles = {};
+    const ascentStoppers = [
+        // these come from https://developer.mozilla.org/en-US/docs/Web/HTML/Block-level_elements
+        'ADDRESS',
+        'ARTICLE',
+        'ASIDE',
+        'BLOCKQUOTE',
+        'DETAILS',
+        'DIALOG',
+        'DD',
+        'DIV',
+        'DL',
+        'DT',
+        'FIELDSET',
+        'FIGCAPTION',
+        'FIGURE',
+        'FOOTER',
+        'FORM',
+        'H1',
+        'H2',
+        'H3',
+        'H4',
+        'H5',
+        'H6',
+        'HEADER',
+        'HGROUP',
+        'HR',
+        'LI',
+        'MAIN',
+        'NAV',
+        'OL',
+        'P',
+        'PRE',
+        'SECTION',
+        'SVG',
+        'TABLE',
+        'UL',
+        // this is some non-standard ones
+        'math', // intentionally lowercase, thanks Safari
+        'svg', // in case we have an svg embedded element
+        // these are ultimate stoppers in case something drastic changes in how the DOM works
+        'BODY',
+        'HEAD',
+        'HTML',
+    ];
 
     const util = newUtil();
     const inliner = newInliner();
@@ -349,8 +402,6 @@ const domtoimage = (function (global) {
             return canvas;
         }
     }
-
-    let sandbox = null;
 
     function cloneNode(node, options, parentComputedStyles, ownerWindow) {
         const filter = options.filter;
@@ -1272,53 +1323,6 @@ const domtoimage = (function (global) {
         });
     }
 
-    let removeDefaultStylesTimeoutId = null;
-    let tagNameDefaultStyles = {};
-
-    const ascentStoppers = [
-        // these come from https://developer.mozilla.org/en-US/docs/Web/HTML/Block-level_elements
-        'ADDRESS',
-        'ARTICLE',
-        'ASIDE',
-        'BLOCKQUOTE',
-        'DETAILS',
-        'DIALOG',
-        'DD',
-        'DIV',
-        'DL',
-        'DT',
-        'FIELDSET',
-        'FIGCAPTION',
-        'FIGURE',
-        'FOOTER',
-        'FORM',
-        'H1',
-        'H2',
-        'H3',
-        'H4',
-        'H5',
-        'H6',
-        'HEADER',
-        'HGROUP',
-        'HR',
-        'LI',
-        'MAIN',
-        'NAV',
-        'OL',
-        'P',
-        'PRE',
-        'SECTION',
-        'SVG',
-        'TABLE',
-        'UL',
-        // this is some non-standard ones
-        'math', // intentionally lowercase, thanks Safari
-        'svg', // in case we have an svg embedded element
-        // these are ultimate stoppers in case something drastic changes in how the DOM works
-        'BODY',
-        'HEAD',
-        'HTML',
-    ];
 
     function getDefaultStyle(options, sourceElement) {
         const tagHierarchy = computeTagHierarchy(sourceElement);

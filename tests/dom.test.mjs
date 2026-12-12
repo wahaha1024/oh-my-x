@@ -129,9 +129,92 @@ test('popup links open by default and quoted card navigates', async () => {
   assert.equal(navigatedTo, 'https://x.com/bob/status/222');
 });
 
-test('screenshot button does not die with ELEMENT_NODE TDZ', async () => {
-  const dom = makeDom();
+test('vendored dom-to-image has no lexical declarations after its return', async () => {
+  // The vendored IIFE returns the API object partway through the
+  // file; function declarations below that return hoist fine, but
+  // any const/let/class below it is unreachable and stays in TDZ
+  // forever (ELEMENT_NODE in 0.9.23, sandbox in 0.9.24). Guard the
+  // whole class of bug: every IIFE-scope lexical declaration must
+  // appear before `return domtoimage;`.
+  const vendor = await readFile(
+    new URL('../src/vendor/dom-to-image-more.ts', import.meta.url),
+    'utf8',
+  );
+  const lines = vendor.split('\n');
+  const returnIdx = lines.findIndex((l) => l.trim() === 'return domtoimage;');
+  assert.ok(returnIdx > 0, 'vendor return should exist');
+  const lexical = lines
+    .map((l, i) => ({ l, i }))
+    .filter(({ l }) => /^    (const|let|class) /.test(l));
+  assert.ok(lexical.length > 0);
+  for (const { l, i } of lexical) {
+    assert.ok(i < returnIdx, `lexical declaration after return (TDZ): ${l.trim()}`);
+  }
+  for (const name of [
+    'ELEMENT_NODE',
+    'getComputedStyle',
+    'atob',
+    'sandbox',
+    'removeDefaultStylesTimeoutId',
+    'tagNameDefaultStyles',
+    'ascentStoppers',
+  ]) {
+    assert.ok(
+      lexical.some(({ l }) => new RegExp(`^    (const|let) ${name}\\b`).test(l)),
+      `${name} should be declared before the return`,
+    );
+  }
+});
+
+test('screenshot capture runs end to end (no TDZ at any layer)', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">hello screenshot</div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+  </main>`);
   const { window } = dom;
+
+  // jsdom gaps the capture pipeline needs. Mocks sit at the very end
+  // of the pipeline (image decode, canvas raster, blob, download) so
+  // cloning — including the sandbox-iframe default-style path that
+  // hit the `sandbox`/`ascentStoppers` TDZ — runs for real.
+  Object.defineProperty(window.HTMLElement.prototype, 'innerText', {
+    configurable: true,
+    get() { return this.textContent; },
+    set(v) { this.textContent = v; },
+  });
+  Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', {
+    configurable: true, get() { return 600; },
+  });
+  Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', {
+    configurable: true, get() { return 200; },
+  });
+  window.Image = class {
+    set src(_v) { setTimeout(() => this.onload && this.onload(), 0); }
+  };
+  const ctx = {
+    scale() {}, drawImage() {}, fillRect() {},
+    set fillStyle(_v) {}, set imageSmoothingEnabled(_v) {},
+    set msImageSmoothingEnabled(_v) {},
+  };
+  window.HTMLCanvasElement.prototype.getContext = () => ctx;
+  window.HTMLCanvasElement.prototype.toDataURL = () =>
+    'data:image/png;base64,iVBORw0KGgo=';
+  window.HTMLCanvasElement.prototype.toBlob = function (cb) {
+    cb(new window.Blob(['png'], { type: 'image/png' }));
+  };
+  window.URL.createObjectURL = () => 'blob:mock';
+  window.URL.revokeObjectURL = () => {};
+  const downloads = [];
+  window.HTMLAnchorElement.prototype.click = function () {
+    if (this.download) downloads.push(this.download);
+  };
+
   window.eval(bundle);
   await new Promise((r) => setTimeout(r, 50));
 
@@ -139,19 +222,15 @@ test('screenshot button does not die with ELEMENT_NODE TDZ', async () => {
   assert.ok(shot, 'screenshot button should exist');
   shot.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
 
-  // The vendored dom-to-image-more once declared ELEMENT_NODE after
-  // `return domtoimage`, so capture threw a TDZ ReferenceError
-  // instantly. jsdom has no real canvas, so capture may still fail
-  // later for unrelated reasons — but never with that TDZ.
-  const deadline = Date.now() + 3000;
+  const deadline = Date.now() + 5000;
   let toastText = '';
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && downloads.length === 0) {
     toastText = [...window.document.querySelectorAll('.omx-toast')]
       .map((el) => el.textContent)
       .join(' | ');
-    if (/ELEMENT_NODE|before initialization/.test(toastText)) break;
-    if (toastText && !/capturing|截图中|生成/.test(toastText)) break;
+    if (/截图失败|before initialization/.test(toastText)) break;
     await new Promise((r) => setTimeout(r, 50));
   }
-  assert.doesNotMatch(toastText, /ELEMENT_NODE|before initialization/);
+  assert.doesNotMatch(toastText, /before initialization|截图失败/);
+  assert.deepEqual(downloads, ['x_alice_111.png']);
 });

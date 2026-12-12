@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.20
+// @version      0.9.21
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -35,7 +35,7 @@
 (() => {
   // src/core/config.ts
   var STORAGE_KEY = "ohmyx.settings.v1";
-  var DEFAULT_LAYOUT_PCTS = { leftPct: 22, centerPct: 53, rightPct: 25 };
+  var DEFAULT_LAYOUT_PCTS = { leftPct: 16, centerPct: 68, rightPct: 16 };
   var OLD_LAYOUT_PCTS = { leftPct: 22, centerPct: 49, rightPct: 29 };
   var DEFAULT_SETTINGS = {
     enabled: true,
@@ -99,6 +99,7 @@
     },
     posts: {
       enabled: false,
+      optInMigrated: false,
       maxRecords: 5e3,
       autoCleanDays: 30,
       recordDetailPage: false
@@ -107,9 +108,9 @@
       enabled: false,
       fullWidth: false,
       centerFill: true,
-      leftPct: 22,
-      centerPct: 53,
-      rightPct: 25,
+      leftPct: 16,
+      centerPct: 68,
+      rightPct: 16,
       imageScale: 0.5,
       imageMaxHeight: 50,
       hideSidebar: false,
@@ -172,8 +173,8 @@
     if (!isObject(stored) || !isObject(stored.layout) || !("fullWidth" in stored.layout)) {
       cache.layout = { ...cache.layout, fullWidth: false };
     }
-    if (cache.posts.enabled) {
-      cache.posts = { ...cache.posts, enabled: false };
+    if (!cache.posts.optInMigrated) {
+      cache.posts = { ...cache.posts, enabled: false, optInMigrated: true };
     }
     return cache;
   }
@@ -490,6 +491,19 @@ ${handle}`.toLowerCase();
   --omx-warn: #d8a03d;
   --omx-danger: #e5645c;
   --omx-radius: 4px;
+  /* Liquid glass material (html-styles/liquid-glass.md): frosted
+     pane = translucent tint + backdrop blur/saturate + 1px rim +
+     top inner highlight + large radius + soft diffuse shadow.
+     Tint is strong (~0.9) because panel text must stay readable
+     over a busy timeline. */
+  --omx-glass-bg: rgba(19, 20, 23, .9);
+  --omx-glass-bg-soft: rgba(33, 36, 43, .72);
+  --omx-glass-btn: rgba(255, 255, 255, .12);
+  --omx-glass-border: rgba(255, 255, 255, .2);
+  --omx-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .12);
+  --omx-glass-blur: blur(10.25px) saturate(1.5);
+  --omx-glass-shadow: 0 12px 40px rgba(0, 0, 0, .6);
+  --omx-glass-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --omx-font: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --omx-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
   position: fixed;
@@ -517,6 +531,12 @@ ${handle}`.toLowerCase();
   --omx-ok: #2f7d52;
   --omx-warn: #9a6b12;
   --omx-danger: #b3362f;
+  --omx-glass-bg: rgba(255, 255, 255, .88);
+  --omx-glass-bg-soft: rgba(255, 255, 255, .72);
+  --omx-glass-btn: rgba(255, 255, 255, .25);
+  --omx-glass-border: rgba(0, 0, 0, .15);
+  --omx-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .65);
+  --omx-glass-shadow: 0 8px 32px rgba(0, 0, 0, .16);
 }
 
 #${ROOT_ID} * { box-sizing: border-box; }
@@ -526,9 +546,11 @@ ${handle}`.toLowerCase();
   height: 44px;
   display: grid;
   place-items: center;
-  background: var(--omx-surface);
+  background: var(--omx-glass-bg-soft);
+  -webkit-backdrop-filter: var(--omx-glass-blur);
+  backdrop-filter: var(--omx-glass-blur);
   color: var(--omx-accent);
-  border: 1px solid var(--omx-line-strong);
+  border: 1px solid var(--omx-glass-border);
   border-radius: 50%;
   font-family: var(--omx-mono);
   font-weight: 700;
@@ -537,16 +559,16 @@ ${handle}`.toLowerCase();
   cursor: grab;
   user-select: none;
   touch-action: none;
-  box-shadow: 0 6px 20px rgba(0,0,0,.28);
-  opacity: .42;
-  transition: opacity .16s ease, border-color .14s ease, transform .14s ease;
+  box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
+  opacity: .55;
+  transition: opacity .22s var(--omx-glass-ease), border-color .22s var(--omx-glass-ease), transform .22s var(--omx-glass-ease);
 }
 .omx-badge:hover,
 .omx-badge:focus-visible,
 .omx-badge.omx-dragging {
   opacity: 1;
   border-color: var(--omx-accent);
-  transform: translateY(-1px);
+  transform: scale(1.02);
 }
 .omx-badge.omx-dragging { cursor: grabbing; transform: none; }
 .omx-badge:focus-visible { outline: 2px solid var(--omx-accent); outline-offset: 2px; }
@@ -558,12 +580,14 @@ ${handle}`.toLowerCase();
   max-height: min(74vh, 720px);
   display: flex;
   flex-direction: column;
-  background: var(--omx-bg);
-  border: 1px solid var(--omx-line-strong);
-  border-radius: var(--omx-radius);
-  box-shadow: 0 18px 48px rgba(0,0,0,.42);
+  background: var(--omx-glass-bg);
+  -webkit-backdrop-filter: var(--omx-glass-blur);
+  backdrop-filter: var(--omx-glass-blur);
+  border: 1px solid var(--omx-glass-border);
+  border-radius: 24px;
+  box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
   overflow: hidden;
-  animation: omx-in .16s ease-out;
+  animation: omx-glass-in .28s var(--omx-glass-ease);
 }
 .omx-panel[data-side="right"] { right: 0; left: auto; }
 .omx-panel[data-side="left"] { left: 0; right: auto; }
@@ -571,15 +595,16 @@ ${handle}`.toLowerCase();
 .omx-panel[data-vert="down"] { top: 56px; bottom: auto; }
 .omx-panel[hidden] { display: none; }
 @keyframes omx-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes omx-glass-in { from { opacity: 0; transform: scale(.92) translateY(8px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .omx-panel { animation: none; } }
 
 .omx-head {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 12px 16px 10px;
   border-bottom: 1px solid var(--omx-line);
-  background: var(--omx-surface);
+  background: transparent;
 }
 .omx-title {
   font-size: 12px;
@@ -591,20 +616,26 @@ ${handle}`.toLowerCase();
 .omx-version { font-family: var(--omx-mono); font-size: 11px; color: var(--omx-faint); }
 .omx-spacer { flex: 1; }
 
-.omx-tabs { display: flex; gap: 2px; padding: 6px 8px 0; background: var(--omx-surface); }
+.omx-tabs { display: flex; gap: 4px; padding: 8px 12px 2px; background: transparent; }
 .omx-tab {
   appearance: none;
-  border: 0;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--omx-muted);
   font: inherit;
   font-size: 12px;
-  padding: 7px 10px 8px;
+  padding: 5px 12px;
   cursor: pointer;
-  border-bottom: 2px solid transparent;
+  border-radius: 9999px;
+  transition: background .22s var(--omx-glass-ease), color .22s var(--omx-glass-ease), transform .22s var(--omx-glass-ease);
 }
-.omx-tab[aria-selected="true"] { color: var(--omx-text); border-bottom-color: var(--omx-accent); }
-.omx-tab:hover { color: var(--omx-text); }
+.omx-tab[aria-selected="true"] {
+  color: var(--omx-text);
+  background: var(--omx-glass-btn);
+  border-color: var(--omx-glass-border);
+  box-shadow: var(--omx-glass-highlight);
+}
+.omx-tab:hover { color: var(--omx-text); transform: scale(1.02); }
 
 .omx-body { overflow: auto; padding: 10px 12px 14px; }
 .omx-body::-webkit-scrollbar { width: 8px; }
@@ -613,10 +644,10 @@ ${handle}`.toLowerCase();
 .omx-toolbar { display: flex; gap: 6px; margin-bottom: 8px; }
 .omx-input, .omx-select, .omx-textarea {
   width: 100%;
-  background: var(--omx-surface);
+  background: var(--omx-glass-btn);
   color: var(--omx-text);
-  border: 1px solid var(--omx-line);
-  border-radius: var(--omx-radius);
+  border: 1px solid var(--omx-glass-border);
+  border-radius: 12px;
   font: inherit;
   font-size: 12px;
   padding: 6px 8px;
@@ -629,17 +660,20 @@ ${handle}`.toLowerCase();
 
 .omx-btn {
   appearance: none;
-  border: 1px solid var(--omx-line-strong);
-  background: var(--omx-surface);
+  border: 1px solid var(--omx-glass-border);
+  background: var(--omx-glass-btn);
+  box-shadow: var(--omx-glass-highlight);
   color: var(--omx-text);
   font: inherit;
   font-size: 12px;
-  padding: 5px 10px;
-  border-radius: var(--omx-radius);
+  padding: 5px 12px;
+  border-radius: 9999px;
   cursor: pointer;
   white-space: nowrap;
+  transition: transform .22s var(--omx-glass-ease), border-color .22s var(--omx-glass-ease), background .22s var(--omx-glass-ease);
 }
-.omx-btn:hover { border-color: var(--omx-accent); }
+.omx-btn:hover { border-color: var(--omx-accent); transform: scale(1.02); }
+.omx-btn:active { transform: scale(.98); }
 .omx-btn:focus-visible { outline: 2px solid var(--omx-accent); outline-offset: 1px; }
 .omx-btn[data-variant="accent"] { background: var(--omx-accent); color: var(--omx-accent-ink); border-color: var(--omx-accent); }
 .omx-btn[data-variant="danger"] { color: var(--omx-danger); border-color: var(--omx-line-strong); }
@@ -649,13 +683,14 @@ ${handle}`.toLowerCase();
 .omx-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
 .omx-chip {
   appearance: none;
-  border: 1px solid var(--omx-line);
-  background: transparent;
+  border: 1px solid var(--omx-glass-border);
+  background: var(--omx-glass-btn);
   color: var(--omx-muted);
   font: inherit;
   font-size: 11px;
-  padding: 3px 8px;
-  border-radius: 999px;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  transition: transform .22s var(--omx-glass-ease), color .22s var(--omx-glass-ease);
   cursor: pointer;
 }
 .omx-chip[aria-pressed="true"] { color: var(--omx-accent-ink); background: var(--omx-accent); border-color: var(--omx-accent); }
@@ -696,13 +731,15 @@ ${handle}`.toLowerCase();
   display: grid;
   place-items: center;
   border-radius: 50%;
-  border: 1px solid var(--omx-line-strong);
-  background: var(--omx-surface);
+  border: 1px solid var(--omx-glass-border);
+  background: var(--omx-glass-bg-soft);
+  -webkit-backdrop-filter: var(--omx-glass-blur);
+  backdrop-filter: var(--omx-glass-blur);
   color: var(--omx-accent);
   font-size: 18px;
   cursor: pointer;
-  opacity: .55;
-  box-shadow: 0 6px 20px rgba(0,0,0,.28);
+  opacity: .7;
+  box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
   z-index: 2147482999;
   transition: opacity .15s ease;
 }
@@ -993,10 +1030,11 @@ ${handle}`.toLowerCase();
 .omx-stage {
   display: flex;
   height: 104px;
-  border: 1px solid var(--omx-line-strong);
-  border-radius: var(--omx-radius);
+  border: 1px solid var(--omx-glass-border);
+  border-radius: 16px;
   overflow: hidden;
-  background: var(--omx-surface);
+  background: var(--omx-glass-btn);
+  box-shadow: var(--omx-glass-highlight);
   user-select: none;
   touch-action: none;
 }
@@ -1078,14 +1116,16 @@ ${handle}`.toLowerCase();
   position: fixed;
   right: 18px;
   bottom: 74px;
-  background: var(--omx-surface);
+  background: var(--omx-glass-bg);
+  -webkit-backdrop-filter: var(--omx-glass-blur);
+  backdrop-filter: var(--omx-glass-blur);
   color: var(--omx-text);
-  border: 1px solid var(--omx-line-strong);
+  border: 1px solid var(--omx-glass-border);
   border-left: 3px solid var(--omx-accent);
-  border-radius: var(--omx-radius);
-  padding: 7px 11px;
+  border-radius: 9999px;
+  padding: 7px 14px;
   font-size: 12px;
-  box-shadow: 0 10px 30px rgba(0,0,0,.35);
+  box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
   animation: omx-in .14s ease-out;
   z-index: 2147483001;
 }
@@ -1116,14 +1156,15 @@ ${handle}`.toLowerCase();
   appearance: none;
   border: 0;
   background: transparent;
-  color: var(--omx-faint);
+  color: var(--omx-faint, #71767b);
   font: inherit;
   font-size: 12px;
   padding: 3px 6px;
-  border-radius: var(--omx-radius);
+  border-radius: 9999px;
   cursor: pointer;
 }
-.omx-inline-btn:hover { color: var(--omx-accent); background: var(--omx-surface-2); }
+.omx-inline-btn { border-radius: 9999px; transition: transform .22s var(--omx-glass-ease), color .22s var(--omx-glass-ease), background .22s var(--omx-glass-ease); }
+.omx-inline-btn:hover { color: var(--omx-accent, #f0a04b); background: rgba(127, 127, 127, .16); transform: scale(1.02); }
 
 @media (max-width: 700px) {
   .omx-panel { position: fixed; inset: 8px; width: auto; max-height: none; bottom: 8px; }
@@ -1438,6 +1479,8 @@ ${handle}`.toLowerCase();
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
     html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
     html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) { width: 100% !important; }
+    /* New DOM frames are tagged .omx-media-frame by mediaFrames.ts. */
+    html[data-omx-full-media="1"] .omx-media-frame { max-width: 100% !important; }
 
     /* Media size: the photo block takes a share of the post column
        (--omx-image-scale, default 0.5) instead of the full width, so
@@ -1462,7 +1505,8 @@ ${handle}`.toLowerCase();
        blank 458px-tall gap (2026-12-09, Karl_13jh tweet). A max-width
        only shrinks frames wider than the cap and leaves X's natural
        width alone when it is already smaller, so it cannot collapse. */
-    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo) {
+    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo),
+    .omx-media-frame:not(.omx-multi-photo) {
       max-width: min(calc(var(--omx-image-scale) * 100%), 100%) !important;
       margin-inline: auto !important;
     }
@@ -1490,6 +1534,14 @@ ${handle}`.toLowerCase();
       background-repeat: no-repeat !important;
       background-position: center !important;
     }
+    /* New DOM: the photo is a real <img> (absolute inset-0, h-full,
+       object-cover) in an aspect-ratio wrapper. Contain so the
+       whole photo shows inside the capped frame instead of the
+       sides/top being cropped. Avatars (/profile_images/) and
+       card images (/card_img/) are not matched. */
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"] {
+      object-fit: contain !important;
+    }
     /* The photo container must not paint its own background: with
        contain the photo no longer fills its cell, so any background
        colour X puts on the frame / photo / wrapper shows through as a
@@ -1499,16 +1551,33 @@ ${handle}`.toLowerCase();
        coloured slab. (v0.9.14) */
     :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     [data-testid="tweetPhoto"],
-    div:has(> [data-testid="tweetPhoto"]) {
+    div:has(> [data-testid="tweetPhoto"]),
+    .omx-media-frame {
       background-color: transparent !important;
     }
     /* Max photo height: a photo taller than this share of the viewport
        is capped (short photos are untouched — max-height only binds
        when taller). The value comes from the "图片最大高度" setting
-       (--omx-image-max-height, default 50vh). */
+       (--omx-image-max-height, default 50vh). In the new DOM the cap
+       must land on the img/video AND every h-full ancestor up to the
+       overflow-hidden container or the layout box keeps its uncapped
+       height; mediaFrames.ts tags that whole chain .omx-media-cap
+       (verified live). The frame is the outermost capped ancestor. */
     :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
-    [data-testid="tweetPhoto"] {
+    [data-testid="tweetPhoto"],
+    .omx-media-frame,
+    .omx-media-cap {
       max-height: var(--omx-image-max-height, 50vh) !important;
+    }
+    /* Cap the media element itself too: in the new DOM the img fills
+       its h-full wrapper chain, so capping the chain +
+       object-fit:contain letterboxes the full photo inside the
+       capped box instead of cropping it; a static img is capped
+       directly. Video posters/players get the same height cap. */
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"],
+    .omx-media-frame video {
+      max-height: var(--omx-image-max-height, 50vh) !important;
+      object-fit: contain !important;
     }
   `;
     const style = document.createElement("style");
@@ -1531,9 +1600,9 @@ ${handle}`.toLowerCase();
     const follow = reading.contentFollowCenter !== false;
     const fillTimeline = Boolean(layout?.enabled && follow);
     const contentWidthValue = fillTimeline && !layout.hideSidebar ? `var(--omx-center-width, ${reading.contentWidth}px)` : `${reading.contentWidth}px`;
-    const textWrapper = "main div:has(> section:has(article))";
-    const guardedTextWrapper = "html[data-omx-align] main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) div:has(> section:has(article))";
-    const gridGuardedTextWrapper = "html[data-omx-align] [data-omx-layout-inner]:has(> aside) > main div:has(> section:has(article))";
+    const textWrapper = 'main div:has(> section:has([role="article"], article[data-testid="tweet"]))';
+    const guardedTextWrapper = 'html[data-omx-align] main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) div:has(> section:has([role="article"], article[data-testid="tweet"]))';
+    const gridGuardedTextWrapper = 'html[data-omx-align] [data-omx-layout-inner]:has(> aside) > main div:has(> section:has([role="article"], article[data-testid="tweet"]))';
     const css = `
     :root {
       --omx-reading-font-size: ${reading.fontSize}px;
@@ -1541,7 +1610,9 @@ ${handle}`.toLowerCase();
       --omx-reading-font-family: ${family};
       --omx-reading-content-width: ${contentWidthValue};
     }
-    [data-testid="tweetText"] {
+    [data-testid="tweetText"],
+    div[dir="auto"].text-body.font-normal,
+    div[dir="auto"][class~="whitespace-pre-wrap"].font-normal {
       font-size: var(--omx-reading-font-size) !important;
       line-height: var(--omx-reading-line-height) !important;
       font-family: var(--omx-reading-font-family) !important;
@@ -1606,13 +1677,18 @@ ${handle}`.toLowerCase();
     const css = `
     :root { --omx-ui-accent: ${a.accent}; }
     [data-testid="tweetPhoto"] img,
-    [data-testid="tweetPhoto"] video { border-radius: ${a.radius}px !important; }
-    ${a.density === "compact" ? '[data-testid="cellInnerDiv"] article { padding-top: 8px !important; padding-bottom: 8px !important; }' : ""}
-    ${a.borders ? "" : '[data-testid="cellInnerDiv"] { border-bottom: 0 !important; }'}
+    [data-testid="tweetPhoto"] video,
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"],
+    .omx-media-frame video { border-radius: ${a.radius}px !important; }
+    ${a.density === "compact" ? '[data-testid="cellInnerDiv"] article, [role="article"] > article { padding-top: 8px !important; padding-bottom: 8px !important; }' : ""}
+    ${a.borders ? "" : '[data-testid="cellInnerDiv"], [role="article"], [role="article"] > article { border-bottom: 0 !important; }'}
     [data-testid="Tweet-User-Avatar"] img,
-    [data-testid="UserAvatar-Container"] img { border-radius: ${a.avatar === "rounded" ? "12px" : "50%"} !important; }
-    [data-testid="primaryColumn"] a[href]:not([role="link"]) { color: var(--omx-ui-accent); }
-    [data-testid="primaryColumn"] [role="tab"][aria-selected="true"] { color: var(--omx-ui-accent) !important; }
+    [data-testid="UserAvatar-Container"] img,
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/profile_images/"] { border-radius: ${a.avatar === "rounded" ? "12px" : "50%"} !important; }
+    [data-testid="primaryColumn"] a[href]:not([role="link"]),
+    main a[href]:not([role="link"]) { color: var(--omx-ui-accent); }
+    [data-testid="primaryColumn"] [role="tab"][aria-selected="true"],
+    main [role="tab"][aria-selected="true"] { color: var(--omx-ui-accent) !important; }
   `;
     const style = document.createElement("style");
     style.id = APPEARANCE_STYLE_ID;
@@ -1875,7 +1951,7 @@ ${handle}`.toLowerCase();
     "settings.layout.centerFill": "中间栏自适应宽度",
     "settings.layout.editor": "拖动分割线调整占比（吸附 1%，方向键 ±1%，双击恢复默认），或直接点数字输入",
     "settings.reading.contentFollow": "正文宽度跟随中栏",
-    "settings.layout.resetLayout": "恢复默认比例 22% / 53% / 25%",
+    "settings.layout.resetLayout": "恢复默认比例 16% / 68% / 16%",
     "settings.layout.divider.reset": "双击恢复默认比例",
     "settings.layout.gap": "正文右侧距离",
     "settings.layout.gap.hint": "隐藏右侧栏后，正文右边缘到窗口右边的距离",
@@ -2067,7 +2143,7 @@ ${handle}`.toLowerCase();
     "settings.layout.centerFill": "Center column fills available width",
     "settings.layout.editor": "Drag the dividers to set column ratios (snaps to 1%, arrow keys ±1%, double-click to reset), or click a number to type it",
     "settings.reading.contentFollow": "Content width follows center column",
-    "settings.layout.resetLayout": "Reset to default 22% / 53% / 25%",
+    "settings.layout.resetLayout": "Reset to default 16% / 68% / 16%",
     "settings.layout.divider.reset": "Double-click to reset to the default ratio",
     "settings.layout.gap": "Right margin",
     "settings.layout.gap.hint": "Gap from the post column to the right edge when the sidebar is hidden",
@@ -2115,9 +2191,228 @@ ${handle}`.toLowerCase();
     return out;
   }
 
+  // src/core/dom.ts
+  var ARTICLE_SELECTOR = 'article[data-testid="tweet"], [role="article"]';
+  var POST_IMAGE_SELECTOR = '[data-testid="tweetPhoto"] img, :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"]';
+  var POST_TEXT_SELECTOR = '[data-testid="tweetText"], div[dir="auto"].text-body.font-normal, div[dir="auto"][class~="whitespace-pre-wrap"].font-normal';
+  function postElements(root2 = document) {
+    const all = Array.from(root2.querySelectorAll(ARTICLE_SELECTOR));
+    if (all.length < 2) return all;
+    const set = new Set(all);
+    return all.filter((el) => {
+      for (let p = el.parentElement; p; p = p.parentElement) {
+        if (set.has(p)) return false;
+      }
+      return true;
+    });
+  }
+  function statusLinkOf(article) {
+    const links = article.querySelectorAll('a[href*="/status/"]');
+    let fallback = null;
+    for (const link of links) {
+      let path = "";
+      try {
+        path = new URL(link.href, location.href).pathname;
+      } catch {
+        path = link.getAttribute("href") || "";
+      }
+      if (!/\/status\/\d+/.test(path)) continue;
+      if (/\/analytics\/?$/.test(path)) continue;
+      if (link.querySelector("time")) return link;
+      fallback ??= link;
+    }
+    return fallback;
+  }
+  function tweetIdOf(article) {
+    const link = statusLinkOf(article);
+    const match = link?.href.match(/\/status\/(\d+)/);
+    return match?.[1] ?? "";
+  }
+  function contentRootOf(article) {
+    return article.querySelector(":scope > article") || article;
+  }
+  function handleOf2(article) {
+    const link = statusLinkOf(article);
+    if (link) {
+      try {
+        const match = new URL(link.href, location.href).pathname.match(/^\/([A-Za-z0-9_]+)\/status\//);
+        if (match && match[1] !== "i") return match[1];
+      } catch {
+      }
+    }
+    const nameNode = article.querySelector('[data-testid="User-Name"]');
+    const fromName = nameNode?.innerText.match(/@([A-Za-z0-9_]+)/)?.[1];
+    if (fromName) return fromName;
+    const head = contentRootOf(article).firstElementChild;
+    return head?.innerText.match(/@([A-Za-z0-9_]+)/)?.[1] ?? "";
+  }
+  function articleTextOf(article) {
+    const node = article.querySelector('[data-testid="tweetText"]') || article.querySelector('div[dir="auto"].text-body.font-normal') || article.querySelector('div[dir="auto"][class~="whitespace-pre-wrap"].font-normal') || article.querySelector('div[dir="auto"].text-body:not(.font-semibold)');
+    return node?.innerText ?? "";
+  }
+  function actionBarOf(article) {
+    const groups = Array.from(article.querySelectorAll('[role="group"]'));
+    if (groups.length === 0) return null;
+    return groups.find((g) => g.querySelector(".x-engagement-button")) || groups.find((g) => g.querySelectorAll("button").length >= 3) || groups[groups.length - 1];
+  }
+  function postImagesOf(article) {
+    const seen2 = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const img of article.querySelectorAll(POST_IMAGE_SELECTOR)) {
+      const src = img.src || img.getAttribute("src") || "";
+      if (!src || seen2.has(src)) continue;
+      seen2.add(src);
+      out.push(img);
+    }
+    return out;
+  }
+  function isPostImage(img) {
+    if (img.closest('[data-testid="tweetPhoto"]')) return true;
+    const src = img.src || img.getAttribute("src") || "";
+    return src.includes("pbs.twimg.com/media/");
+  }
+  var METRIC_LABELS = {
+    replies: [
+      "回复",
+      "回覆",
+      "replies",
+      "reply",
+      "返信",
+      "답글",
+      "respuestas",
+      "respostas",
+      "réponses",
+      "antworten",
+      "risposte",
+      "ответы",
+      "ردود",
+      "yanıtlar"
+    ],
+    reposts: [
+      "转帖",
+      "轉帖",
+      "转推",
+      "轉推",
+      "reposts",
+      "repost",
+      "リポスト",
+      "리포스트",
+      "리트윗",
+      "republicaciones",
+      "repostagens",
+      "republications",
+      "retweets",
+      "retweet",
+      "репосты",
+      "إعادة نشر",
+      "yeniden gönderiler"
+    ],
+    likes: [
+      "点赞",
+      "點讚",
+      "喜欢",
+      "喜歡",
+      "likes",
+      "like",
+      "いいね",
+      "좋아요",
+      "마음에 들어요",
+      "me gusta",
+      "curtidas",
+      "j’aime",
+      "j'aime",
+      "gefällt mir",
+      "mi piace",
+      "лайки",
+      "إعجاب",
+      "beğeniler"
+    ],
+    bookmarks: [
+      "书签",
+      "書籤",
+      "bookmarks",
+      "bookmark",
+      "ブックマーク",
+      "북마크",
+      "marcadores",
+      "signets",
+      "lesezeichen",
+      "segnalibri",
+      "закладки",
+      "علامات مرجعية",
+      "yer işaretleri"
+    ],
+    views: [
+      "次观看",
+      "观看",
+      "觀看",
+      "views",
+      "view",
+      "表示",
+      "조회",
+      "visualizaciones",
+      "visualizações",
+      "vues",
+      "aufrufe",
+      "visualizzazioni",
+      "просмотры",
+      "مشاهدات",
+      "görüntülemeler"
+    ]
+  };
+  var COUNT_PATTERN = String.raw`([\d][\d,.]*\s*[KkMm万億亿]?)`;
+  function parseCountValue(text) {
+    const m = text.trim().replace(/,/g, "").match(/^([\d.]+)\s*([KkMm万億亿]?)/);
+    if (!m) return 0;
+    let n = parseFloat(m[1].replace(/,/g, ""));
+    const unit = m[2].toLowerCase();
+    if (unit === "k") n *= 1e3;
+    else if (unit === "m") n *= 1e6;
+    else if (unit === "万") n *= 1e4;
+    else if (unit === "亿" || unit === "億") n *= 1e8;
+    return Math.round(n);
+  }
+  function escapeRegExp(text) {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  function engagementFromLabel(label) {
+    const counts = {
+      replies: 0,
+      reposts: 0,
+      likes: 0,
+      bookmarks: 0,
+      views: 0,
+      total: 0,
+      labelled: false
+    };
+    if (!label) return counts;
+    const lower = label.toLowerCase();
+    const used = [];
+    const overlaps = (start2, end) => used.some(([s, e]) => start2 < e && end > s);
+    for (const metric of Object.keys(METRIC_LABELS)) {
+      const labels = [...METRIC_LABELS[metric]].sort((a, b) => b.length - a.length);
+      for (const name of labels) {
+        const escaped = escapeRegExp(name.toLowerCase());
+        const before = new RegExp(`${COUNT_PATTERN}\\s*(?:次|回|個|개)?\\s*${escaped}`, "i");
+        const after = new RegExp(`${escaped}\\s*[:：]?\\s*${COUNT_PATTERN}`, "i");
+        const match = before.exec(lower) || after.exec(lower);
+        if (!match || match.index === void 0) continue;
+        const start2 = match.index;
+        const end = start2 + match[0].length;
+        if (overlaps(start2, end)) continue;
+        used.push([start2, end]);
+        counts[metric] = parseCountValue(match[1]);
+        counts.labelled = true;
+        break;
+      }
+    }
+    counts.total = counts.replies + counts.reposts + counts.likes + counts.bookmarks + counts.views;
+    return counts;
+  }
+
   // src/features/filter.ts
   var HIDDEN_ATTR = "data-omx-hidden";
-  var PROMOTED_LABELS = ["Promoted", "推广", "廣告", "广告", "Ad", "プロモーション", "프로모션"];
+  var PROMOTED_LABELS = ["Promoted", "Sponsored", "推广", "廣告", "广告", "Ad", "プロモーション", "프로모션"];
   var FILTERED_IDS = /* @__PURE__ */ new Set();
   var HIDDEN_NODES = /* @__PURE__ */ new WeakSet();
   var hiddenStats = {};
@@ -2126,13 +2421,25 @@ ${handle}`.toLowerCase();
   }
   function isRetweet(article) {
     const ctx = article.querySelector('[data-testid="socialContext"]');
-    return /retweeted|转推了|轉推了|转发|リポスト|리트윗/i.test(ctx?.textContent || "");
+    if (/retweeted|转推了|轉推了|转发|リポスト|리트윗/i.test(ctx?.textContent || "")) return true;
+    const inner = article.querySelector(":scope > article") || article;
+    const head = inner.firstElementChild;
+    if (!head) return false;
+    for (const el of head.querySelectorAll("*")) {
+      if (el.children.length !== 0) continue;
+      const text = (el.textContent || "").trim();
+      if (text.length > 0 && text.length < 40 && /(转推了|轉推了|reposted|retweeted|リポスト|리트윗)$/i.test(text)) {
+        return true;
+      }
+    }
+    return false;
   }
   function hasQuote(article) {
-    return article.querySelectorAll('[data-testid="tweetText"]').length > 1;
+    if (article.querySelector(ARTICLE_SELECTOR)) return true;
+    return article.querySelectorAll(POST_TEXT_SELECTOR).length > 1;
   }
   function parseCount(text) {
-    const m = text.trim().match(/^([\d.]+)\s*([KkMm万億亿]?)/);
+    const m = text.trim().replace(/,/g, "").match(/^([\d.]+)\s*([KkMm万億亿]?)/);
     if (!m) return 0;
     let n = parseFloat(m[1]);
     const unit = m[2].toLowerCase();
@@ -2144,13 +2451,36 @@ ${handle}`.toLowerCase();
   }
   function engagementOf(article) {
     let total = 0;
+    let found = false;
     for (const node of article.querySelectorAll('[role="group"] [data-testid="app-text-transition-container"]')) {
       total += parseCount(node.textContent || "");
+      found = true;
+    }
+    if (found) return total;
+    const bar = actionBarOf(article);
+    const label = bar?.getAttribute("aria-label") || "";
+    const parsed = engagementFromLabel(label);
+    if (parsed.labelled) return parsed.total;
+    const numbers = label.match(/[\d][\d,.]*\s*[KkMm万億亿]?/g) || [];
+    if (numbers.length >= 2) {
+      return numbers.reduce((sum, n) => sum + parseCount(n), 0);
+    }
+    if (bar) {
+      for (const btn of bar.querySelectorAll(".x-engagement-button, button")) {
+        total += engagementFromLabel(btn.getAttribute("aria-label") || "").total;
+      }
     }
     return total;
   }
   function cellOf(article) {
-    return article.closest('[data-testid="cellInnerDiv"]') || article.closest("article");
+    const cell = article.closest('[data-testid="cellInnerDiv"]');
+    if (cell) return cell;
+    const post = article.closest(ARTICLE_SELECTOR) || article;
+    const li = post.parentElement;
+    if (li && li.tagName === "LI" && li.querySelectorAll(ARTICLE_SELECTOR).length === 1) {
+      return li;
+    }
+    return post;
   }
   function hideCell(cell, reason) {
     if (HIDDEN_NODES.has(cell)) return;
@@ -2159,28 +2489,29 @@ ${handle}`.toLowerCase();
     cell.style.setProperty("display", "none", "important");
     hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
   }
-  function tweetIdOf(article) {
-    const link = article.querySelector('a[href*="/status/"]');
-    const match = link?.href.match(/\/status\/(\d+)/);
-    return match?.[1] ?? "";
+  function tweetIdOf2(article) {
+    return tweetIdOf(article);
   }
   function articleText(article) {
-    const node = article.querySelector('[data-testid="tweetText"]');
-    return node?.innerText ?? "";
+    return articleTextOf(article);
   }
-  function handleOf2(article) {
-    const node = article.querySelector('[data-testid="User-Name"]');
-    const match = node?.innerText.match(/@([A-Za-z0-9_]+)/);
-    return match?.[1] ?? "";
+  function handleOf3(article) {
+    return handleOf2(article);
   }
   function isPromotedCell(article) {
     if (article.querySelector('[data-testid="placementTracking"]')) return true;
+    const social = article.querySelector('[data-testid="socialContext"]');
+    if (social && PROMOTED_LABELS.some((label) => (social.innerText || "").trim() === label)) return true;
+    const hasTime = !!article.querySelector("time");
+    const bodyText = article.querySelector(POST_TEXT_SELECTOR);
     const candidates = article.querySelectorAll('[data-testid="socialContext"], span, div');
-    for (const el of Array.from(candidates).slice(0, 40)) {
-      const text = (el.innerText || "").trim();
-      if (text.length > 0 && text.length < 24 && PROMOTED_LABELS.some((label) => text === label || text.includes(label))) {
-        return true;
-      }
+    for (const el of Array.from(candidates).slice(0, 60)) {
+      if (el.children.length !== 0) continue;
+      if (bodyText && bodyText.contains(el)) continue;
+      const text = (el.innerText || el.textContent || "").trim();
+      if (!PROMOTED_LABELS.includes(text)) continue;
+      if (el.closest('[data-testid="socialContext"]')) return true;
+      if (!hasTime) return true;
     }
     return false;
   }
@@ -2197,10 +2528,10 @@ ${handle}`.toLowerCase();
   function shouldHide(article) {
     const settings = getSettings();
     if (!settings.enabled) return "";
-    const id = tweetIdOf(article);
+    const id = tweetIdOf2(article);
     if (id && FILTERED_IDS.has(id)) return "network-adult-spam";
     const text = articleText(article);
-    const handle = handleOf2(article);
+    const handle = handleOf3(article);
     if (settings.filter.ads && isPromotedCell(article)) return "ad";
     if (settings.filter.hideGrokTweets && article.querySelector('a[href^="/i/grok/share/"]')) return "grok";
     if (settings.filter.retweets === "hide" && isRetweet(article)) return "retweet";
@@ -2211,7 +2542,7 @@ ${handle}`.toLowerCase();
     return "";
   }
   function scan(root2) {
-    const articles = root2.querySelectorAll('article[data-testid="tweet"], article[role="article"]');
+    const articles = postElements(root2);
     for (const article of articles) {
       const reason = shouldHide(article);
       if (!reason) continue;
@@ -2258,7 +2589,7 @@ ${handle}`.toLowerCase();
   function hideById(id, reason) {
     const links = document.querySelectorAll(`a[href*="/status/${id}"]`);
     for (const link of links) {
-      const article = link.closest("article");
+      const article = link.closest(ARTICLE_SELECTOR);
       if (!article) continue;
       const cell = cellOf(article);
       if (cell) hideCell(cell, reason);
@@ -2379,7 +2710,7 @@ ${handle}`.toLowerCase();
       return b.capturedAt - a.capturedAt;
     });
   }
-  function escapeRegExp(value) {
+  function escapeRegExp2(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
   function highlightText(text) {
@@ -2388,7 +2719,7 @@ ${handle}`.toLowerCase();
     for (const word of words) {
       const w = word.trim();
       if (!w) continue;
-      const re = new RegExp(escapeRegExp(escapeHtml(w)), "gi");
+      const re = new RegExp(escapeRegExp2(escapeHtml(w)), "gi");
       html = html.replace(re, (m) => `<mark class="omx-mark">${m}</mark>`);
     }
     return html;
@@ -3602,7 +3933,7 @@ ${handle}`.toLowerCase();
     const el = document.createElement("div");
     el.className = "omx-toast";
     el.textContent = message;
-    document.body.appendChild(el);
+    (root || document.body).appendChild(el);
     setTimeout(() => el.remove(), ms);
   }
   function applyBadgePos() {
@@ -3636,16 +3967,21 @@ ${handle}`.toLowerCase();
     }
   }
   function installHealthCheck() {
-    window.setTimeout(() => {
+    const check = () => {
       if (!panel) return;
-      const ok = !!document.querySelector('[data-testid="primaryColumn"]');
-      if (!ok && !panel.querySelector(".omx-health")) {
+      const ok = !!document.querySelector('[role="article"], article[data-testid="tweet"]') || !!document.querySelector("main") && !!document.querySelector("nav a");
+      const existing = panel.querySelector(".omx-health");
+      if (ok) {
+        existing?.remove();
+      } else if (!existing) {
         const warn = document.createElement("div");
         warn.className = "omx-health";
         warn.textContent = t("health.warning");
         panel.insertBefore(warn, panel.firstChild);
       }
-    }, 1e4);
+    };
+    window.setTimeout(check, 3e3);
+    window.setTimeout(check, 1e4);
   }
   function mountOverlay() {
     if (document.getElementById(ROOT_ID)) {
@@ -3751,7 +4087,22 @@ ${handle}`.toLowerCase();
       backTop.hidden = window.scrollY < 600;
     }, { passive: true });
     document.body.appendChild(root);
-    document.body.appendChild(backTop);
+    root.appendChild(backTop);
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (!open || !root) return;
+        const target = event.target;
+        if (target instanceof Node && root.contains(target)) return;
+        togglePanel(false);
+      },
+      true
+    );
+    document.addEventListener("keydown", (event) => {
+      if (!open || event.key !== "Escape") return;
+      if (document.querySelector(".omx-tweet-popup:not([hidden]), .omx-lightbox:not([hidden])")) return;
+      togglePanel(false);
+    });
     applyBadgePos();
     setTheme();
     renderTabs();
@@ -3879,22 +4230,88 @@ ${handle}`.toLowerCase();
   }
 
   // src/features/mediaFrames.ts
-  var FRAME_SELECTOR = ':is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"])';
+  var OLD_FRAME_SELECTOR = ':is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"])';
   var PHOTO_SELECTOR = '[data-testid="tweetPhoto"]';
+  var FRAME_CLASS = "omx-media-frame";
   var MULTI_CLASS = "omx-multi-photo";
+  var CAP_CLASS = "omx-media-cap";
+  function isOverflowHidden(el) {
+    if (el.classList.contains("overflow-hidden")) return true;
+    try {
+      const cs = getComputedStyle(el);
+      return cs.overflow === "hidden" || cs.overflowY === "hidden";
+    } catch {
+      return false;
+    }
+  }
+  function isFlexCol(el) {
+    return el.classList.contains("flex") && el.classList.contains("flex-col");
+  }
+  function capChainOf(media, postRoot) {
+    const chain = [];
+    if (media instanceof HTMLElement) chain.push(media);
+    let frame = null;
+    let el = media.parentElement;
+    while (el && el !== postRoot && el !== document.body) {
+      if (isFlexCol(el)) break;
+      chain.push(el);
+      frame = el;
+      if (el.matches(OLD_FRAME_SELECTOR) || isOverflowHidden(el)) break;
+      el = el.parentElement;
+    }
+    if (!frame) {
+      const link = media.closest('a[href*="/photo/"]');
+      const parent = media.parentElement;
+      frame = link || (parent && parent !== postRoot ? parent : null);
+      if (frame && !chain.includes(frame)) chain.push(frame);
+    }
+    return { chain, frame };
+  }
   function classifyMediaFrames() {
     try {
-      const frames = /* @__PURE__ */ new Set();
+      const frames = /* @__PURE__ */ new Map();
+      const caps = /* @__PURE__ */ new Set();
+      const mark = (frame, multi) => {
+        if (!frame) return;
+        frames.set(frame, (frames.get(frame) ?? false) || multi);
+      };
+      const markChain = (media, postRoot, multi) => {
+        const { chain, frame } = capChainOf(media, postRoot);
+        for (const el of chain) caps.add(el);
+        mark(frame, multi);
+      };
       for (const photo of document.querySelectorAll(PHOTO_SELECTOR)) {
         try {
-          const frame = photo.closest(FRAME_SELECTOR);
-          if (frame) frames.add(frame);
+          const frame = photo.closest(OLD_FRAME_SELECTOR);
+          if (!frame) continue;
+          const multi = frame.querySelectorAll(PHOTO_SELECTOR).length > 1;
+          mark(frame, multi);
+          caps.add(frame);
+          caps.add(photo);
+          for (const img of photo.querySelectorAll("img")) caps.add(img);
         } catch {
         }
       }
-      for (const frame of frames) {
+      for (const article of postElements()) {
         try {
-          const isMulti = frame.querySelectorAll(PHOTO_SELECTOR).length > 1;
+          const images = postImagesOf(article);
+          const multi = images.length > 1;
+          for (const img of images) markChain(img, article, multi);
+          for (const video of article.querySelectorAll("video")) {
+            markChain(video, article, false);
+          }
+        } catch {
+        }
+      }
+      for (const el of caps) {
+        try {
+          if (!el.classList.contains(CAP_CLASS)) el.classList.add(CAP_CLASS);
+        } catch {
+        }
+      }
+      for (const [frame, isMulti] of frames) {
+        try {
+          if (!frame.classList.contains(FRAME_CLASS)) frame.classList.add(FRAME_CLASS);
           if (isMulti && !frame.classList.contains(MULTI_CLASS)) {
             frame.classList.add(MULTI_CLASS);
           } else if (!isMulti && frame.classList.contains(MULTI_CLASS)) {
@@ -4019,7 +4436,49 @@ ${handle}`.toLowerCase();
     }
     await trimPosts(settings.maxRecords);
   }, 800);
+  function captureFromDom() {
+    const settings = getSettings();
+    if (!settings.enabled || !settings.posts.enabled) return;
+    if (sourceOfPath() === "detail" && !settings.posts.recordDetailPage) return;
+    for (const article of postElements()) {
+      try {
+        const id = tweetIdOf(article);
+        if (!id || seen.has(id) || pending.has(id)) continue;
+        const time = article.querySelector("time[datetime]");
+        if (!time) continue;
+        const createdAt = time?.dateTime ? Date.parse(time.dateTime) : NaN;
+        const handle = handleOf2(article);
+        seen.set(id, { firstSeen: Date.now(), lastSeen: Date.now() });
+        pending.set(id, {
+          id,
+          author: handle,
+          handle,
+          text: articleTextOf(article),
+          createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+          capturedAt: Date.now(),
+          source: sourceOfPath(),
+          url: statusLinkOf(article)?.href || `https://x.com/${handle || "i"}/status/${id}`,
+          media: postImagesOf(article).map((img) => ({
+            kind: "image",
+            url: img.src,
+            thumb: img.src,
+            ext: "jpg"
+          })),
+          favorite: false,
+          pinned: false,
+          note: "",
+          quickGone: false
+        });
+      } catch {
+      }
+    }
+    if (pending.size > 0) flush();
+  }
   function startPostCapture() {
+    const domScan = debounce(captureFromDom, 600);
+    domScan();
+    const observer2 = new MutationObserver(domScan);
+    observer2.observe(document.documentElement, { childList: true, subtree: true });
     onTweet((tweet) => {
       const settings = getSettings();
       if (!settings.enabled || !settings.posts.enabled) return;
@@ -4060,50 +4519,86 @@ ${handle}`.toLowerCase();
   // src/features/x-tweaks.ts
   var STYLE_ID2 = "omx-tweaks-style";
   var CSS2 = `
+  /* Nav density. Old shell: header[role=banner] nav. New shell:
+     nav[aria-label] is the main nav (label is localised; cover the
+     common ones, the structural fallback is the first nav). */
   html[data-omx-nav="comfortable"] header[role="banner"] nav > a,
   html[data-omx-nav="comfortable"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
   html[data-omx-nav="compact"] header[role="banner"] nav > a,
-  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"] {
+  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
+  html[data-omx-nav="comfortable"] nav[aria-label="主要"] > a,
+  html[data-omx-nav="comfortable"] nav[aria-label="Primary"] > a,
+  html[data-omx-nav="compact"] nav[aria-label="主要"] > a,
+  html[data-omx-nav="compact"] nav[aria-label="Primary"] > a,
+  html[data-omx-nav="comfortable"] nav.omx-main-nav > a,
+  html[data-omx-nav="compact"] nav.omx-main-nav > a {
     padding-top: 0 !important;
     padding-bottom: 0 !important;
   }
   html[data-omx-nav="compact"] header[role="banner"] nav > a > div,
-  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"] > div {
+  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"] > div,
+  html[data-omx-nav="compact"] nav[aria-label="主要"] > a > div,
+  html[data-omx-nav="compact"] nav[aria-label="Primary"] > a > div,
+  html[data-omx-nav="compact"] nav.omx-main-nav > a > div {
     padding-top: 6px !important;
     padding-bottom: 6px !important;
   }
 
-  html[data-omx-hide-metrics="1"] [data-testid="tweet"] [role="group"] [data-testid="app-text-transition-container"] {
+  /* Hide interaction counts. Old DOM: app-text-transition-container
+     holds the number. New DOM: the number is a
+     span.x-animated-count-visual leaf inside .x-engagement-button
+     (and the views link); the icon svg sits outside the leaf, so
+     hiding the leaf hides only the number (verified live; the
+     transient digit-wheel clones during count animation share the
+     class and hide too). JS additionally tags generic numeric
+     leaves .omx-metric-count (see tagMetricCounts) as a fallback
+     for other DOM variants. aria-labels keep the counts. */
+  html[data-omx-hide-metrics="1"] [data-testid="tweet"] [role="group"] [data-testid="app-text-transition-container"],
+  html[data-omx-hide-metrics="1"] .x-animated-count-visual,
+  html[data-omx-hide-metrics="1"] .omx-metric-count {
     display: none !important;
   }
 
-  html[data-omx-hide-suggested="1"] [data-testid="primaryColumn"] aside[role="complementary"] {
+  html[data-omx-hide-suggested="1"] [data-testid="primaryColumn"] aside[role="complementary"],
+  html[data-omx-hide-suggested="1"] main aside[role="complementary"] {
     display: none !important;
   }
 
   [data-omx-foryou="1"] { display: none !important; }
 
   /* 专注模式：只留时间线 */
-  html[data-omx-focus="1"] [data-testid="sidebarColumn"] { display: none !important; }
+  html[data-omx-focus="1"] [data-testid="sidebarColumn"],
+  html[data-omx-focus="1"] aside { display: none !important; }
   html[data-omx-focus="1"] header[role="banner"] { width: 88px !important; }
   html[data-omx-focus="1"] header[role="banner"] nav a span,
-  html[data-omx-focus="1"] header[role="banner"] nav [dir="ltr"] span { display: none !important; }
+  html[data-omx-focus="1"] header[role="banner"] nav [dir="ltr"] span,
+  html[data-omx-focus="1"] nav[aria-label="主要"] > a span,
+  html[data-omx-focus="1"] nav[aria-label="Primary"] > a span,
+  html[data-omx-focus="1"] nav.omx-main-nav > a span { display: none !important; }
   html[data-omx-focus="1"] [data-testid="SideNav_NewTweet_Button"] { display: none !important; }
 
   /* 页面主题 */
   html[data-omx-page-theme="paper"] body,
   html[data-omx-page-theme="paper"] [data-testid="primaryColumn"],
   html[data-omx-page-theme="paper"] [data-testid="sidebarColumn"],
-  html[data-omx-page-theme="paper"] header[role="banner"] { background: #f5f0e6 !important; }
+  html[data-omx-page-theme="paper"] header[role="banner"],
+  html[data-omx-page-theme="paper"] main,
+  html[data-omx-page-theme="paper"] aside { background: #f5f0e6 !important; }
   html[data-omx-page-theme="paper"] [data-testid="tweetText"],
-  html[data-omx-page-theme="paper"] [data-testid="User-Name"] { color: #3a3226 !important; }
+  html[data-omx-page-theme="paper"] [data-testid="User-Name"],
+  html[data-omx-page-theme="paper"] div[dir="auto"].text-body { color: #3a3226 !important; }
   html[data-omx-page-theme="oled"] body,
   html[data-omx-page-theme="oled"] [data-testid="primaryColumn"],
   html[data-omx-page-theme="oled"] [data-testid="sidebarColumn"],
-  html[data-omx-page-theme="oled"] header[role="banner"] { background: #000 !important; }
+  html[data-omx-page-theme="oled"] header[role="banner"],
+  html[data-omx-page-theme="oled"] main,
+  html[data-omx-page-theme="oled"] aside { background: #000 !important; }
 
-  /* 引用推文弱化 */
-  article [data-testid="tweet"] [data-testid="tweetText"] { opacity: .82; }
+  /* 引用推文弱化：嵌套帖子（引用块）的正文。旧 DOM 是嵌套
+     data-testid="tweet"，新 DOM 是嵌套 [role="article"]；正文用
+     .font-normal 锁定，避免弱化昵称（.font-semibold）。 */
+  article [data-testid="tweet"] [data-testid="tweetText"],
+  [role="article"] [role="article"] div[dir="auto"].text-body.font-normal { opacity: .82; }
 `;
   var FOR_YOU_RE = /^(For you|为你|為你|为你推荐|推薦|推荐|おすすめ|추천)/i;
   function installCss() {
@@ -4129,7 +4624,43 @@ ${handle}`.toLowerCase();
       break;
     }
   }
+  var COUNT_TEXT_RE = /^[\d][\d,.]*\s*[KkMm万億亿]?$/;
+  function tagMetricCounts() {
+    if (!getSettings().layout.hideMetrics) return;
+    const bars = new Set(
+      document.querySelectorAll(
+        ':is([role="article"], article[data-testid="tweet"]) [role="group"]'
+      )
+    );
+    for (const bar of bars) {
+      if (!bar.querySelector(".x-engagement-button")) continue;
+      for (const el of bar.querySelectorAll('button *, a[href*="/analytics"] *')) {
+        if (el.children.length !== 0) continue;
+        if (el.classList.contains("omx-metric-count")) continue;
+        if (el.classList.contains("x-animated-count-visual")) continue;
+        if (COUNT_TEXT_RE.test((el.textContent || "").trim())) {
+          el.classList.add("omx-metric-count");
+        }
+      }
+    }
+  }
+  function tagMainNav() {
+    let best = null;
+    let bestCount = 0;
+    for (const nav of document.querySelectorAll("nav")) {
+      const count = nav.querySelectorAll("a").length;
+      if (count > bestCount) {
+        best = nav;
+        bestCount = count;
+      }
+    }
+    for (const nav of document.querySelectorAll("nav.omx-main-nav")) {
+      if (nav !== best) nav.classList.remove("omx-main-nav");
+    }
+    if (best && bestCount >= 5) best.classList.add("omx-main-nav");
+  }
   function apply() {
+    tagMainNav();
     const s = getSettings();
     const root2 = document.documentElement;
     root2.setAttribute("data-omx-nav", s.layout.navDensity);
@@ -4137,6 +4668,7 @@ ${handle}`.toLowerCase();
     root2.setAttribute("data-omx-hide-suggested", s.filter.hideSuggestedContent ? "1" : "0");
     root2.setAttribute("data-omx-focus", s.reading.focusMode ? "1" : "0");
     root2.setAttribute("data-omx-page-theme", s.reading.theme);
+    tagMetricCounts();
     if (!s.filter.hideForYouTimeline) {
       for (const el of document.querySelectorAll("[data-omx-foryou]")) el.removeAttribute("data-omx-foryou");
     } else {
@@ -4148,6 +4680,8 @@ ${handle}`.toLowerCase();
     apply();
     onSettingsChange(apply);
     const tick = throttle(() => {
+      tagMainNav();
+      tagMetricCounts();
       if (getSettings().filter.hideForYouTimeline) switchToFollowing();
     }, 700);
     const observer2 = new MutationObserver(tick);
@@ -4871,7 +5405,7 @@ ${handle}`.toLowerCase();
   }
   function mediaFromArticle(article) {
     const out = [];
-    const photos = article.querySelectorAll('[data-testid="tweetPhoto"] img');
+    const photos = postImagesOf(article);
     photos.forEach((img, index2) => {
       const src = img.src;
       if (!src) return;
@@ -4886,13 +5420,10 @@ ${handle}`.toLowerCase();
     return out;
   }
   function postIdOf(article) {
-    const link = article.querySelector('a[href*="/status/"]');
-    return link?.href.match(/\/status\/(\d+)/)?.[1] ?? String(Date.now());
+    return tweetIdOf(article) || String(Date.now());
   }
   function authorOf(article) {
-    const node = article.querySelector('[data-testid="User-Name"]');
-    const match = node?.innerText.match(/@([A-Za-z0-9_]+)/);
-    return match?.[1] ?? "unknown";
+    return handleOf2(article) || "unknown";
   }
   function buildJobs(article, items) {
     const settings = getSettings().download;
@@ -6108,12 +6639,9 @@ ${handle}`.toLowerCase();
 
   // src/features/screenshot.ts
   function postMeta(article) {
-    const nameNode = article.querySelector('[data-testid="User-Name"]');
-    const match = nameNode?.innerText.match(/@([A-Za-z0-9_]+)/);
-    const link = article.querySelector('a[href*="/status/"]');
     return {
-      author: match?.[1] ?? "x",
-      postId: link?.href.match(/\/status\/(\d+)/)?.[1] ?? String(Date.now())
+      author: handleOf2(article) || "x",
+      postId: tweetIdOf(article) || String(Date.now())
     };
   }
   function blobToSave(blob, filename) {
@@ -6179,12 +6707,13 @@ ${handle}`.toLowerCase();
     return btn;
   }
   function articleMeta(article) {
-    const link = article.querySelector('a[href*="/status/"]');
-    const id = link?.href.match(/\/status\/(\d+)/)?.[1] || String(Date.now());
-    const nameNode = article.querySelector('[data-testid="User-Name"]');
-    const handle = nameNode?.innerText.match(/@([A-Za-z0-9_]+)/)?.[1] || "";
-    const text = article.querySelector('[data-testid="tweetText"]')?.innerText || "";
-    return { id, handle, text, url: link?.href || "" };
+    const link = statusLinkOf(article);
+    return {
+      id: tweetIdOf(article) || String(Date.now()),
+      handle: handleOf2(article),
+      text: articleTextOf(article),
+      url: link?.href || ""
+    };
   }
   async function saveReadLater(article) {
     const m = articleMeta(article);
@@ -6213,9 +6742,9 @@ ${handle}`.toLowerCase();
   }
   function inject(article) {
     const settings = getSettings();
-    const bar = article.querySelector('[role="group"]');
+    const bar = actionBarOf(article);
     if (!bar) return;
-    if (!article.querySelector("[data-omx-save]")) {
+    if (!bar.querySelector("[data-omx-save]")) {
       bar.appendChild(makeButton("data-omx-save", "⏱", t("action.readLater"), () => void saveReadLater(article)));
       bar.appendChild(makeButton("data-omx-copytext", "⧉", t("action.copyText"), () => copyToClipboard(articleMeta(article).text)));
       bar.appendChild(makeButton("data-omx-copylink", "🔗", t("action.copyLink"), () => copyToClipboard(articleMeta(article).url)));
@@ -6230,7 +6759,7 @@ ${handle}`.toLowerCase();
         })
       );
     }
-    if (settings.download.enabled && !article.querySelector(`[${DOWNLOAD_ATTR}]`)) {
+    if (settings.download.enabled && !bar.querySelector(`[${DOWNLOAD_ATTR}]`)) {
       bar.appendChild(
         makeButton(DOWNLOAD_ATTR, "⤓", t("action.download"), async () => {
           const n = await downloadArticleMedia(article);
@@ -6240,7 +6769,7 @@ ${handle}`.toLowerCase();
         })
       );
     }
-    if (settings.screenshot.enabled && !article.querySelector(`[${SHOT_ATTR}]`)) {
+    if (settings.screenshot.enabled && !bar.querySelector(`[${SHOT_ATTR}]`)) {
       bar.appendChild(
         makeButton(SHOT_ATTR, "⎙", t("action.screenshot"), async () => {
           toast(t("action.capturing"));
@@ -6260,9 +6789,7 @@ ${handle}`.toLowerCase();
     document.addEventListener(
       "mouseover",
       (event) => {
-        const article = event.target.closest?.(
-          'article[data-testid="tweet"], article[role="article"]'
-        );
+        const article = event.target.closest?.(ARTICLE_SELECTOR);
         if (article) last = article;
       },
       true
@@ -6297,8 +6824,8 @@ ${handle}`.toLowerCase();
       (event) => {
         const s = getSettings().download;
         if (!s.longPressSelect || s.lightbox) return;
-        const img = event.target.closest?.('[data-testid="tweetPhoto"] img');
-        if (!img) return;
+        const img = event.target.closest?.("img");
+        if (!img || !isPostImage(img)) return;
         const url = withMediaName(img.src, "orig");
         timer = setTimeout(() => {
           timer = null;
@@ -6314,14 +6841,25 @@ ${handle}`.toLowerCase();
     document.addEventListener("pointercancel", clear, true);
   }
   function startInlineButtons() {
+    let queued = false;
     const scan2 = () => {
-      const articles = document.querySelectorAll('article[data-testid="tweet"], article[role="article"]');
-      for (const article of articles) inject(article);
+      queued = false;
+      for (const article of postElements()) {
+        try {
+          inject(article);
+        } catch {
+        }
+      }
+    };
+    const queueScan = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(scan2);
     };
     scan2();
-    const observer2 = new MutationObserver(() => scan2());
+    const observer2 = new MutationObserver(queueScan);
     observer2.observe(document.documentElement, { childList: true, subtree: true });
-    onSettingsChange(() => scan2());
+    onSettingsChange(queueScan);
   }
 
   // src/ui/lightbox.ts
@@ -6421,17 +6959,16 @@ ${handle}`.toLowerCase();
     if (overlay) overlay.hidden = true;
   }
   function imagesOf(article) {
-    const imgs = article.querySelectorAll('[data-testid="tweetPhoto"] img');
-    return Array.from(imgs).map((img) => withMediaName(img.src, "orig")).filter(Boolean);
+    return postImagesOf(article).map((img) => withMediaName(img.src, "orig")).filter(Boolean);
   }
   function startLightbox() {
     document.addEventListener(
       "click",
       (event) => {
         if (!getSettings().download.lightbox) return;
-        const img = event.target.closest?.('[data-testid="tweetPhoto"] img');
-        if (!img) return;
-        const article = img.closest("article");
+        const img = event.target.closest?.("img");
+        if (!img || !isPostImage(img)) return;
+        const article = img.closest(ARTICLE_SELECTOR);
         if (!article) return;
         const list = imagesOf(article);
         if (list.length === 0) return;
@@ -6880,7 +7417,7 @@ ${handle}`.toLowerCase();
     if (!tpOverlay || !tpBody || !tpTitle || !tpOpenBtn) return;
     const id = tweetIdOf(article);
     const handle = handleOf2(article);
-    const link = article.querySelector('a[href*="/status/"]');
+    const link = statusLinkOf(article);
     const statusUrl = link?.href || (id ? `https://x.com/${handle}/status/${id}` : "https://x.com/home");
     tpTitle.textContent = t("settings.popup.title");
     tpOpenBtn.href = statusUrl;
@@ -7034,16 +7571,19 @@ ${handle}`.toLowerCase();
   function cloneArticleIntoPopup(article, body2) {
     const clone = article.cloneNode(true);
     clone.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
+    clone.querySelectorAll("[data-omx-skip-capture]").forEach((el) => el.remove());
     body2.replaceChildren(clone);
   }
+  var SHOW_MORE_LABELS = ["显示更多", "顯示更多", "Show more", "もっと見る", "더 보기"];
   function expandShowMore(article) {
     const all = article.querySelectorAll("*");
     for (const el of all) {
       if (el.children.length !== 0) continue;
       const text = (el.textContent || "").trim();
-      if (text === "显示更多" || text === "Show more") {
+      if (SHOW_MORE_LABELS.includes(text)) {
         try {
-          el.click();
+          const btn = el.closest('button, [role="button"]');
+          (btn || el).click();
           return true;
         } catch {
           return false;
@@ -7066,14 +7606,18 @@ ${handle}`.toLowerCase();
         const target = event.target;
         if (!(target instanceof Element)) return;
         if (target.closest(".omx-tweet-popup")) return;
-        const article = target.closest('article[data-testid="tweet"]');
+        const article = target.closest(ARTICLE_SELECTOR);
         if (!article) return;
         const current = location.pathname.match(/\/status\/(\d+)/)?.[1];
         if (current && tweetIdOf(article) === current) return;
         if (target.closest('[data-testid="tweetPhoto"]')) return;
+        const img = target.closest("img");
+        if (img && isPostImage(img)) return;
+        if (target.closest("video")) return;
         if (target.closest('[role="group"]')) return;
         if (target.closest("a")) return;
         if (target.closest("button")) return;
+        if (target.closest("[data-omx-skip-capture]")) return;
         event.preventDefault();
         event.stopPropagation();
         openTweetPopup(article);

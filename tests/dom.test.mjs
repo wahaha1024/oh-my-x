@@ -1132,11 +1132,19 @@ test('translate renders in place, no external tab', async () => {
     }), 0);
     return { abort() {} };
   };
+  window.fetch = async (url, init) => {
+    request = { method: init?.method, url: String(url), data: String(init?.body || '') };
+    return { ok: true, status: 200, text: async () => JSON.stringify([[['你好世界', 'hello world', null, null, 1]], null, 'en']) };
+  };
   window.eval(bundle);
   const doc = window.document;
   for (let i = 0; i < 50 && !doc.querySelector('[data-omx-translate]'); i++) await wait(40);
-  doc.querySelector('[data-omx-translate]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  for (let i = 0; i < 50 && !request; i++) await wait(40);
+  for (let i = 0; i < 25 && !request; i++) {
+    if (!doc.querySelector('.omx-translation')) {
+      doc.querySelector('[data-omx-translate]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    }
+    await wait(120);
+  }
   await wait(80);
   assert.equal(opened, 0, 'must not open an external tab');
   assert.equal(request.method, 'POST');

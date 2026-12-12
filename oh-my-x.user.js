@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.23
+// @version      0.9.24
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -5541,6 +5541,55 @@ ${handle}`.toLowerCase();
     const ELEMENT_NODE = (typeof Node !== "undefined" ? Node.ELEMENT_NODE : void 0) || 1;
     const getComputedStyle2 = (typeof global !== "undefined" ? global.getComputedStyle : void 0) || (typeof window !== "undefined" ? window.getComputedStyle : void 0) || globalThis.getComputedStyle;
     const atob = (typeof global !== "undefined" ? global.atob : void 0) || (typeof window !== "undefined" ? window.atob : void 0) || globalThis.atob;
+    let sandbox = null;
+    let removeDefaultStylesTimeoutId = null;
+    let tagNameDefaultStyles = {};
+    const ascentStoppers = [
+      // these come from https://developer.mozilla.org/en-US/docs/Web/HTML/Block-level_elements
+      "ADDRESS",
+      "ARTICLE",
+      "ASIDE",
+      "BLOCKQUOTE",
+      "DETAILS",
+      "DIALOG",
+      "DD",
+      "DIV",
+      "DL",
+      "DT",
+      "FIELDSET",
+      "FIGCAPTION",
+      "FIGURE",
+      "FOOTER",
+      "FORM",
+      "H1",
+      "H2",
+      "H3",
+      "H4",
+      "H5",
+      "H6",
+      "HEADER",
+      "HGROUP",
+      "HR",
+      "LI",
+      "MAIN",
+      "NAV",
+      "OL",
+      "P",
+      "PRE",
+      "SECTION",
+      "SVG",
+      "TABLE",
+      "UL",
+      // this is some non-standard ones
+      "math",
+      // intentionally lowercase, thanks Safari
+      "svg",
+      // in case we have an svg embedded element
+      // these are ultimate stoppers in case something drastic changes in how the DOM works
+      "BODY",
+      "HEAD",
+      "HTML"
+    ];
     const util = newUtil();
     const inliner = newInliner();
     const fontFaces = newFontFaces();
@@ -5754,7 +5803,6 @@ ${handle}`.toLowerCase();
         return canvas;
       }
     }
-    let sandbox = null;
     function cloneNode(node, options, parentComputedStyles, ownerWindow) {
       const filter2 = options.filter;
       if (node === sandbox || util.isHTMLScriptElement(node) || util.isHTMLStyleElement(node) || util.isHTMLLinkElement(node) || parentComputedStyles !== null && filter2 && !filter2(node)) {
@@ -6466,54 +6514,6 @@ ${handle}`.toLowerCase();
         }
       });
     }
-    let removeDefaultStylesTimeoutId = null;
-    let tagNameDefaultStyles = {};
-    const ascentStoppers = [
-      // these come from https://developer.mozilla.org/en-US/docs/Web/HTML/Block-level_elements
-      "ADDRESS",
-      "ARTICLE",
-      "ASIDE",
-      "BLOCKQUOTE",
-      "DETAILS",
-      "DIALOG",
-      "DD",
-      "DIV",
-      "DL",
-      "DT",
-      "FIELDSET",
-      "FIGCAPTION",
-      "FIGURE",
-      "FOOTER",
-      "FORM",
-      "H1",
-      "H2",
-      "H3",
-      "H4",
-      "H5",
-      "H6",
-      "HEADER",
-      "HGROUP",
-      "HR",
-      "LI",
-      "MAIN",
-      "NAV",
-      "OL",
-      "P",
-      "PRE",
-      "SECTION",
-      "SVG",
-      "TABLE",
-      "UL",
-      // this is some non-standard ones
-      "math",
-      // intentionally lowercase, thanks Safari
-      "svg",
-      // in case we have an svg embedded element
-      // these are ultimate stoppers in case something drastic changes in how the DOM works
-      "BODY",
-      "HEAD",
-      "HTML"
-    ];
     function getDefaultStyle(options, sourceElement) {
       const tagHierarchy = computeTagHierarchy(sourceElement);
       const tagKey = computeTagKey(tagHierarchy);

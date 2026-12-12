@@ -1147,6 +1147,7 @@ test('translate renders in place, no external tab', async () => {
   }
   await wait(80);
   assert.equal(opened, 0, 'must not open an external tab');
+  assert.ok(request, `no translate request; opened=${opened} box=${doc.querySelector('.omx-translation')?.outerHTML?.slice(0, 300)} btn=${!!doc.querySelector('[data-omx-translate]')}`);
   assert.equal(request.method, 'POST');
   assert.ok(!request.url.includes('hello'), 'post text must not ride in the URL');
   assert.match(request.data, /q=hello/);

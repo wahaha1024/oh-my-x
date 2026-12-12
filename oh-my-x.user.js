@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.27
+// @version      0.9.28
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -1707,7 +1707,8 @@ ${handle}`.toLowerCase();
     [data-testid="tweetPhoto"],
     div:has(> [data-testid="tweetPhoto"]),
     .omx-media-frame,
-    .omx-media-shell {
+    .omx-media-shell,
+    .omx-media-cap {
       background-color: transparent !important;
     }
     /* Max photo height: a photo taller than this share of the viewport
@@ -1740,6 +1741,8 @@ ${handle}`.toLowerCase();
        directly. Video posters/players get the same height cap. */
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"],
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/card_img/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/amplify_video_thumb/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
     .omx-media-frame video,
     .omx-media-shell video {
       max-height: var(--omx-image-max-height, 50vh) !important;
@@ -2442,11 +2445,13 @@ ${handle}`.toLowerCase();
   }
   function articleTextOf(article) {
     const node = article.querySelector('[data-testid="tweetText"]') || article.querySelector('div[dir="auto"].text-body.font-normal') || article.querySelector('div[dir="auto"][class~="whitespace-pre-wrap"].font-normal') || article.querySelector('div[dir="auto"].text-body:not(.font-semibold)');
-    return node?.innerText ?? "";
+    return node?.innerText ?? node?.textContent ?? "";
   }
   function actionBarOf(article) {
-    const groups = Array.from(article.querySelectorAll('[role="group"]'));
-    if (groups.length === 0) return null;
+    const all = Array.from(article.querySelectorAll('[role="group"]'));
+    if (all.length === 0) return null;
+    const own = all.filter((g) => g.closest(ARTICLE_SELECTOR) === article);
+    const groups = own.length > 0 ? own : all;
     return groups.find((g) => g.querySelector(".x-engagement-button")) || groups.find((g) => g.querySelectorAll("button").length >= 3) || groups[groups.length - 1];
   }
   function postImagesOf(article) {
@@ -2459,6 +2464,25 @@ ${handle}`.toLowerCase();
       out.push(img);
     }
     return out;
+  }
+  var VIDEO_POSTER_ALT_RE = /嵌入式视频|嵌入式影片|embedded video|埋め込み動画|삽입된 동영상|video insertado|vídeo incorporado|vidéo intégrée|eingebettetes video|video incorporato|встроенное видео|فيديو مضمّن|gömülü video/i;
+  var PLAY_LABEL_RE = /播放此视频|播放视频|播放影片|play video|動画を再生|동영상 재생|reproducir video|reproduzir vídeo|lire la vidéo|video abspielen|riproduci video|воспроизвести видео|تشغيل الفيديو|videoyu oynat/i;
+  function isVideoPoster(img) {
+    const src = img.src || img.getAttribute("src") || "";
+    if (/pbs\.twimg\.com\/(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(src)) {
+      return true;
+    }
+    return VIDEO_POSTER_ALT_RE.test(img.getAttribute("alt") || "");
+  }
+  function isVideoTarget(target) {
+    if (target.closest("video")) return true;
+    const labelled = target.closest("[aria-label]");
+    if (labelled && PLAY_LABEL_RE.test(labelled.getAttribute("aria-label") || "")) return true;
+    const img = target.closest("img");
+    if (img && isVideoPoster(img)) return true;
+    const frame = target.closest(".omx-media-frame, .omx-media-shell");
+    if (frame && frame.querySelector("video")) return true;
+    return false;
   }
   function isPostImage(img) {
     if (img.closest('[data-testid="tweetPhoto"]')) return true;
@@ -2716,6 +2740,22 @@ ${handle}`.toLowerCase();
   function handleOf3(article) {
     return handleOf2(article);
   }
+  function videoRegionAncestors(article) {
+    const region = /* @__PURE__ */ new Set();
+    const seeds = article.querySelectorAll(
+      'video, [aria-label="播放此视频"], [aria-label="Play video"], img[alt="嵌入式视频"], img[src*="amplify_video_thumb/"], img[src*="ext_tw_video_thumb/"]'
+    );
+    for (const seed of seeds) {
+      for (let el = seed; el && el !== article; el = el.parentElement) {
+        if (el !== seed && (el.querySelector(".x-engagement-button") || el.querySelector(POST_TEXT_SELECTOR) || el.querySelector('a[href*="/status/"] time'))) {
+          break;
+        }
+        region.add(el);
+        if (el.classList.contains("omx-media-frame")) break;
+      }
+    }
+    return region;
+  }
   function isPromotedCell(article) {
     if (article.querySelector('[data-testid="placementTracking"]')) return true;
     const social = article.querySelector('[data-testid="socialContext"]');
@@ -2725,7 +2765,15 @@ ${handle}`.toLowerCase();
         return true;
       }
     }
+    const videoRegion = videoRegionAncestors(article);
+    const inVideoRegion = (el) => {
+      for (let node = el; node && node !== article; node = node.parentElement) {
+        if (videoRegion.has(node)) return true;
+      }
+      return false;
+    };
     for (const el of article.querySelectorAll("[aria-label]")) {
+      if (inVideoRegion(el)) continue;
       const label = (el.getAttribute("aria-label") || "").trim();
       if (PROMOTED_LABELS.includes(label)) return true;
       if (el === article && PROMOTED_ATTRIBUTION_RE.test(label)) return true;
@@ -2746,6 +2794,7 @@ ${handle}`.toLowerCase();
     const candidates = article.querySelectorAll("span, div, a");
     for (const el of candidates) {
       if (el.children.length !== 0) continue;
+      if (inVideoRegion(el)) continue;
       if (mainBody && mainBody.contains(el)) continue;
       if (inQuoted(el)) continue;
       if (actionBar && actionBar.contains(el)) continue;
@@ -4722,6 +4771,9 @@ ${handle}`.toLowerCase();
     let el = media.parentElement;
     while (el && el !== postRoot && el !== document.body) {
       if (isFlexCol(el)) break;
+      if (el.querySelector(".x-engagement-button") || el.querySelector(POST_TEXT_SELECTOR) || el.querySelector('a[href*="/status/"] time')) {
+        break;
+      }
       if (reachedBoundary && !isMediaShell(el)) break;
       chain.push(el);
       frame = el;
@@ -4753,9 +4805,10 @@ ${handle}`.toLowerCase();
         const { chain, frame, shells: chainShells } = capChainOf(media, postRoot, extend);
         for (const el of chain) caps.add(el);
         for (const el of chainShells) shells.add(el);
-        const frameMulti = multi || !!frame && frame.querySelectorAll(
-          'img[src*="pbs.twimg.com/media/"], video'
-        ).length > 1;
+        const frameMediaCount = frame ? frame.querySelectorAll("video").length + Array.from(
+          frame.querySelectorAll('img[src*="pbs.twimg.com/media/"]')
+        ).filter((img) => !isVideoPoster(img)).length : 0;
+        const frameMulti = multi || frameMediaCount > 1;
         mark(frame, frameMulti);
       };
       for (const photo of document.querySelectorAll(PHOTO_SELECTOR)) {
@@ -4779,6 +4832,9 @@ ${handle}`.toLowerCase();
           }
           for (const video of article.querySelectorAll("video")) {
             markChain(video, article, false);
+          }
+          for (const img of article.querySelectorAll("img")) {
+            if (isVideoPoster(img)) markChain(img, article, false);
           }
           for (const img of article.querySelectorAll(CARD_IMAGE_SELECTOR)) {
             markChain(img, article, false);
@@ -7702,8 +7758,9 @@ ${handle}`.toLowerCase();
       (event) => {
         const s = getSettings().download;
         if (!s.longPressSelect || s.lightbox) return;
+        if (isVideoTarget(event.target)) return;
         const img = event.target.closest?.("img");
-        if (!img || !isPostImage(img)) return;
+        if (!img || !isPostImage(img) || isVideoPoster(img)) return;
         const url = withMediaName(img.src, "orig");
         timer = setTimeout(() => {
           timer = null;
@@ -7845,16 +7902,18 @@ ${handle}`.toLowerCase();
       (event) => {
         if (!getSettings().download.lightbox) return;
         const target = event.target;
+        if (isVideoTarget(target)) return;
         let img = target.closest?.("img");
         if (!img || !isPostImage(img)) {
           if (target.closest('button, a, [role="group"], [data-omx-skip-capture]')) return;
           const frame = target.closest?.('.omx-media-frame, [data-testid="tweetPhoto"]');
           if (!frame || frame.querySelector(".x-engagement-button")) return;
+          if (frame.querySelector("video")) return;
           img = Array.from(frame.querySelectorAll("img")).find(
-            (el) => isPostImage(el)
+            (el) => isPostImage(el) && !isVideoPoster(el)
           ) ?? null;
         }
-        if (!img || !isPostImage(img)) return;
+        if (!img || !isPostImage(img) || isVideoPoster(img)) return;
         const article = img.closest(ARTICLE_SELECTOR);
         if (!article) return;
         const list = imagesOf(article);
@@ -9043,6 +9102,7 @@ ${handle}`.toLowerCase();
         const target = event.target;
         if (!(target instanceof Element)) return;
         if (target.closest(".omx-tweet-popup")) return;
+        if (isVideoTarget(target)) return;
         const article = target.closest(ARTICLE_SELECTOR);
         if (!article) return;
         const current = location.pathname.match(/\/status\/(\d+)/)?.[1];

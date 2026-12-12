@@ -121,99 +121,6 @@ function copyToClipboard(value: string, kind: 'text' | 'link'): void {
 }
 
 
-/**
- * In-place translation. The old button silently opened a Google
- * Translate tab with the full post text in the URL. Now the text
- * is POSTed to the translate endpoint (no tab, nothing in tab
- * history) and the result renders under the post with a close
- * button; clicking 译 again toggles it away. Failure is a toast
- * plus an inline error, never a silent external jump.
- */
-async function translateText(text: string): Promise<string> {
-  const target = getSettings().language === 'en' ? 'en' : 'zh-CN';
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${target}&dt=t`;
-  const body = `q=${encodeURIComponent(text)}`;
-  let raw: string;
-  const gmRequest = (globalThis as { GM_xmlhttpRequest?: typeof GM_xmlhttpRequest }).GM_xmlhttpRequest;
-  if (typeof gmRequest === 'function') {
-    raw = await new Promise<string>((resolve, reject) => {
-      gmRequest({
-        method: 'POST',
-        url,
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        data: body,
-        timeout: 15000,
-        onload: (res) => {
-          if (res.status >= 200 && res.status < 300) resolve(String(res.responseText || ''));
-          else reject(new Error(`HTTP ${res.status}`));
-        },
-        onerror: () => reject(new Error('network')),
-        ontimeout: () => reject(new Error('timeout')),
-      });
-    });
-  } else {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    raw = await res.text();
-  }
-  const parsed = JSON.parse(raw) as unknown;
-  const segments = Array.isArray(parsed) && Array.isArray(parsed[0]) ? parsed[0] : [];
-  const out = segments
-    .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
-    .join('')
-    .trim();
-  if (!out) throw new Error('empty translation');
-  return out;
-}
-
-async function toggleTranslation(article: HTMLElement): Promise<void> {
-  const existing = article.querySelector(':scope .omx-translation');
-  if (existing) {
-    existing.remove();
-    return;
-  }
-  const text = articleMeta(article).text.trim();
-  if (!text) return;
-  const box = document.createElement('div');
-  box.className = 'omx-translation';
-  box.setAttribute('data-omx-skip-capture', '1');
-  const head = document.createElement('div');
-  head.className = 'omx-translation-head';
-  const title = document.createElement('span');
-  title.textContent = t('action.translation');
-  const close = document.createElement('button');
-  close.type = 'button';
-  close.className = 'omx-translation-close';
-  close.textContent = '×';
-  close.title = t('action.close');
-  close.setAttribute('aria-label', t('action.close'));
-  close.addEventListener('click', (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    box.remove();
-  });
-  head.append(title, close);
-  const bodyEl = document.createElement('div');
-  bodyEl.className = 'omx-translation-body';
-  bodyEl.textContent = t('action.translating');
-  box.append(head, bodyEl);
-  const bar = actionBarOf(article);
-  if (bar?.parentElement) bar.parentElement.insertBefore(box, bar);
-  else article.appendChild(box);
-  try {
-    bodyEl.textContent = await translateText(text);
-  } catch (err) {
-    console.error('[Oh My X] translate failed', err);
-    bodyEl.textContent = t('action.translateFailed');
-    toast(t('action.translateFailed'));
-  }
-}
-
 function inject(article: HTMLElement): void {
   const settings = getSettings();
   // Action bar via .x-engagement-button (new DOM); a video post's
@@ -225,9 +132,6 @@ function inject(article: HTMLElement): void {
     bar.appendChild(saveBtn);
     bar.appendChild(makeButton('data-omx-copytext', '⧉', t('action.copyText'), () => copyToClipboard(articleMeta(article).text, 'text')));
     bar.appendChild(makeButton('data-omx-copylink', '🔗', t('action.copyLink'), () => copyToClipboard(articleMeta(article).url, 'link')));
-    bar.appendChild(
-      makeButton('data-omx-translate', '译', t('action.translate'), () => void toggleTranslation(article)),
-    );
   }
   // Download only where there is media to download; text-only
   // posts keep the screenshot button but not a dead download one.

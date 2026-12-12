@@ -722,39 +722,6 @@ const BASE_CSS = `
 .omx-inline-btn:hover { color: var(--omx-accent, #f0a04b); background: rgba(127, 127, 127, .16); transform: scale(1.02); }
 
 .omx-load-more { display: block; width: 100%; margin-top: 10px; }
-.omx-translation {
-  margin: 8px 0 4px;
-  padding: 8px 12px;
-  border-left: 3px solid var(--omx-accent, #f0a04b);
-  background: rgba(127, 127, 127, .1);
-  border-radius: 0 12px 12px 0;
-  font-size: 14px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.omx-translation-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: .06em;
-  text-transform: uppercase;
-  opacity: .65;
-  margin-bottom: 4px;
-}
-.omx-translation-close {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font-size: 15px;
-  line-height: 1;
-  padding: 2px 6px;
-  cursor: pointer;
-}
-
 @media (max-width: 700px) {
   .omx-panel { position: fixed; inset: 8px; width: auto; max-height: none; bottom: 8px; }
   .omx-lb-img { max-width: 100vw; max-height: 100vh; }

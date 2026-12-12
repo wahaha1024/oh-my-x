@@ -1118,47 +1118,6 @@ test('copy text and copy link toasts are distinguishable', async () => {
   assert.ok(toasts.includes('已复制链接'), `toasts: ${toasts}`);
 });
 
-test('translate renders in place, no external tab', async () => {
-  const dom = makeDom(postFixture());
-  const { window } = dom;
-  let opened = 0;
-  window.open = () => { opened += 1; return null; };
-  let request = null;
-  window.GM_xmlhttpRequest = (details) => {
-    request = details;
-    setTimeout(() => details.onload({
-      status: 200,
-      responseText: JSON.stringify([[['你好世界', 'hello world', null, null, 1]], null, 'en']),
-    }), 0);
-    return { abort() {} };
-  };
-  window.fetch = async (url, init) => {
-    request = { method: init?.method, url: String(url), data: String(init?.body || '') };
-    return { ok: true, status: 200, text: async () => JSON.stringify([[['你好世界', 'hello world', null, null, 1]], null, 'en']) };
-  };
-  window.eval(bundle);
-  const doc = window.document;
-  for (let i = 0; i < 50 && !doc.querySelector('[data-omx-translate]'); i++) await wait(40);
-  for (let i = 0; i < 25 && !request; i++) {
-    if (!doc.querySelector('.omx-translation')) {
-      doc.querySelector('[data-omx-translate]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-    }
-    await wait(120);
-  }
-  await wait(80);
-  assert.equal(opened, 0, 'must not open an external tab');
-  assert.ok(request, `no translate request; opened=${opened} box=${doc.querySelector('.omx-translation')?.outerHTML?.slice(0, 300)} btn=${!!doc.querySelector('[data-omx-translate]')}`);
-  assert.equal(request.method, 'POST');
-  assert.ok(!request.url.includes('hello'), 'post text must not ride in the URL');
-  assert.match(request.data, /q=hello/);
-  const box = doc.querySelector('.omx-translation-body');
-  assert.equal(box?.textContent, '你好世界');
-  // Toggle off.
-  doc.querySelector('[data-omx-translate]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  await wait(30);
-  assert.equal(doc.querySelector('.omx-translation'), null);
-});
-
 test('records paginate at 50, load more, unmount on panel close, per-item delete', async () => {
   const dom = makeDom(postFixture());
   const { window } = dom;

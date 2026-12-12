@@ -53,7 +53,7 @@ const BASE_CSS = `
   position: fixed;
   z-index: 2147483000;
   right: 18px;
-  top: 18px;
+  top: 76px;
   font-family: var(--omx-font);
   font-size: 13px;
   line-height: 1.5;
@@ -62,11 +62,11 @@ const BASE_CSS = `
 }
 
 #${ROOT_ID}[data-theme="light"] {
-  --omx-bg: #f7f7f4;
+  --omx-bg: #f5f5f5;
   --omx-surface: #ffffff;
-  --omx-surface-2: #f0f0ec;
-  --omx-line: #e2e1dc;
-  --omx-line-strong: #cfcec8;
+  --omx-surface-2: #f0f0f0;
+  --omx-line: #e3e3e3;
+  --omx-line-strong: #cfcfcf;
   --omx-text: #1b1b19;
   --omx-muted: #66665f;
   --omx-faint: #8a8a82;
@@ -75,8 +75,11 @@ const BASE_CSS = `
   --omx-ok: #2f7d52;
   --omx-warn: #9a6b12;
   --omx-danger: #b3362f;
-  --omx-glass-bg: rgba(255, 255, 255, .88);
-  --omx-glass-bg-soft: rgba(255, 255, 255, .72);
+  --omx-glass-bg: rgba(255, 255, 255, .92);
+  --omx-glass-bg-soft: rgba(255, 255, 255, .78);
+  /* saturate(1.5) amplified green timeline content through the
+     light glass (read as a green tint with eye-care off). */
+  --omx-glass-blur: blur(10.25px) saturate(1.05);
   --omx-glass-btn: rgba(255, 255, 255, .25);
   --omx-glass-border: rgba(0, 0, 0, .15);
   --omx-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .65);
@@ -664,7 +667,10 @@ const BASE_CSS = `
 .omx-toast {
   position: fixed;
   right: 18px;
-  bottom: 74px;
+  /* Above the back-to-top button (bottom:150px) and X's chat
+     button, which the old bottom:74px overlapped. */
+  bottom: 204px;
+  max-width: min(420px, calc(100vw - 36px));
   background: var(--omx-glass-bg);
   -webkit-backdrop-filter: var(--omx-glass-blur);
   backdrop-filter: var(--omx-glass-blur);
@@ -715,6 +721,40 @@ const BASE_CSS = `
 .omx-inline-btn { border-radius: 9999px; transition: transform .22s var(--omx-glass-ease), color .22s var(--omx-glass-ease), background .22s var(--omx-glass-ease); }
 .omx-inline-btn:hover { color: var(--omx-accent, #f0a04b); background: rgba(127, 127, 127, .16); transform: scale(1.02); }
 
+.omx-load-more { display: block; width: 100%; margin-top: 10px; }
+.omx-translation {
+  margin: 8px 0 4px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--omx-accent, #f0a04b);
+  background: rgba(127, 127, 127, .1);
+  border-radius: 0 12px 12px 0;
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.omx-translation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  opacity: .65;
+  margin-bottom: 4px;
+}
+.omx-translation-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
 @media (max-width: 700px) {
   .omx-panel { position: fixed; inset: 8px; width: auto; max-height: none; bottom: 8px; }
   .omx-lb-img { max-width: 100vw; max-height: 100vh; }
@@ -738,10 +778,44 @@ export function installStyles(): void {
   (document.head || document.documentElement).appendChild(style);
 }
 
+/**
+ * X's own theme, from its page background. X dark/dim paint the
+ * body near-black, light paints it white — independent of the OS
+ * colour scheme, which is what the panel used to follow (auto
+ * panel stayed light over a dark X when the OS was light).
+ * Returns the theme plus a solid-ish CSS background in X's colour
+ * for the sticky tab bar.
+ */
+export function detectXTheme(): { theme: 'dark' | 'light'; cssBackground: string } | null {
+  try {
+    for (const el of [document.body, document.documentElement]) {
+      if (!el) continue;
+      const bg = getComputedStyle(el).backgroundColor || '';
+      const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)/);
+      if (!m) continue;
+      const alpha = m[4] === undefined ? 1 : parseFloat(m[4]);
+      if (alpha < 0.5) continue;
+      const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+      const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+      return {
+        theme: luminance < 0.4 ? 'dark' : 'light',
+        cssBackground: `rgba(${r}, ${g}, ${b}, .88)`,
+      };
+    }
+  } catch {
+    /* computed style unavailable; caller falls back */
+  }
+  return null;
+}
+
 export function resolveTheme(mode: ThemeMode): 'dark' | 'light' {
   if (mode === 'dark') return 'dark';
   if (mode === 'light') return 'light';
-  return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  // Auto follows X itself first, OS scheme only as fallback.
+  return (
+    detectXTheme()?.theme ??
+    (window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+  );
 }
 
 export function applyLayout(layout: LayoutSettings): void {
@@ -818,10 +892,27 @@ export function applyLayout(layout: LayoutSettings): void {
       layout.align === 'center'
         ? 'justify-content: center !important;'
         : 'justify-content: space-between !important;';
-  } else {
-    // Both side columns shown: tracks sum to 100, no slack, so
-    // centerFill on/off makes no difference here.
+  } else if (centerFill) {
+    // Both side columns shown, centre fill on: centre/right split
+    // the inner container by share, so the centre absorbs any
+    // slack if the stored percentages do not sum to 100.
     gridInnerColumns = `${pct(innerCenterShare)} ${pct(innerRightShare)}`;
+  } else {
+    // Centre fill off: centre and right keep their exact viewport
+    // percentages (converted to inner-container percentages). When
+    // the three percentages sum to 100 there is no slack and this
+    // matches the fill-on geometry; when they sum to less, the
+    // slack is placed by align instead of stretching the centre.
+    const innerWidth = 100 - layout.leftPct;
+    const centerShare = innerWidth > 0 ? (layout.centerPct / innerWidth) * 100 : 100;
+    const rightShare = innerWidth > 0 ? (layout.rightPct / innerWidth) * 100 : 0;
+    gridInnerColumns = `${pct(centerShare)} ${pct(rightShare)}`;
+    if (layout.centerPct + layout.rightPct < innerWidth - 0.001) {
+      gridInnerJustify =
+        layout.align === 'center'
+          ? 'justify-content: center !important;'
+          : 'justify-content: space-between !important;';
+    }
   }
   const css = `
     :root {
@@ -1033,27 +1124,61 @@ export function applyLayout(layout: LayoutSettings): void {
     [data-omx-layout-page]:has(> [data-omx-layout-root] > [data-omx-layout-inner] > aside) {
       max-width: none !important;
       width: 100% !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
     }
     [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) {
+      display: grid !important;
       max-width: none !important;
       width: 100% !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
       grid-template-columns: ${gridRootColumns} !important;
+      /* Any implicit track (e.g. from a native explicit placement
+         we failed to reset) must share space, never size to
+         content and push the timeline right. */
+      grid-auto-columns: minmax(0, 1fr) !important;
       justify-content: stretch !important;
     }
     [data-omx-layout-inner]:has(> aside) {
+      display: grid !important;
       grid-template-columns: ${gridInnerColumns} !important;
+      grid-auto-columns: minmax(0, 1fr) !important;
+      /* Explicit placement is load-bearing for the variants
+         (verified live 2026-12-12, Windows B): X's shell items
+         carry native grid-column placement (inner = column 2,
+         main/aside = columns 1/2). With the left rail hidden the
+         root has a single track, so a column-2 inner creates an
+         implicit content-sized track and leaves the 1fr track as
+         a huge left blank (centre at x=853 of 2071, aside/search
+         squeezed); fullWidth stuck the centre at the right edge
+         the same way. Pin every item to its track. */
+      grid-column: ${hideLeft ? '1' : '2'} !important;
+      grid-row: 1 !important;
       width: 100% !important;
+      max-width: none !important;
+      min-width: 0 !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
+      justify-self: stretch !important;
       ${gridInnerJustify}
     }
     /* Left rail wrapper: stretch into its track (native fixed
        256px). No nav width rule here — the nav fills the wrapper
        on its own (verified); the flex nav cap is flex-scoped. */
-    [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) > div:first-child {
-      ${hideLeft ? 'display: none !important;' : 'width: auto !important; justify-self: stretch !important;'}
+    [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) > div:first-child:not([data-omx-layout-inner]) {
+      grid-column: 1 !important;
+      grid-row: 1 !important;
+      min-width: 0 !important;
+      ${hideLeft ? 'display: none !important;' : 'width: auto !important; max-width: none !important; justify-self: stretch !important;'}
     }
     [data-omx-layout-inner]:has(> aside) > main {
+      grid-column: 1 !important;
+      grid-row: 1 !important;
+      box-sizing: border-box !important;
       max-width: none !important;
       width: 100% !important;
+      min-width: 0 !important;
       margin-left: 0 !important;
       margin-right: 0 !important;
       justify-self: stretch !important;
@@ -1073,11 +1198,24 @@ export function applyLayout(layout: LayoutSettings): void {
       max-width: none !important;
     }
     [data-omx-layout-inner]:has(> aside) > aside {
+      grid-column: 2 !important;
+      grid-row: 1 !important;
+      min-width: 0 !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
       ${
         hideSidebar
           ? 'display: none !important;'
           : 'max-width: none !important; width: auto !important; justify-self: stretch !important;'
       }
+    }
+    /* Aside descendants keep native fixed widths (search box etc.);
+       stretch the top chain so the sidebar fills its track instead
+       of squeezing to content when tracks change. */
+    [data-omx-layout-inner]:has(> aside) > aside > div {
+      width: 100% !important;
+      max-width: none !important;
+      min-width: 0 !important;
     }
 
     /* Full-width media: photos fill the (possibly wide) post column. */
@@ -1085,8 +1223,11 @@ export function applyLayout(layout: LayoutSettings): void {
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
     html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
     html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) { width: 100% !important; }
-    /* New DOM frames are tagged .omx-media-frame by mediaFrames.ts. */
-    html[data-omx-full-media="1"] .omx-media-frame { max-width: 100% !important; }
+    /* New DOM frames are tagged .omx-media-frame by mediaFrames.ts;
+       outer aspect shells above the first overflow-hidden layer are
+       .omx-media-shell (the outermost shell is the frame). */
+    html[data-omx-full-media="1"] .omx-media-frame,
+    html[data-omx-full-media="1"] .omx-media-shell { max-width: 100% !important; }
 
     /* Media size: the photo block takes a share of the post column
        (--omx-image-scale, default 0.5) instead of the full width, so
@@ -1115,6 +1256,17 @@ export function applyLayout(layout: LayoutSettings): void {
     .omx-media-frame:not(.omx-multi-photo) {
       max-width: min(calc(var(--omx-image-scale) * 100%), 100%) !important;
       margin-inline: auto !important;
+    }
+    /* The width scale applies once, at the outermost frame. A frame
+       nested inside a shell (carousel slide, grid cell, popup clone
+       of an already-tagged post) must fill its shell instead of
+       compounding the percentage a second time. Shells themselves
+       only get the height cap below: capping every shell's width
+       would compound the same way. With imageScale >= 1 the frame
+       rule above is max-width:100%, i.e. uncapped media is left at
+       its natural full-column size. */
+    .omx-media-shell .omx-media-frame {
+      max-width: 100% !important;
     }
     /* The direct parent of the photo no longer sets the width (it used
        to, and that is what cropped the sides); it just fills the frame.
@@ -1145,7 +1297,8 @@ export function applyLayout(layout: LayoutSettings): void {
        whole photo shows inside the capped frame instead of the
        sides/top being cropped. Avatars (/profile_images/) and
        card images (/card_img/) are not matched. */
-    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"] {
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/card_img/"] {
       object-fit: contain !important;
     }
     /* The photo container must not paint its own background: with
@@ -1158,7 +1311,8 @@ export function applyLayout(layout: LayoutSettings): void {
     :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     [data-testid="tweetPhoto"],
     div:has(> [data-testid="tweetPhoto"]),
-    .omx-media-frame {
+    .omx-media-frame,
+    .omx-media-shell {
       background-color: transparent !important;
     }
     /* Max photo height: a photo taller than this share of the viewport
@@ -1172,16 +1326,27 @@ export function applyLayout(layout: LayoutSettings): void {
     :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     [data-testid="tweetPhoto"],
     .omx-media-frame,
+    .omx-media-shell,
     .omx-media-cap {
       max-height: var(--omx-image-max-height, 50vh) !important;
     }
+    /* Outer aspect shells (video container, carousel absolute
+       layer and its positioned parent, link-card / article-cover
+       box) reserve height from their full-column width via
+       aspect-ratio or inset-0 stretching; the max-height cap above
+       is what makes that reserved box follow the capped frame
+       instead of leaving a blank slab under the media. An absolute
+       shell with top/bottom pinned is over-constrained once
+       max-height binds, so it caps at the top of its parent. */
     /* Cap the media element itself too: in the new DOM the img fills
        its h-full wrapper chain, so capping the chain +
        object-fit:contain letterboxes the full photo inside the
        capped box instead of cropping it; a static img is capped
        directly. Video posters/players get the same height cap. */
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"],
-    .omx-media-frame video {
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/card_img/"],
+    .omx-media-frame video,
+    .omx-media-shell video {
       max-height: var(--omx-image-max-height, 50vh) !important;
       object-fit: contain !important;
     }

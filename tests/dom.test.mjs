@@ -6,7 +6,7 @@ import { indexedDB } from 'fake-indexeddb';
 
 const bundle = await readFile(new URL('../dist/oh-my-x.user.js', import.meta.url), 'utf8');
 
-function makeDom(bodyHtml) {
+function makeDom(bodyHtml, seedSettings) {
   const dom = new JSDOM(
     `<!doctype html><html><head></head><body>
       ${bodyHtml ?? `<main>
@@ -21,8 +21,10 @@ function makeDom(bodyHtml) {
   );
   const { window } = dom;
   const store = new Map();
+  if (seedSettings) store.set('ohmyx.settings.v1', seedSettings);
   window.GM_getValue = (key, fallback) => (store.has(key) ? store.get(key) : fallback);
   window.GM_setValue = (key, value) => store.set(key, value);
+  window.__gmStore = store;
   window.GM_addStyle = (css) => {
     const style = window.document.createElement('style');
     style.textContent = css;
@@ -53,8 +55,9 @@ test('bundle boots and mounts the badge and panel', async () => {
   root.querySelector('.omx-badge').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   assert.equal(root.querySelector('.omx-panel').hidden, false);
 
-  // Inline buttons should be injected into the tweet action bar.
-  assert.ok(window.document.querySelector('[data-omx-download]'), 'download button should exist');
+  // Inline buttons: screenshot always; download only with media
+  // (this fixture is text-only, so no download button).
+  assert.equal(window.document.querySelector('[data-omx-download]'), null, 'text-only post: no download button');
   assert.ok(window.document.querySelector('[data-omx-shot]'), 'screenshot button should exist');
 });
 
@@ -517,4 +520,820 @@ test('popup quoted article card falls back to TweetDetail quoted_status', async 
   const navigations = captureCardNavigation(window, popup);
   title.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
   assert.deepEqual(navigations, ['https://x.com/bob/status/222']);
+});
+
+test('media shells: outer aspect containers are capped, cards are not', async () => {
+  const post = (id, inner) => `
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/${id}"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">post ${id}</div>
+      <div class="stale-tag omx-media-frame omx-media-cap omx-media-shell">reused node</div>
+      ${inner}
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>`;
+  const dom = makeDom(`<main>
+    ${post(201, `<div class="flex flex-col">
+      <div class="video-outer group relative w-full overflow-hidden rounded-md">
+        <div class="video-inner relative overflow-hidden w-full">
+          <div role="group"><div class="relative isolate flex aspect-video h-full">
+            <video src="https://video.twimg.com/v.mp4"></video>
+          </div></div>
+        </div>
+      </div>
+    </div>`)}
+    ${post(202, `<div class="flex flex-col">
+      <div class="carousel-parent relative w-full">
+        <div class="carousel-absolute absolute inset-0 overflow-hidden">
+          <div class="carousel-track flex h-full w-full">
+            <div class="relative overflow-hidden"><img src="https://pbs.twimg.com/media/a.jpg"></div>
+            <div class="relative overflow-hidden"><img src="https://pbs.twimg.com/media/b.jpg"></div>
+          </div>
+        </div>
+      </div>
+    </div>`)}
+    ${post(203, `<div class="flex flex-col">
+      <a class="link-card flex flex-col" href="https://example.com/story">
+        <div class="card-cover relative overflow-hidden aspect-video">
+          <img src="https://pbs.twimg.com/card_img/123.jpg">
+        </div>
+        <div>A long link card title that keeps going with an excerpt below it</div>
+      </a>
+    </div>`)}
+    ${post(204, `<div class="flex flex-col">
+      <div class="article-card flex flex-col">
+        <div class="article-cover-shell relative overflow-hidden aspect-video">
+          <div data-testid="article-cover-image" role="img" aria-label="文章"></div>
+        </div>
+        <div>Article title</div>
+        <div>A long article excerpt that keeps going well past sixty characters here</div>
+      </div>
+    </div>`)}
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const doc = window.document;
+  const has = (sel, cls) => doc.querySelector(sel)?.classList.contains(cls);
+
+  // Video: the OUTER aspect container is the frame + shell, so its
+  // reserved height follows the cap instead of leaving blank.
+  assert.equal(has('.video-outer', 'omx-media-frame'), true);
+  assert.equal(has('.video-outer', 'omx-media-shell'), true);
+  assert.equal(has('.video-outer', 'omx-media-cap'), true);
+  assert.equal(has('.video-inner', 'omx-media-cap'), true);
+  assert.equal(has('.video-inner', 'omx-media-frame'), false);
+
+  // Carousel: absolute layer and its positioned parent are shells;
+  // the parent is the (multi) frame, height-capped but not narrowed.
+  assert.equal(has('.carousel-parent', 'omx-media-frame'), true);
+  assert.equal(has('.carousel-parent', 'omx-media-shell'), true);
+  assert.equal(has('.carousel-parent', 'omx-multi-photo'), true);
+  assert.equal(has('.carousel-absolute', 'omx-media-shell'), true);
+  assert.equal(has('.carousel-absolute', 'omx-media-cap'), true);
+
+  // Link card / article cover: only the cover box is the frame;
+  // the card holding title/excerpt text is never capped.
+  assert.equal(has('.card-cover', 'omx-media-frame'), true);
+  assert.equal(has('.link-card', 'omx-media-frame'), false);
+  assert.equal(has('.link-card', 'omx-media-cap'), false);
+  assert.equal(has('.article-cover-shell', 'omx-media-frame'), true);
+  assert.equal(has('.article-card', 'omx-media-frame'), false);
+  assert.equal(has('.article-card', 'omx-media-cap'), false);
+
+  // Stale tags on React-reused nodes are cleaned up.
+  assert.equal(has('.stale-tag', 'omx-media-frame'), false);
+  assert.equal(has('.stale-tag', 'omx-media-cap'), false);
+  assert.equal(has('.stale-tag', 'omx-media-shell'), false);
+
+  // Post roots themselves are never frames.
+  for (const el of doc.querySelectorAll('[role="article"]')) {
+    assert.equal(el.classList.contains('omx-media-frame'), false);
+  }
+});
+
+function tweetResult(id, author, text, legacyExtra = {}) {
+  return {
+    rest_id: id,
+    core: { user_results: { result: { core: { screen_name: author, name: author } } } },
+    legacy: { full_text: text, ...legacyExtra },
+  };
+}
+
+function detailPayload(entries, instructionType = 'TimelineAddEntries') {
+  return {
+    data: {
+      threaded_conversation_with_injections_v2: {
+        instructions: [{ type: instructionType, entries }],
+      },
+    },
+  };
+}
+
+function tweetEntry(id, result, entryId = `tweet-${id}`) {
+  return { entryId, content: { itemContent: { tweet_results: { result } } } };
+}
+
+async function openPopupWithFetch(graphqlHandler) {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">main text</div>
+      <div role="group" aria-label="9 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.document.cookie = 'ct0=test-token';
+  const graphqlUrls = [];
+  window.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/i/web/status/')) return { ok: false, status: 404, text: async () => '' };
+    if (u.includes('placeholder.json')) {
+      return { ok: true, json: async () => ({ TweetDetail: { queryId: 'qid123' } }) };
+    }
+    if (u.includes('/graphql/')) {
+      graphqlUrls.push(u);
+      const payload = graphqlHandler(u, graphqlUrls.length);
+      return { ok: true, status: 200, json: async () => payload };
+    }
+    throw new Error('unexpected fetch ' + u);
+  };
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 50));
+  const doc = window.document;
+  doc.querySelector('main div[dir="auto"]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup should open');
+  return { window, doc, popup, graphqlUrls };
+}
+
+test('comments: module instructions and pin entry shapes parse', async () => {
+  const payload = {
+    data: {
+      threaded_conversation_with_injections_v2: {
+        instructions: [
+          {
+            type: 'TimelinePinEntry',
+            entry: tweetEntry('111', tweetResult('111', 'alice', 'main text')),
+          },
+          {
+            type: 'TimelineAddToModule',
+            entries: [
+              {
+                entryId: 'conversationthread-333',
+                content: {
+                  items: [
+                    { item: { itemContent: { tweet_results: { result: tweetResult('333', 'carol', 'module reply') } } } },
+                  ],
+                },
+              },
+              {
+                entryId: 'cursor-bottom-abc',
+                content: { entryType: 'TimelineTimelineCursor', cursorType: 'Bottom', value: 'CUR1' },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  const { popup } = await openPopupWithFetch(() => payload);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.match(popup.textContent, /module reply/);
+  assert.ok(popup.querySelector('.omx-tp-comments-more'), 'load more should show');
+  assert.doesNotMatch(popup.textContent, /暂无评论/);
+});
+
+test('comments: focal absent still yields replies, ancestors dropped', async () => {
+  const payload = detailPayload([
+    tweetEntry('100', tweetResult('100', 'zoe', 'ancestor post')),
+    {
+      entryId: 'conversationthread-333',
+      content: {
+        items: [
+          { item: { itemContent: { tweet_results: { result: tweetResult('333', 'carol', 'direct reply', { in_reply_to_status_id_str: '111' }) } } } },
+          { item: { itemContent: { tweet_results: { result: tweetResult('444', 'dan', 'nested reply', { in_reply_to_status_id_str: '333' }) } } } },
+        ],
+      },
+    },
+  ]);
+  const { popup } = await openPopupWithFetch(() => payload);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.match(popup.textContent, /direct reply/);
+  assert.match(popup.textContent, /nested reply/);
+  assert.doesNotMatch(popup.querySelector('.omx-tp-comments').textContent, /ancestor post/);
+});
+
+test('comments: GraphQL error retries next queryId source, not empty', async () => {
+  const good = detailPayload([
+    tweetEntry('111', tweetResult('111', 'alice', 'main text')),
+    tweetEntry('333', tweetResult('333', 'carol', 'recovered reply')),
+  ]);
+  const { popup, graphqlUrls } = await openPopupWithFetch((url) =>
+    url.includes('/qid123/')
+      ? { errors: [{ message: 'stale query' }], data: null }
+      : good,
+  );
+  await new Promise((r) => setTimeout(r, 250));
+  assert.ok(graphqlUrls.length >= 2, 'should retry with another queryId');
+  assert.match(popup.textContent, /recovered reply/);
+  assert.doesNotMatch(popup.textContent, /暂无评论/);
+});
+
+test('comments: total failure shows retry, retry recovers, never empty', async () => {
+  let fail = true;
+  const good = detailPayload([
+    tweetEntry('111', tweetResult('111', 'alice', 'main text')),
+    tweetEntry('333', tweetResult('333', 'carol', 'after retry reply')),
+  ]);
+  const { window, popup } = await openPopupWithFetch(() =>
+    fail ? { errors: [{ message: 'boom' }], data: null } : good,
+  );
+  await new Promise((r) => setTimeout(r, 250));
+  assert.doesNotMatch(popup.textContent, /暂无评论/);
+  assert.match(popup.textContent, /评论加载失败/);
+  const retryBtn = popup.querySelector('.omx-tp-comments-retry');
+  assert.ok(retryBtn, 'retry button should show');
+  assert.ok(popup.querySelector('.omx-tp-comments-open'), 'open-in-X fallback should show');
+  fail = false;
+  retryBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 250));
+  assert.match(popup.textContent, /after retry reply/);
+});
+
+test('comments: genuine zero replies shows empty without retry', async () => {
+  const payload = detailPayload([
+    tweetEntry('111', tweetResult('111', 'alice', 'main text')),
+  ]);
+  const { popup } = await openPopupWithFetch(() => payload);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.match(popup.textContent, /暂无评论/);
+  assert.equal(popup.querySelector('.omx-tp-comments-retry'), null);
+});
+
+test('comments: load-more failure is visible and retryable', async () => {
+  let failCursor = true;
+  const page1 = detailPayload([
+    tweetEntry('111', tweetResult('111', 'alice', 'main text')),
+    tweetEntry('333', tweetResult('333', 'carol', 'first reply')),
+    {
+      entryId: 'cursor-bottom-abc',
+      content: { entryType: 'TimelineTimelineCursor', cursorType: 'Bottom', value: 'CUR1' },
+    },
+  ]);
+  const page2 = detailPayload([
+    tweetEntry('444', tweetResult('444', 'dan', 'second page reply', { in_reply_to_status_id_str: '333' })),
+  ]);
+  const { window, popup } = await openPopupWithFetch((url) => {
+    const isCursor = decodeURIComponent(url).includes('CUR1');
+    if (!isCursor) return page1;
+    return failCursor ? { errors: [{ message: 'boom' }], data: null } : page2;
+  });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.match(popup.textContent, /first reply/);
+  const moreBtn = [...popup.querySelectorAll('.omx-tp-comments-more')]
+    .find((b) => b.textContent.includes('加载更多'));
+  assert.ok(moreBtn, 'load more button should show');
+  moreBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 300));
+  const comments = popup.querySelector('.omx-tp-comments');
+  assert.match(comments.textContent, /评论加载失败/);
+  const retryBtn = popup.querySelector('.omx-tp-comments-retry');
+  assert.ok(retryBtn && retryBtn.isConnected, 'retry should be in the DOM');
+  failCursor = false;
+  retryBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.match(popup.textContent, /second page reply/);
+});
+
+// ---- 0.9.27 comprehensive-verification FAILs (Windows B grid DOM) ----
+
+const gridShell = `<div class="page"><div class="root">
+  <div class="left"><nav aria-label="主要"><a href="/home"><div><span>主页</span></div></a></nav></div>
+  <div class="inner"><main><div>timeline</div></main><aside><div>search</div></aside></div>
+</div></div>`;
+
+async function layoutCssFor(layoutPatch) {
+  const dom = makeDom(gridShell, {
+    layout: {
+      enabled: true, leftPct: 16, centerPct: 68, rightPct: 16,
+      hideLeft: false, hideSidebar: false, fullWidth: false,
+      centerFill: true, align: 'left', rightGap: 16,
+      imageScale: 0.5, imageMaxHeight: 50, navDensity: 'default',
+      ...layoutPatch,
+    },
+  });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const css = window.document.getElementById('omx-layout-style')?.textContent || '';
+  const doc = window.document;
+  return {
+    css,
+    innerTagged: !!doc.querySelector('.inner[data-omx-layout-inner]'),
+    rootTagged: !!doc.querySelector('.root[data-omx-layout-root]'),
+  };
+}
+
+test('grid layout variants pin explicit grid placement', async () => {
+  // hideLeft: single root track, inner pinned to column 1 (a native
+  // column-2 placement would create an implicit track + left blank),
+  // inner split 1fr / rightPct with centre fill on.
+  const hideLeft = await layoutCssFor({ hideLeft: true });
+  assert.equal(hideLeft.innerTagged, true);
+  assert.equal(hideLeft.rootTagged, true);
+  assert.match(hideLeft.css, /grid-template-columns: minmax\(0, 1fr\) !important/);
+  assert.match(hideLeft.css, /grid-template-columns: minmax\(0, 1fr\) 16% !important/);
+  assert.match(hideLeft.css, /\[data-omx-layout-inner\]:has\(> aside\) \{[^}]*grid-column: 1 !important/);
+  assert.match(hideLeft.css, /> main \{[^}]*grid-column: 1 !important/);
+  assert.match(hideLeft.css, /> aside \{[^}]*grid-column: 2 !important/);
+
+  // hideLeft + centre fill off: exact centre/right percentages with
+  // slack placed by align, inner still column 1.
+  const noFill = await layoutCssFor({ hideLeft: true, centerFill: false });
+  assert.match(noFill.css, /grid-template-columns: 68% 16% !important/);
+  assert.match(noFill.css, /justify-content: space-between !important/);
+  assert.match(noFill.css, /\[data-omx-layout-inner\]:has\(> aside\) \{[^}]*grid-column: 1 !important/);
+
+  // fullWidth: both hidden, single inner track, main full width
+  // with 16px padding, inner column 1.
+  const full = await layoutCssFor({ fullWidth: true });
+  assert.match(full.css, /grid-template-columns: minmax\(0, 1fr\) !important/);
+  assert.match(full.css, /\[data-omx-layout-inner\]:has\(> aside\) \{[^}]*grid-column: 1 !important/);
+  assert.match(full.css, /padding-left: 16px !important; padding-right: 16px !important/);
+  assert.match(full.css, /> aside \{[^}]*display: none !important/);
+
+  // Normal three columns: inner column 2, shares of inner width.
+  const normal = await layoutCssFor({});
+  assert.match(normal.css, /grid-template-columns: 16% 84% !important/);
+  assert.match(normal.css, /\[data-omx-layout-inner\]:has\(> aside\) \{[^}]*grid-column: 2 !important/);
+});
+
+test('download: card image collected, failure opens original with terminal toast', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">link card post</div>
+      <a href="https://example.com/story">
+        <img src="https://pbs.twimg.com/card_img/123.jpg?format=jpg&name=small">
+        <div>Story title</div>
+      </a>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const opened = [];
+  window.open = (url) => { opened.push(url); return {}; };
+  // GM_download fails immediately (proxy/CORS): must fall back to
+  // opening the original and end with a failure toast, not silence.
+  window.GM_download = ({ onerror }) => { setTimeout(() => onerror(new Error('boom')), 0); };
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  doc.querySelector('[data-omx-download]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(opened.length, 1, 'card image original should open as fallback');
+  assert.match(opened[0], /card_img\/123\.jpg/);
+  const toasts = [...doc.querySelectorAll('.omx-toast')].map((el) => el.textContent).join(' | ');
+  assert.match(toasts, /下载失败 1 个/);
+  assert.match(toasts, /boom/);
+});
+
+test('download: GM_download success ends with done toast', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">photo post</div>
+      <img src="https://pbs.twimg.com/media/abc.jpg">
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const jobs = [];
+  window.GM_download = ({ url, name, onload }) => { jobs.push({ url, name }); setTimeout(onload, 0); };
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  doc.querySelector('[data-omx-download]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(jobs.length, 1);
+  assert.match(jobs[0].url, /media\/abc\.jpg/);
+  const toasts = [...doc.querySelectorAll('.omx-toast')].map((el) => el.textContent).join(' | ');
+  assert.match(toasts, /已下载 1 个媒体/);
+});
+
+test('promoted: label with timestamp and deep label hide, body mention stays', async () => {
+  const post = (id, head, body) => `
+    <li><div role="article"><article role="none">
+      <div>${head}</div>
+      <div dir="auto" class="text-body font-normal">${body}</div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div></li>`;
+  const dom = makeDom(`<main><ul>
+    ${post(301, `<a href="/ibkr"><span>IBKR</span></a>
+      <a href="/ibkr/status/301"><time>2h</time></a><span>广告</span>`, 'trade now')}
+    ${post(302, `<a href="/grok"><span>Grok</span></a>
+      <a href="/grok/status/302"><time>3h</time></a>`, 'ask anything')}
+    ${post(303, `<a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/303"><time>1h</time></a>`, '这条不是广告，只是聊聊广告行业')}
+  </ul></main>`);
+  const { window } = dom;
+  // Deep label: pad the Grok post with many leaves before the label
+  // (the old scan only looked at the first 60 candidates).
+  const grokHead = window.document.querySelectorAll('li')[1].querySelector('article > div');
+  for (let i = 0; i < 80; i++) {
+    const s = window.document.createElement('span');
+    s.textContent = `filler${i}`;
+    grokHead.appendChild(s);
+  }
+  const label = window.document.createElement('span');
+  label.textContent = 'Promoted';
+  grokHead.appendChild(label);
+
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 250));
+  const items = [...window.document.querySelectorAll('li')];
+  assert.equal(items[0].style.display, 'none', 'promoted with timestamp should hide');
+  assert.equal(items[1].style.display, 'none', 'promoted with deep label should hide');
+  assert.notEqual(items[2].style.display, 'none', 'body mention must stay visible');
+});
+
+test('image click opens lightbox only, not popup', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">photo post</div>
+      <div class="flex flex-col"><div class="relative overflow-hidden">
+        <a class="block h-full w-full" href="/alice/status/111/photo/1">
+          <img src="https://pbs.twimg.com/media/abc.jpg">
+        </a>
+        <div class="media-overlay"></div>
+      </div></div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  // Click the overlay element inside the frame (not the img itself).
+  doc.querySelector('.media-overlay')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const lightbox = doc.querySelector('.omx-lightbox');
+  assert.ok(lightbox && !lightbox.hidden, 'lightbox should open');
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(!popup || popup.hidden, 'popup must not open on media click');
+});
+
+test('popup article card: grid-DOM badge leaf and cover img alt mark the card', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">main text</div>
+      <div class="article-card">
+        <img alt="文章封面" src="https://pbs.twimg.com/media/cover.jpg">
+        <span>文章</span>
+        <div class="article-title">大V黑匣子</div>
+        <div>excerpt text here</div>
+      </div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  doc.querySelector('main div[dir="auto"]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup should open');
+  const title = popup.querySelector('.article-title');
+  assert.equal(
+    title.closest('[data-omx-article-url]')?.dataset.omxArticleUrl,
+    'https://x.com/alice/status/111',
+    'grid-DOM article card should be marked',
+  );
+});
+
+test('nav density CSS targets descendant links with explicit heights', async () => {
+  const dom = makeDom(`<div><nav aria-label="主要">
+    ${Array.from({ length: 6 }, (_, i) => `<div><a href="/x${i}"><div><span>导航${i}</span></div></a></div>`).join('')}
+  </nav></div>`, { layout: { navDensity: 'compact' } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  assert.equal(doc.documentElement.getAttribute('data-omx-nav'), 'compact');
+  assert.ok(doc.querySelector('nav.omx-main-nav'), 'main nav should be tagged');
+  const css = doc.getElementById('omx-tweaks-style')?.textContent || '';
+  assert.match(css, /nav\.omx-main-nav a,/);
+  assert.match(css, /--omx-nav-link-min-height: 36px/);
+  assert.match(css, /--omx-nav-link-min-height: 56px/);
+  assert.match(css, /min-height: var\(--omx-nav-link-min-height\) !important/);
+  assert.match(css, /font-size: var\(--omx-nav-label-size\) !important/);
+});
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function postFixture(extra = '') {
+  return `<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time datetime="2026-12-12T00:00:00Z">1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">hello world</div>
+      ${extra}
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+  </main>`;
+}
+
+test('download button only on posts with media', async () => {
+  const dom = makeDom(postFixture('<img src="https://pbs.twimg.com/media/abc.jpg">'));
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(60);
+  assert.ok(window.document.querySelector('[data-omx-download]'), 'image post gets download button');
+  assert.ok(window.document.querySelector('[data-omx-shot]'));
+});
+
+test('read-later toggles add/remove with distinct toasts', async () => {
+  const dom = makeDom(postFixture());
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(60);
+  const doc = window.document;
+  const btn = doc.querySelector('[data-omx-save]');
+  assert.ok(btn);
+  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(80);
+  assert.match(doc.querySelector('.omx-toast')?.textContent || '', /已加入稍后读/);
+  assert.equal(btn.dataset.active, 'true');
+  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(80);
+  const toasts = [...doc.querySelectorAll('.omx-toast')].map((el) => el.textContent);
+  assert.ok(toasts.some((x) => x.includes('已移除稍后读')), `toasts: ${toasts}`);
+  assert.equal(btn.dataset.active, 'false');
+});
+
+test('copy text and copy link toasts are distinguishable', async () => {
+  const dom = makeDom(postFixture());
+  const { window } = dom;
+  Object.defineProperty(window.navigator, 'clipboard', {
+    value: { writeText: async () => {} },
+    configurable: true,
+  });
+  window.eval(bundle);
+  await wait(60);
+  const doc = window.document;
+  doc.querySelector('[data-omx-copytext]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(30);
+  doc.querySelector('[data-omx-copylink]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(30);
+  const toasts = [...doc.querySelectorAll('.omx-toast')].map((el) => el.textContent);
+  assert.ok(toasts.includes('已复制文本'), `toasts: ${toasts}`);
+  assert.ok(toasts.includes('已复制链接'), `toasts: ${toasts}`);
+});
+
+test('translate renders in place, no external tab', async () => {
+  const dom = makeDom(postFixture());
+  const { window } = dom;
+  let opened = 0;
+  window.open = () => { opened += 1; return null; };
+  let request = null;
+  window.GM_xmlhttpRequest = (details) => {
+    request = details;
+    setTimeout(() => details.onload({
+      status: 200,
+      responseText: JSON.stringify([[['你好世界', 'hello world', null, null, 1]], null, 'en']),
+    }), 0);
+    return { abort() {} };
+  };
+  window.eval(bundle);
+  await wait(60);
+  const doc = window.document;
+  doc.querySelector('[data-omx-translate]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(80);
+  assert.equal(opened, 0, 'must not open an external tab');
+  assert.equal(request.method, 'POST');
+  assert.ok(!request.url.includes('hello'), 'post text must not ride in the URL');
+  assert.match(request.data, /q=hello/);
+  const box = doc.querySelector('.omx-translation-body');
+  assert.equal(box?.textContent, '你好世界');
+  // Toggle off.
+  doc.querySelector('[data-omx-translate]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(30);
+  assert.equal(doc.querySelector('.omx-translation'), null);
+});
+
+test('records paginate at 50, load more, unmount on panel close, per-item delete', async () => {
+  const dom = makeDom(postFixture());
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(60);
+  // Seed 120 records directly into the same IndexedDB.
+  await new Promise((resolve, reject) => {
+    const req = window.indexedDB.open('oh-my-x', 2);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction('posts', 'readwrite');
+      const store = tx.objectStore('posts');
+      for (let i = 0; i < 120; i++) {
+        store.put({
+          id: `pg-${i}`, author: 'Pager', handle: 'pager', text: `pageprobe ${i}`,
+          createdAt: Date.now(), capturedAt: Date.now() + i, source: 'home',
+          url: `https://x.com/pager/status/${i}`, media: [],
+          favorite: false, pinned: false, note: '',
+        });
+      }
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    };
+    req.onerror = () => reject(req.error);
+  });
+  const doc = window.document;
+  const root = doc.getElementById('omx-root');
+  // Closed panel must not carry the records DOM.
+  assert.equal(root.querySelectorAll('.omx-item').length, 0);
+  root.querySelector('.omx-badge').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(120);
+  assert.equal(root.querySelectorAll('.omx-item').length, 50, 'first page renders 50');
+  const more = root.querySelector('.omx-load-more');
+  assert.ok(more, 'load-more button exists');
+  more.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(60);
+  assert.equal(root.querySelectorAll('.omx-item').length, 100, 'second page appends 50');
+  // Search runs over full data, resets to first page.
+  const search = root.querySelector('.omx-input[type="search"]');
+  search.value = 'pageprobe 119';
+  search.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await wait(60);
+  assert.equal(root.querySelectorAll('.omx-item').length, 1);
+  // Per-item delete.
+  root.querySelector('[data-act="delete"]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(80);
+  assert.equal(root.querySelectorAll('.omx-item').length, 0, 'deleted record leaves the list');
+  // Close unmounts everything.
+  root.querySelector('.omx-badge').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(30);
+  assert.equal(root.querySelector('.omx-panel').hidden, true);
+  assert.equal(root.querySelectorAll('.omx-item').length, 0, 'records unmounted on close');
+  assert.equal(root.querySelector('.omx-body').innerHTML, '');
+});
+
+test('range labels snap to slider grid (content width / line height)', async () => {
+  const dom = makeDom(postFixture(), {
+    reading: { contentWidth: 405, contentFollowCenter: false, lineHeight: 1.69 },
+  });
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(60);
+  const doc = window.document;
+  const root = doc.getElementById('omx-root');
+  root.querySelector('.omx-badge').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(60);
+  [...root.querySelectorAll('.omx-tab')].find((b) => b.textContent === '设置')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(60);
+  const rowOf = (label) => [...root.querySelectorAll('.omx-row')]
+    .find((r) => r.querySelector('.omx-row-label')?.textContent === label);
+  const cw = rowOf('正文宽度');
+  assert.equal(cw.querySelector('input[type="range"]').value, '420');
+  assert.equal(cw.querySelector('.omx-range-value').textContent, '420px');
+  const lh = rowOf('行高');
+  assert.equal(lh.querySelector('input[type="range"]').value, '1.7');
+  assert.equal(lh.querySelector('.omx-range-value').textContent, '1.70');
+  // A11y names + settings search alias: 隐藏 finds 过滤黄推.
+  const hideLeft = [...root.querySelectorAll('input[type="checkbox"]')]
+    .find((i) => i.getAttribute('aria-label') === '隐藏左侧栏');
+  assert.ok(hideLeft, 'hide-left switch has aria-label');
+  const search = root.querySelector('.omx-tools input[type="search"]');
+  search.value = '隐藏';
+  search.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await wait(30);
+  const adultRow = rowOf('过滤黄推');
+  assert.notEqual(adultRow.style.display, 'none', 'search 隐藏 should surface 过滤黄推');
+  // Panel tab persisted.
+  assert.equal(window.__gmStore.get('ohmyx.panelTab'), 'settings');
+  // Quote three-state + layout editor undo exist.
+  const quoteSelect = [...root.querySelectorAll('select')]
+    .find((sel) => sel.getAttribute('aria-label') === '引用推文');
+  assert.deepEqual([...quoteSelect.options].map((o) => o.value), ['show', 'dim', 'hide']);
+  const undo = [...root.querySelectorAll('.omx-btn')].find((b) => b.textContent === '撤销修改');
+  assert.ok(undo, 'layout editor undo button exists');
+  undo.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+});
+
+test('panel theme follows X background, not OS scheme', async () => {
+  const dom = makeDom(postFixture());
+  const { window } = dom;
+  window.document.body.style.backgroundColor = 'rgb(0, 0, 0)';
+  window.matchMedia = () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} });
+  window.eval(bundle);
+  await wait(60);
+  assert.equal(window.document.getElementById('omx-root').dataset.theme, 'dark');
+  assert.equal(window.document.documentElement.dataset.omxXTheme, 'dark');
+});
+
+test('focus mode, quote dim, sticky bar and banner CSS present', async () => {
+  const dom = makeDom(postFixture(), {
+    reading: { focusMode: true },
+    filter: { quoteTweets: 'dim' },
+  });
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(60);
+  const doc = window.document;
+  assert.equal(doc.documentElement.getAttribute('data-omx-focus'), '1');
+  assert.equal(doc.documentElement.getAttribute('data-omx-quote'), 'dim');
+  const css = doc.getElementById('omx-tweaks-style')?.textContent || '';
+  assert.match(css, /data-omx-focus="1"\] main \{[^}]*max-width: min\(900px/);
+  assert.match(css, /data-omx-focus="1"\] header\[role="banner"\] \{ display: none/);
+  assert.match(css, /data-omx-quote="dim"\][^{]*\{[^}]*opacity: \.55/);
+  assert.match(css, /\[role="tablist"\][^{]*\{[^}]*--omx-x-bg/);
+  assert.match(css, /profile_banners[^}]*max-height: 220px/);
+  // Eye-care off: no tint overlay; badge sits below the search box;
+  // toast clears back-to-top/chat.
+  assert.equal(doc.getElementById('omx-eye-care-overlay'), null);
+  assert.equal(doc.getElementById('omx-root').style.top, '76px');
+  const baseCss = [...doc.querySelectorAll('style')].map((el) => el.textContent).join('\n');
+  assert.match(baseCss, /\.omx-toast \{[^}]*bottom: 204px/);
+});
+
+test('about tab has check-update button that reports newer version', async () => {
+  const dom = makeDom(postFixture());
+  const { window } = dom;
+  let openedUrl = '';
+  window.open = (url) => { openedUrl = url; return null; };
+  window.GM_xmlhttpRequest = (details) => {
+    setTimeout(() => details.onload({ status: 200, responseText: '// @version      9.9.9\n' }), 0);
+    return { abort() {} };
+  };
+  window.eval(bundle);
+  await wait(60);
+  const doc = window.document;
+  const root = doc.getElementById('omx-root');
+  root.querySelector('.omx-badge').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(60);
+  [...root.querySelectorAll('.omx-tab')].find((b) => b.textContent === '关于')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(60);
+  const btn = [...root.querySelectorAll('.omx-btn')].find((b) => b.textContent === '检查更新');
+  assert.ok(btn, 'check-update button exists');
+  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(60);
+  const toasts = [...doc.querySelectorAll('.omx-toast')].map((el) => el.textContent);
+  assert.ok(toasts.some((x) => x.includes('发现新版本 v9.9.9')), `toasts: ${toasts}`);
+  assert.match(openedUrl, /oh-my-x\.user\.js/);
+});
+
+test('detail focal post nested in thread container gets inline buttons', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div dir="auto" class="text-body font-normal">thread container</div>
+      <div role="article"><article role="none">
+        <div><a href="/alice/status/111"><time datetime="2026-12-12T00:00:00Z">1h</time></a></div>
+        <div dir="auto" class="text-body font-normal">focal post</div>
+        <div role="group" aria-label="1 回复"><button class="x-engagement-button">like</button></div>
+      </article></div>
+      <div role="article"><article role="none">
+        <div><a href="/bob/status/222"><time datetime="2026-12-12T00:00:00Z">1h</time></a></div>
+        <div dir="auto" class="text-body font-normal">reply post</div>
+        <div role="group" aria-label="1 回复"><button class="x-engagement-button">like</button></div>
+      </article></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(60);
+  const doc = window.document;
+  const bars = [...doc.querySelectorAll('[role="group"]')];
+  assert.equal(bars.length, 2);
+  for (const bar of bars) {
+    assert.equal(bar.querySelectorAll('[data-omx-save]').length, 1, 'each bar injected once');
+    assert.equal(bar.querySelectorAll('[data-omx-shot]').length, 1);
+  }
 });

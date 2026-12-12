@@ -14,27 +14,70 @@ const STYLE_ID = 'omx-tweaks-style';
 const CSS = `
   /* Nav density. Old shell: header[role=banner] nav. New shell:
      nav[aria-label] is the main nav (label is localised; cover the
-     common ones, the structural fallback is the first nav). */
-  html[data-omx-nav="comfortable"] header[role="banner"] nav > a,
-  html[data-omx-nav="comfortable"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
-  html[data-omx-nav="compact"] header[role="banner"] nav > a,
-  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
-  html[data-omx-nav="comfortable"] nav[aria-label="主要"] > a,
-  html[data-omx-nav="comfortable"] nav[aria-label="Primary"] > a,
-  html[data-omx-nav="compact"] nav[aria-label="主要"] > a,
-  html[data-omx-nav="compact"] nav[aria-label="Primary"] > a,
-  html[data-omx-nav="comfortable"] nav.omx-main-nav > a,
-  html[data-omx-nav="compact"] nav.omx-main-nav > a {
-    padding-top: 0 !important;
-    padding-bottom: 0 !important;
+     common ones, the structural fallback is the tagged
+     .omx-main-nav). The old rules only zeroed link padding and
+     set inner padding for compact, which changed nothing in the
+     grid DOM (verified live 2026-12-12: link height 48, label
+     56px wide in every density — links are not direct nav
+     children there and height comes from min-height/inner rows).
+     Now: descendant link selectors, explicit min-height +
+     padding on the link and its inner row, and label font-size,
+     so compact < default (48px) < comfortable visibly. */
+  html[data-omx-nav="compact"] {
+    --omx-nav-link-min-height: 36px;
+    --omx-nav-link-padding-y: 2px;
+    --omx-nav-inner-padding-y: 4px;
+    --omx-nav-label-size: 15px;
+    --omx-nav-label-line-height: 20px;
   }
-  html[data-omx-nav="compact"] header[role="banner"] nav > a > div,
-  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"] > div,
-  html[data-omx-nav="compact"] nav[aria-label="主要"] > a > div,
-  html[data-omx-nav="compact"] nav[aria-label="Primary"] > a > div,
-  html[data-omx-nav="compact"] nav.omx-main-nav > a > div {
-    padding-top: 6px !important;
-    padding-bottom: 6px !important;
+  html[data-omx-nav="comfortable"] {
+    --omx-nav-link-min-height: 56px;
+    --omx-nav-link-padding-y: 8px;
+    --omx-nav-inner-padding-y: 10px;
+    --omx-nav-label-size: 19px;
+    --omx-nav-label-line-height: 26px;
+  }
+  html[data-omx-nav="compact"] header[role="banner"] nav a,
+  html[data-omx-nav="comfortable"] header[role="banner"] nav a,
+  html[data-omx-nav="compact"] nav[aria-label="主要"] a,
+  html[data-omx-nav="comfortable"] nav[aria-label="主要"] a,
+  html[data-omx-nav="compact"] nav[aria-label="Primary"] a,
+  html[data-omx-nav="comfortable"] nav[aria-label="Primary"] a,
+  html[data-omx-nav="compact"] nav.omx-main-nav a,
+  html[data-omx-nav="comfortable"] nav.omx-main-nav a,
+  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
+  html[data-omx-nav="comfortable"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
+  html[data-omx-nav="compact"] nav.omx-main-nav > div[role="button"],
+  html[data-omx-nav="comfortable"] nav.omx-main-nav > div[role="button"] {
+    min-height: var(--omx-nav-link-min-height) !important;
+    padding-top: var(--omx-nav-link-padding-y) !important;
+    padding-bottom: var(--omx-nav-link-padding-y) !important;
+    font-size: var(--omx-nav-label-size) !important;
+    line-height: var(--omx-nav-label-line-height) !important;
+    box-sizing: border-box !important;
+  }
+  html[data-omx-nav="compact"] header[role="banner"] nav a > div,
+  html[data-omx-nav="comfortable"] header[role="banner"] nav a > div,
+  html[data-omx-nav="compact"] nav[aria-label="主要"] a > div,
+  html[data-omx-nav="comfortable"] nav[aria-label="主要"] a > div,
+  html[data-omx-nav="compact"] nav[aria-label="Primary"] a > div,
+  html[data-omx-nav="comfortable"] nav[aria-label="Primary"] a > div,
+  html[data-omx-nav="compact"] nav.omx-main-nav a > div,
+  html[data-omx-nav="comfortable"] nav.omx-main-nav a > div {
+    padding-top: var(--omx-nav-inner-padding-y) !important;
+    padding-bottom: var(--omx-nav-inner-padding-y) !important;
+    min-height: 0 !important;
+  }
+  html[data-omx-nav="compact"] nav.omx-main-nav a span,
+  html[data-omx-nav="comfortable"] nav.omx-main-nav a span,
+  html[data-omx-nav="compact"] nav[aria-label="主要"] a span,
+  html[data-omx-nav="comfortable"] nav[aria-label="主要"] a span,
+  html[data-omx-nav="compact"] nav[aria-label="Primary"] a span,
+  html[data-omx-nav="comfortable"] nav[aria-label="Primary"] a span,
+  html[data-omx-nav="compact"] header[role="banner"] nav a span,
+  html[data-omx-nav="comfortable"] header[role="banner"] nav a span {
+    font-size: var(--omx-nav-label-size) !important;
+    line-height: var(--omx-nav-label-line-height) !important;
   }
 
   /* Hide interaction counts. Old DOM: app-text-transition-container
@@ -59,16 +102,70 @@ const CSS = `
 
   [data-omx-foryou="1"] { display: none !important; }
 
-  /* 专注模式：只留时间线 */
+  /* 专注模式：只留时间线，居中阅读列。旧规则只藏右栏、把左栏
+     压到 88px 并藏导航文字，结果两侧整列空白、导航不可见、中栏
+     既不居中也不扩宽（2026-12-12 实测）。现在左右栏干净隐藏，
+     中栏居中并限宽到阅读宽度，grid/flex 两套结构都覆盖。 */
   html[data-omx-focus="1"] [data-testid="sidebarColumn"],
   html[data-omx-focus="1"] aside { display: none !important; }
-  html[data-omx-focus="1"] header[role="banner"] { width: 88px !important; }
-  html[data-omx-focus="1"] header[role="banner"] nav a span,
-  html[data-omx-focus="1"] header[role="banner"] nav [dir="ltr"] span,
-  html[data-omx-focus="1"] nav[aria-label="主要"] > a span,
-  html[data-omx-focus="1"] nav[aria-label="Primary"] > a span,
-  html[data-omx-focus="1"] nav.omx-main-nav > a span { display: none !important; }
-  html[data-omx-focus="1"] [data-testid="SideNav_NewTweet_Button"] { display: none !important; }
+  /* Flex shell: left rail is header[role=banner]. */
+  html[data-omx-focus="1"] header[role="banner"] { display: none !important; }
+  /* Grid shell: left rail is the root grid's first child. */
+  html[data-omx-focus="1"] [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  html[data-omx-focus="1"] [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) > div:first-child:not([data-omx-layout-inner]) {
+    display: none !important;
+  }
+  html[data-omx-focus="1"] [data-omx-layout-inner]:has(> aside) {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-column: 1 !important;
+  }
+  /* Centre column: centred reading width in both shells. */
+  html[data-omx-focus="1"] main {
+    max-width: min(900px, 100%) !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+  html[data-omx-focus="1"] [data-omx-layout-inner]:has(> aside) > main {
+    grid-column: 1 !important;
+    justify-self: center !important;
+  }
+  /* Compose must not slide under the sticky tab bar. */
+  html[data-omx-focus="1"] main [data-testid="tweetTextarea_0"],
+  html[data-omx-focus="1"] main div:has(> [data-testid="tweetTextarea_0"]) {
+    position: relative !important;
+    z-index: 1 !important;
+  }
+
+  /* Sticky timeline tab bar: X paints it near-transparent, so post
+     text showed through and overlapped the tabs while scrolling
+     (both themes, verified live). Solid X-coloured background +
+     blur; --omx-x-bg is published by overlay setTheme from X's
+     own body background. */
+  main [role="tablist"],
+  main div:has(> [role="tablist"]),
+  [data-omx-layout-inner]:has(> aside) main header {
+    background: var(--omx-x-bg, rgba(128, 128, 128, .88)) !important;
+    -webkit-backdrop-filter: blur(12px) saturate(1.2) !important;
+    backdrop-filter: blur(12px) saturate(1.2) !important;
+  }
+  main div:has(> [role="tablist"]) {
+    position: sticky !important;
+    top: 0 !important;
+    z-index: 20 !important;
+  }
+
+  /* Profile banner: at a 68% centre column the 3:1 banner grows
+     excessively tall. Cap its height, crop with cover. */
+  main img[src*="pbs.twimg.com/profile_banners/"],
+  main a[href$="/header_photo"] img {
+    max-height: 220px !important;
+    width: 100% !important;
+    object-fit: cover !important;
+  }
 
   /* 页面主题 */
   html[data-omx-page-theme="paper"] body,
@@ -90,8 +187,13 @@ const CSS = `
   /* 引用推文弱化：嵌套帖子（引用块）的正文。旧 DOM 是嵌套
      data-testid="tweet"，新 DOM 是嵌套 [role="article"]；正文用
      .font-normal 锁定，避免弱化昵称（.font-semibold）。 */
-  article [data-testid="tweet"] [data-testid="tweetText"],
-  [role="article"] [role="article"] div[dir="auto"].text-body.font-normal { opacity: .82; }
+  html[data-omx-quote="dim"] article [data-testid="tweet"],
+  html[data-omx-quote="dim"] [role="article"] [role="article"] {
+    opacity: .55 !important;
+    transition: opacity .15s ease;
+  }
+  html[data-omx-quote="dim"] article [data-testid="tweet"]:hover,
+  html[data-omx-quote="dim"] [role="article"] [role="article"]:hover { opacity: 1 !important; }
 `;
 
 const FOR_YOU_RE = /^(For you|为你|為你|为你推荐|推薦|推荐|おすすめ|추천)/i;
@@ -179,6 +281,7 @@ function apply(): void {
   root.setAttribute('data-omx-hide-metrics', s.layout.hideMetrics ? '1' : '0');
   root.setAttribute('data-omx-hide-suggested', s.filter.hideSuggestedContent ? '1' : '0');
   root.setAttribute('data-omx-focus', s.reading.focusMode ? '1' : '0');
+  root.setAttribute('data-omx-quote', s.filter.quoteTweets);
   root.setAttribute('data-omx-page-theme', s.reading.theme);
   tagMetricCounts();
   if (!s.filter.hideForYouTimeline) {

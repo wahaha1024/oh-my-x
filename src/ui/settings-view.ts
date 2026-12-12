@@ -54,7 +54,12 @@ function section(title: string): HTMLElement {
   return el;
 }
 
-function switchRow(label: string, checked: boolean, onChange: (value: boolean) => void): HTMLElement {
+function switchRow(
+  label: string,
+  checked: boolean,
+  onChange: (value: boolean) => void,
+  keywords?: string,
+): HTMLElement {
   const row = document.createElement('div');
   row.className = 'omx-row';
   const labelEl = document.createElement('span');
@@ -65,6 +70,8 @@ function switchRow(label: string, checked: boolean, onChange: (value: boolean) =
   const input = document.createElement('input');
   input.type = 'checkbox';
   input.checked = checked;
+  input.setAttribute('aria-label', label);
+  if (keywords) row.dataset.keywords = keywords;
   input.addEventListener('change', () => onChange(input.checked));
   const knob = document.createElement('span');
   sw.append(input, knob);
@@ -88,16 +95,25 @@ function rangeRow(
   const labelEl = document.createElement('span');
   labelEl.className = 'omx-row-label';
   labelEl.textContent = label;
+  // Snap to the step grid: a stored value off-grid (contentWidth
+  // 405 with min 420/step 10, lineHeight 1.69 with step 0.05) made
+  // the slider position and its label disagree (420 vs 405px).
+  const snap = (v: number): number => {
+    const snapped = min + Math.round((v - min) / step) * step;
+    const clamped = Math.min(max, Math.max(min, snapped));
+    return Math.round(clamped * 1000) / 1000;
+  };
   const input = document.createElement('input');
   input.type = 'range';
   input.className = 'omx-range';
   input.min = String(min);
   input.max = String(max);
   input.step = String(step);
-  input.value = String(value);
+  input.value = String(snap(value));
+  input.setAttribute('aria-label', label);
   const out = document.createElement('span');
   out.className = 'omx-range-value';
-  out.textContent = format(value);
+  out.textContent = format(snap(value));
   input.addEventListener('input', () => {
     out.textContent = format(Number(input.value));
   });
@@ -107,8 +123,8 @@ function rangeRow(
   // without this the slider keeps showing its initial value.
   const rangeRowEl = row as unknown as RangeRow;
   rangeRowEl.syncValue = (v: number) => {
-    if (document.activeElement !== input) input.value = String(v);
-    out.textContent = format(v);
+    if (document.activeElement !== input) input.value = String(snap(v));
+    out.textContent = format(snap(v));
   };
   row.append(labelEl, input, out);
   return rangeRowEl;
@@ -119,6 +135,7 @@ function selectRow<T extends string>(
   value: T,
   options: Array<[T, string]>,
   onChange: (value: T) => void,
+  keywords?: string,
 ): HTMLElement {
   const row = document.createElement('div');
   row.className = 'omx-row';
@@ -128,6 +145,8 @@ function selectRow<T extends string>(
   const select = document.createElement('select');
   select.className = 'omx-select';
   select.style.width = 'auto';
+  select.setAttribute('aria-label', label);
+  if (keywords) row.dataset.keywords = keywords;
   for (const [key, text] of options) {
     const opt = document.createElement('option');
     opt.value = key;
@@ -148,6 +167,7 @@ function textAreaRow(label: string, value: string, onChange: (value: string[]) =
   const area = document.createElement('textarea');
   area.className = 'omx-textarea';
   area.value = value;
+  area.setAttribute('aria-label', label);
   area.addEventListener('change', () =>
     onChange(
       area.value
@@ -168,6 +188,7 @@ function rawTextAreaRow(label: string, value: string, onChange: (value: string) 
   const area = document.createElement('textarea');
   area.className = 'omx-textarea';
   area.value = value;
+  area.setAttribute('aria-label', label);
   area.addEventListener('change', () => onChange(area.value));
   wrap.append(labelEl, area);
   return wrap;
@@ -182,6 +203,7 @@ function colorRow(label: string, value: string, onChange: (value: string) => voi
   const input = document.createElement('input');
   input.type = 'color';
   input.value = value;
+  input.setAttribute('aria-label', label);
   input.style.width = '40px';
   input.style.height = '26px';
   input.style.padding = '0';
@@ -206,6 +228,7 @@ function buildCustomJsSection(onRun?: (res: CustomJsResult) => void): HTMLElemen
   customJsUrl.type = 'url';
   customJsUrl.className = 'omx-input';
   customJsUrl.placeholder = 'https://raw.githubusercontent.com/…/custom.js';
+  customJsUrl.setAttribute('aria-label', t('settings.customJs.url'));
   customJsUrl.value = s.customJs.url || '';
   customJsUrl.style.flex = '1';
   customJsUrl.style.minWidth = '0';
@@ -288,6 +311,7 @@ export function renderSettingsView(): HTMLElement {
   search.type = 'search';
   search.className = 'omx-input';
   search.placeholder = t('settings.search');
+  search.setAttribute('aria-label', t('settings.search'));
   search.style.marginBottom = '8px';
   search.addEventListener('input', () => {
     const q = search.value.trim().toLowerCase();
@@ -295,7 +319,8 @@ export function renderSettingsView(): HTMLElement {
       if (sec === tools) return;
       let any = false;
       sec.querySelectorAll<HTMLElement>('.omx-row, .omx-textarea, .omx-layout-editor').forEach((row) => {
-        const match = !q || (row.textContent || '').toLowerCase().includes(q);
+        const haystack = `${row.textContent || ''} ${row.dataset.keywords || ''}`.toLowerCase();
+        const match = !q || haystack.includes(q);
         row.style.display = match ? '' : 'none';
         if (match) any = true;
       });
@@ -352,7 +377,18 @@ export function renderSettingsView(): HTMLElement {
 
   // Reading text-width row: disabled while "follow center" is on,
   // because its effective value is the center width (see applyReading).
-  const readingContentRow = rangeRow(t('settings.reading.contentWidth'), s.reading.contentWidth, 420, 900, 10, (v) => `${v}px`, (v) => patchSection('reading', { contentWidth: v }));
+  // While following the centre column the effective text width is
+  // the centre column's px width, not the stored independent px
+  // value; show the effective number so label and page agree.
+  const effectiveContentWidth = (): number => {
+    const cur = getSettings();
+    if (cur.reading.contentFollowCenter !== false && cur.layout.enabled) {
+      const centerPct = Math.max(0, 100 - cur.layout.leftPct - cur.layout.rightPct);
+      return Math.round((window.innerWidth * centerPct) / 100);
+    }
+    return cur.reading.contentWidth;
+  };
+  const readingContentRow = rangeRow(t('settings.reading.contentWidth'), effectiveContentWidth(), 420, 1600, 10, (v) => `${Math.round(v)}px`, (v) => patchSection('reading', { contentWidth: v }));
   const readingContentSlider = readingContentRow.querySelector<HTMLInputElement>("input[type='range']");
   if (readingContentSlider) readingContentSlider.disabled = s.reading.contentFollowCenter !== false;
   const reading = section(t('settings.section.reading'));
@@ -450,11 +486,11 @@ export function renderSettingsView(): HTMLElement {
 
   const filter = section(t('settings.section.filter'));
   filter.append(
-    switchRow(t('settings.filter.ads'), s.filter.ads, (v) => patchSection('filter', { ads: v })),
-    switchRow(t('settings.filter.adultSpam'), s.filter.adultSpam, (v) => patchSection('filter', { adultSpam: v })),
+    switchRow(t('settings.filter.ads'), s.filter.ads, (v) => patchSection('filter', { ads: v }), '隐藏 广告 推广 hide ads promoted'),
+    switchRow(t('settings.filter.adultSpam'), s.filter.adultSpam, (v) => patchSection('filter', { adultSpam: v }), '隐藏 成人 黄推 过滤 hide adult spam'),
     switchRow(t('settings.filter.forYou'), s.filter.hideForYouTimeline, (v) => patchSection('filter', { hideForYouTimeline: v })),
     switchRow(t('settings.filter.grok'), s.filter.hideGrokTweets, (v) => patchSection('filter', { hideGrokTweets: v })),
-    switchRow(t('settings.filter.suggested'), s.filter.hideSuggestedContent, (v) => patchSection('filter', { hideSuggestedContent: v })),
+    switchRow(t('settings.filter.suggested'), s.filter.hideSuggestedContent, (v) => patchSection('filter', { hideSuggestedContent: v }), '隐藏 推荐 hide suggested'),
     selectRow<'conservative' | 'standard' | 'aggressive'>(t('settings.filter.level'), s.filter.adultSpamLevel, [
       ['conservative', t('settings.filter.level.conservative')],
       ['standard', t('settings.filter.level.standard')],
@@ -463,14 +499,27 @@ export function renderSettingsView(): HTMLElement {
     textAreaRow(t('settings.filter.whitelist'), s.filter.whitelist.join('\n'), (v) => patchSection('filter', { whitelist: v })),
     textAreaRow(t('settings.filter.blockWords'), s.filter.customBlockWords.join('\n'), (v) => patchSection('filter', { customBlockWords: v })),
     textAreaRow(t('settings.filter.excludeWords'), s.filter.excludeWords.join('\n'), (v) => patchSection('filter', { excludeWords: v })),
-    selectRow<'show' | 'hide'>(t('settings.filter.retweets'), s.filter.retweets, [
-      ['show', t('settings.mode.show')],
-      ['hide', t('settings.mode.hide')],
-    ], (v) => patchSection('filter', { retweets: v })),
-    selectRow<'show' | 'hide'>(t('settings.filter.quotes'), s.filter.quoteTweets, [
-      ['show', t('settings.mode.show')],
-      ['hide', t('settings.mode.hide')],
-    ], (v) => patchSection('filter', { quoteTweets: v })),
+    selectRow<'show' | 'hide'>(
+      t('settings.filter.retweets'),
+      s.filter.retweets,
+      [
+        ['show', t('settings.mode.show')],
+        ['hide', t('settings.mode.hide')],
+      ],
+      (v) => patchSection('filter', { retweets: v }),
+      '隐藏 转推 转帖 hide retweets',
+    ),
+    selectRow<'show' | 'dim' | 'hide'>(
+      t('settings.filter.quotes'),
+      s.filter.quoteTweets,
+      [
+        ['show', t('settings.mode.show')],
+        ['dim', t('settings.mode.dim')],
+        ['hide', t('settings.mode.hide')],
+      ],
+      (v) => patchSection('filter', { quoteTweets: v }),
+      '隐藏 弱化 引用 hide dim quote',
+    ),
     textAreaRow(t('settings.filter.highlight'), s.filter.highlightWords.join('\n'), (v) => patchSection('filter', { highlightWords: v })),
     selectRow<'0' | '5' | '20' | '100'>(t('settings.filter.minEngagement'), String(s.filter.minEngagement) as '0' | '5' | '20' | '100', [
       ['0', t('settings.mode.off')],
@@ -640,18 +689,23 @@ export function renderSettingsView(): HTMLElement {
     rightRow.syncValue(settings.layout.rightPct);
     imageRow.syncValue(settings.layout.imageScale);
     maxHeightRow.syncValue(settings.layout.imageMaxHeight);
-    readingContentRow.syncValue(settings.reading.contentWidth);
+    readingContentRow.syncValue(effectiveContentWidth());
   });
   layout.append(
     switchRow(t('settings.layout.enabled'), s.layout.enabled, (v) => patchSection('layout', { enabled: v })),
     editor,
     switchRow(t('settings.layout.fullWidth'), s.layout.fullWidth === true, (v) => patchSection('layout', { fullWidth: v })),
     switchRow(t('settings.layout.centerFill'), s.layout.centerFill !== false, (v) => patchSection('layout', { centerFill: v })),
-    switchRow(t('settings.layout.hideLeft'), s.layout.hideLeft, (v) => patchSection('layout', { hideLeft: v })),
-    switchRow(t('settings.layout.hideSidebar'), s.layout.hideSidebar, (v) => {
-      patchSection('layout', { hideSidebar: v });
-      gapRow.style.display = v ? '' : 'none';
-    }),
+    switchRow(t('settings.layout.hideLeft'), s.layout.hideLeft, (v) => patchSection('layout', { hideLeft: v }), '隐藏 左侧栏 导航 hide left'),
+    switchRow(
+      t('settings.layout.hideSidebar'),
+      s.layout.hideSidebar,
+      (v) => {
+        patchSection('layout', { hideSidebar: v });
+        gapRow.style.display = v ? '' : 'none';
+      },
+      '隐藏 右侧栏 hide right sidebar',
+    ),
     selectRow<'left' | 'center'>(t('settings.layout.align'), s.layout.align, [
       ['left', t('settings.layout.align.left')],
       ['center', t('settings.layout.align.center')],
@@ -667,7 +721,7 @@ export function renderSettingsView(): HTMLElement {
       ['comfortable', t('settings.layout.navDensity.comfortable')],
       ['compact', t('settings.layout.navDensity.compact')],
     ], (v) => patchSection('layout', { navDensity: v })),
-    switchRow(t('settings.layout.metrics'), s.layout.hideMetrics, (v) => patchSection('layout', { hideMetrics: v })),
+    switchRow(t('settings.layout.metrics'), s.layout.hideMetrics, (v) => patchSection('layout', { hideMetrics: v }), '隐藏 数字 互动 hide metrics counts'),
     gapRow,
   );
 

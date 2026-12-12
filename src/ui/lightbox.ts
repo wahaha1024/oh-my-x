@@ -120,14 +120,37 @@ export function startLightbox(): void {
     'click',
     (event) => {
       if (!getSettings().download.lightbox) return;
-      const img = (event.target as Element).closest?.('img') as HTMLImageElement | null;
+      const target = event.target as Element;
+      // The click may land on a media overlay/frame element rather
+      // than the <img> itself (new DOM wraps photos in aspect
+      // shells); resolve the photo inside the clicked frame.
+      let img = target.closest?.('img') as HTMLImageElement | null;
+      if (!img || !isPostImage(img)) {
+        // Frame fallback only for clicks on the media area itself:
+        // a frame tag can wrap the whole post (article-cover
+        // climb), and claiming those clicks would swallow inline
+        // buttons / body clicks inside it.
+        if (target.closest('button, a, [role="group"], [data-omx-skip-capture]')) return;
+        const frame = target.closest?.('.omx-media-frame, [data-testid="tweetPhoto"]');
+        if (!frame || frame.querySelector('.x-engagement-button')) return;
+        img =
+          (Array.from(frame.querySelectorAll('img')).find((el) =>
+            isPostImage(el),
+          ) as HTMLImageElement | undefined) ?? null;
+      }
       if (!img || !isPostImage(img)) return;
       const article = img.closest(ARTICLE_SELECTOR);
       if (!article) return;
       const list = imagesOf(article);
       if (list.length === 0) return;
       event.preventDefault();
-      event.stopPropagation();
+      // stopImmediatePropagation, not just stopPropagation: the
+      // popup handler is another capture listener on document, and
+      // stopPropagation does not stop same-node listeners — that
+      // is how one image click opened lightbox AND popup
+      // (verified live 2026-12-12). Registered before the popup
+      // handler in main.ts as well.
+      event.stopImmediatePropagation();
       const start = Math.max(0, list.indexOf(withMediaName(img.src, 'orig')));
       open(list, start);
     },

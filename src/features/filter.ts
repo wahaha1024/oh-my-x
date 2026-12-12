@@ -14,7 +14,15 @@ import { debounce } from '../core/utils';
 import type { HarvestedTweet } from '../core/types';
 
 const HIDDEN_ATTR = 'data-omx-hidden';
-const PROMOTED_LABELS = ['Promoted', 'Sponsored', '推广', '廣告', '广告', 'Ad', 'プロモーション', '프로모션'];
+const PROMOTED_LABELS = [
+  // (No bare 'Ad': too easily an author nickname leaf.)
+  'Promoted', 'Sponsored', '推广', '廣告', '广告', 'プロモーション', '프로모션',
+  '推广内容', '推廣內容', '广告帖子', '贊助', '赞助', 'Promoted post', 'Sponsored post',
+  'Anzeige', 'Publicité', 'Patrocinado', 'Sponsorizzato', 'Реклама', 'إعلان', 'Sponsorlu',
+];
+// "由 X 推广" / "Promoted by X" style attribution leaves.
+const PROMOTED_ATTRIBUTION_RE =
+  /^(promoted|sponsored)\s+by\s+\S|由\s*\S+\s*(推广|推廣|赞助|贊助)$|^(广告|廣告|推广|推廣)\s*[·•|]/i;
 const FILTERED_IDS = new Set<string>();
 const HIDDEN_NODES = new WeakSet<HTMLElement>();
 const hiddenStats: Record<string, number> = {};
@@ -135,22 +143,66 @@ function isPromotedCell(article: Element): boolean {
   if (article.querySelector('[data-testid="placementTracking"]')) return true;
   // Heuristic (new DOM has no placementTracking marker): promoted
   // posts carry an exact label leaf ("广告" / "Promoted" / ...) in
-  // the header area and have no <time> timestamp. Requiring both —
-  // exact-match leaf outside the body-text element, and no time —
-  // keeps normal posts that merely mention those words (they have
-  // a timestamp, and the word sits inside the body text) visible.
+  // the header/meta area. The previous rule also required NO <time>
+  // and only scanned the first 60 candidate leaves; live promoted
+  // posts (IBKR, Grok, 2026-12-12 Windows B) stayed visible, i.e.
+  // they carry a timestamp and/or the label sits deeper. Now: an
+  // exact label leaf anywhere outside the body text, the quoted
+  // post and the action bar counts, timestamp or not. A normal
+  // post merely mentioning the word keeps it inside the body text
+  // element, so it stays visible (covered by test).
   const social = article.querySelector<HTMLElement>('[data-testid="socialContext"]');
-  if (social && PROMOTED_LABELS.some((label) => (social.innerText || '').trim() === label)) return true;
-  const hasTime = !!article.querySelector('time');
-  const bodyText = article.querySelector(POST_TEXT_SELECTOR);
-  const candidates = article.querySelectorAll<HTMLElement>('[data-testid="socialContext"], span, div');
-  for (const el of Array.from(candidates).slice(0, 60)) {
+  if (social) {
+    const socialText = (social.innerText || social.textContent || '').trim();
+    if (PROMOTED_LABELS.includes(socialText) || PROMOTED_ATTRIBUTION_RE.test(socialText)) {
+      return true;
+    }
+  }
+  // aria-labels on the post/header sometimes carry the label.
+  for (const el of article.querySelectorAll<HTMLElement>('[aria-label]')) {
+    const label = (el.getAttribute('aria-label') || '').trim();
+    if (PROMOTED_LABELS.includes(label)) return true;
+    if (el === article && PROMOTED_ATTRIBUTION_RE.test(label)) return true;
+  }
+  const bodyTexts = Array.from(article.querySelectorAll(POST_TEXT_SELECTOR));
+  const mainBody = bodyTexts[0] ?? null;
+  // Quoted region: nested post element, or the role=link block
+  // holding the second body text. A promoted label in there
+  // belongs to the quoted post, not this one.
+  const quotedRegions: Element[] = [];
+  const nested = article.querySelector(ARTICLE_SELECTOR);
+  if (nested && nested !== article) quotedRegions.push(nested);
+  if (bodyTexts.length > 1) {
+    const roleLink = bodyTexts[1].closest('[role="link"]');
+    if (roleLink && roleLink !== article && article.contains(roleLink)) {
+      quotedRegions.push(roleLink);
+    }
+  }
+  const inQuoted = (el: Element) => quotedRegions.some((region) => region.contains(el));
+  const actionBar = actionBarOf(article);
+
+  const candidates = article.querySelectorAll<HTMLElement>('span, div, a');
+  for (const el of candidates) {
     if (el.children.length !== 0) continue;
-    if (bodyText && bodyText.contains(el)) continue;
+    if (mainBody && mainBody.contains(el)) continue;
+    if (inQuoted(el)) continue;
+    if (actionBar && actionBar.contains(el)) continue;
+    // Link-card titles/domains are leaves too; an exact label
+    // there is card content, not a promoted marker. Card anchors
+    // point off-site (or to /i/article/); header/meta leaves are
+    // not inside such anchors.
+    const anchor = el.closest('a[href]');
+    if (anchor) {
+      const href = anchor.getAttribute('href') || '';
+      if (/^https?:\/\//.test(href) && !/^https?:\/\/(www\.)?(x|twitter)\.com\//.test(href)) {
+        continue;
+      }
+      if (href.includes('/i/article/')) continue;
+    }
     const text = (el.innerText || el.textContent || '').trim();
-    if (!PROMOTED_LABELS.includes(text)) continue;
-    if (el.closest('[data-testid="socialContext"]')) return true;
-    if (!hasTime) return true;
+    if (!text || text.length > 40) continue;
+    if (PROMOTED_LABELS.includes(text)) return true;
+    if (PROMOTED_ATTRIBUTION_RE.test(text)) return true;
   }
   return false;
 }

@@ -24,8 +24,19 @@
 // Fragility (expected): the queryId rotates with every X build
 // (mitigated by runtime extraction + placeholder.json fallback +
 // hardcoded last resort); the SSR record format, the variable
-// template and the response field locations can all move. On any
-// failure the popup degrades to the "Open in X" footer link.
+// template and the response field locations can all move.
+//
+// Failure vs empty (2026-12-12, Windows B): posts with replies
+// showed "暂无评论" after a long load and the empty page was
+// cached, so reopening was instantly empty. A stale queryId /
+// renamed variable / moved response shape must therefore surface
+// as a load FAILURE (error note + retry in the popup, never
+// cached), not as zero replies: GraphQL error payloads, responses
+// with no recognisable instructions, and first pages where the
+// focal tweet itself is missing all throw, and fetchTweetReplies
+// retries with the next discovery source before giving up. Only a
+// recognised response that contains the focal tweet and no replies
+// counts as genuinely empty.
 
 export interface ReplyTweet {
   id: string;
@@ -138,9 +149,15 @@ const FALLBACK_VARIABLES: Record<string, unknown> = {
 interface OperationRecord {
   queryId: string;
   template: Record<string, unknown>;
+  source: 'ssr' | 'placeholder' | 'fallback';
 }
 
 let cachedOp: OperationRecord | null = null;
+// Per-source caches so a retry that excludes a failed queryId does
+// not refetch the SSR document / placeholder.json just to learn the
+// same record again.
+let ssrOpCache: OperationRecord | null = null;
+let placeholderOpCache: OperationRecord | null = null;
 // In-memory cache so reopening the same tweet does not re-fetch.
 const repliesCache = new Map<string, RepliesPage>();
 
@@ -222,56 +239,88 @@ function extractOperationFromHtml(html: string): OperationRecord | null {
     if (depth !== 0) continue;
     const jsonEscaped = html.slice(braceStart, i + 1);
     const after = html.slice(i + 1, i + 24);
-    if (!after.startsWith('",name:"TweetDetail"')) continue;
+    const before = html.slice(Math.max(0, m.index - 96), m.index);
+    const adjacent =
+      after.startsWith('",name:"TweetDetail"') ||
+      before.includes('name:"TweetDetail"');
+    if (!adjacent) continue;
     const template = parseTemplate(jsonEscaped);
-    if (template) return { queryId: qid, template };
+    if (template) return { queryId: qid, template, source: 'ssr' };
+  }
+  // Other record shapes seen across builds:
+  //   {queryId:"<id>",operationName:"TweetDetail",...}
+  //   {operationName:"TweetDetail",queryId:"<id>",...}
+  //   id:"<id>",name:"TweetDetail"   (no variable template)
+  const qidRe = /(?:queryId|id):"([A-Za-z0-9_-]{8,})"/g;
+  while ((m = qidRe.exec(html)) !== null) {
+    const window = html.slice(Math.max(0, m.index - 160), m.index + 240);
+    if (!window.includes('"TweetDetail"')) continue;
+    return {
+      queryId: m[1],
+      template: { ...FALLBACK_VARIABLES },
+      source: 'ssr',
+    };
   }
   return null;
 }
 
-async function discoverTweetDetail(tweetId: string): Promise<OperationRecord> {
-  if (cachedOp) return cachedOp;
+async function discoverTweetDetail(
+  tweetId: string,
+  excludeQueryIds: ReadonlySet<string> = new Set(),
+): Promise<OperationRecord | null> {
+  if (cachedOp && !excludeQueryIds.has(cachedOp.queryId)) return cachedOp;
   // Primary: SSR document of the status page.
-  try {
-    const res = await fetch(`https://x.com/i/web/status/${tweetId}`, {
-      credentials: 'include',
-    });
-    if (res.ok) {
-      const html = await res.text();
-      const rec = extractOperationFromHtml(html);
-      if (rec) {
-        cachedOp = rec;
-        return rec;
+  if (!ssrOpCache) {
+    try {
+      const res = await fetch(`https://x.com/i/web/status/${tweetId}`, {
+        credentials: 'include',
+      });
+      if (res.ok) {
+        const html = await res.text();
+        ssrOpCache = extractOperationFromHtml(html);
       }
+    } catch {
+      /* fall through to placeholder */
     }
-  } catch {
-    /* fall through to placeholder */
+  }
+  if (ssrOpCache && !excludeQueryIds.has(ssrOpCache.queryId)) {
+    cachedOp = ssrOpCache;
+    return ssrOpCache;
   }
   // Secondary: community queryId registry (public GitHub raw file).
-  try {
-    const res = await fetch(PLACEHOLDER_URL);
-    const json = (await res.json()) as {
-      TweetDetail?: { queryId?: string };
-    };
-    const qid = json?.TweetDetail?.queryId;
-    if (qid) {
-      const rec: OperationRecord = {
-        queryId: qid,
-        template: { ...FALLBACK_VARIABLES },
+  if (!placeholderOpCache) {
+    try {
+      const res = await fetch(PLACEHOLDER_URL);
+      const json = (await res.json()) as {
+        TweetDetail?: { queryId?: string };
       };
-      cachedOp = rec;
-      return rec;
+      const qid = json?.TweetDetail?.queryId;
+      if (qid) {
+        placeholderOpCache = {
+          queryId: qid,
+          template: { ...FALLBACK_VARIABLES },
+          source: 'placeholder',
+        };
+      }
+    } catch {
+      /* fall through to hardcoded */
     }
-  } catch {
-    /* fall through to hardcoded */
+  }
+  if (placeholderOpCache && !excludeQueryIds.has(placeholderOpCache.queryId)) {
+    cachedOp = placeholderOpCache;
+    return placeholderOpCache;
   }
   // Last resort.
-  const rec: OperationRecord = {
-    queryId: FALLBACK_QUERY_ID,
-    template: { ...FALLBACK_VARIABLES },
-  };
-  cachedOp = rec;
-  return rec;
+  if (!excludeQueryIds.has(FALLBACK_QUERY_ID)) {
+    const rec: OperationRecord = {
+      queryId: FALLBACK_QUERY_ID,
+      template: { ...FALLBACK_VARIABLES },
+      source: 'fallback',
+    };
+    cachedOp = rec;
+    return rec;
+  }
+  return null;
 }
 
 // Resolve a reply author's avatar URL. The Nov 2026 user object
@@ -471,88 +520,263 @@ export function extractQuotedPermalink(data: unknown, focalTweetId: string): str
   return null;
 }
 
-// Walk the TweetDetail response and collect reply tweets plus the
-// next-page cursor. Entries are ordered ancestors -> focal -> replies,
-// so only entries at or after the focal tweet count, and the focal
-// tweet itself is excluded.
-function extractReplies(data: unknown, focalTweetId: string): RepliesPage {
-  const replies: ReplyTweet[] = [];
-  let nextCursor: string | null = null;
+export interface ExtractedReplies extends RepliesPage {
+  /** Instructions array found in a recognised location/shape. */
+  recognized: boolean;
+  /** The focal tweet itself was present in the entries. */
+  sawFocal: boolean;
+  instructionCount: number;
+}
+
+// Locate the instructions array across response-shape variants:
+// the current threaded_conversation_with_injections_v2, the older
+// _with_injections, tweetResult timeline wrappers, and finally any
+// nested `instructions` array whose entries carry tweet_results
+// (bounded search; quoted_status_result inside a tweet is never
+// mistaken for an entry because it has no instructions array).
+function findInstructions(
+  data: unknown,
+): Array<Record<string, unknown>> | null {
   const root = (data as Record<string, unknown> | undefined) || {};
+  const asArray = (v: unknown): Array<Record<string, unknown>> | null =>
+    Array.isArray(v) ? (v as Array<Record<string, unknown>>) : null;
   const conv = root.threaded_conversation_with_injections_v2 as
-    | { instructions?: Array<Record<string, unknown>> }
+    | Record<string, unknown>
     | undefined;
-  const instructions =
-    conv?.instructions ||
-    (
-      (root.tweetResult as { result?: { timeline?: { instructions?: Array<Record<string, unknown>> } } } | undefined)
-        ?.result?.timeline?.instructions
-    ) ||
-    [];
-  let seenFocal = false;
-  const seen = new Set<string>();
-  const collect = (result: unknown): void => {
-    const tw = parseTweetResult(result);
-    if (!tw || seen.has(tw.id)) return;
-    seen.add(tw.id);
-    if (tw.id === focalTweetId) {
-      seenFocal = true;
-      return;
-    }
-    if (!seenFocal) return; // ancestor: before the focal tweet
-    replies.push(tw);
-  };
-  for (const inst of instructions) {
-    if (inst.type === 'TimelinePinEntry') {
-      const entry = inst.entry as Record<string, unknown> | undefined;
-      const content = entry?.content as Record<string, unknown> | undefined;
-      const itemContent = content?.itemContent as Record<string, unknown> | undefined;
-      if (itemContent?.tweet_results) {
-        collect((itemContent.tweet_results as { result?: unknown }).result);
-      }
+  const convOld = root.threaded_conversation_with_injections as
+    | Record<string, unknown>
+    | undefined;
+  const tweetResult = root.tweetResult as
+    | { result?: Record<string, unknown> }
+    | undefined;
+  const candidates: unknown[] = [
+    conv?.instructions,
+    convOld?.instructions,
+    (tweetResult?.result?.timeline as Record<string, unknown> | undefined)
+      ?.instructions,
+    (tweetResult?.result?.timeline_response as
+      | Record<string, unknown>
+      | undefined)?.instructions,
+    (root.timeline as Record<string, unknown> | undefined)?.instructions,
+    (root.timeline_response as Record<string, unknown> | undefined)
+      ?.instructions,
+  ];
+  for (const c of candidates) {
+    const arr = asArray(c);
+    if (arr) return arr;
+  }
+  // Bounded deep search for an instructions array.
+  const stack: unknown[] = [data];
+  const seen = new WeakSet<object>();
+  let visited = 0;
+  while (stack.length > 0 && visited < 5000) {
+    const value = stack.pop();
+    if (!value || typeof value !== 'object' || seen.has(value)) continue;
+    seen.add(value);
+    visited++;
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i--) stack.push(value[i]);
       continue;
     }
-    if (inst.type !== 'TimelineAddEntries') continue;
-    const entries = (inst.entries as Array<Record<string, unknown>> | undefined) || [];
-    for (const entry of entries) {
-      const entryId = (entry.entryId as string | undefined) || '';
-      const content = (entry.content as Record<string, unknown> | undefined) || {};
-      // Pagination cursor.
-      if (
-        entryId.startsWith('cursor-bottom-') ||
-        entryId.startsWith('cursor-showMore-') ||
-        content.entryType === 'TimelineTimelineCursor'
-      ) {
-        const cursorType = content.cursorType as string | undefined;
-        if (cursorType === 'Bottom' || cursorType === 'ShowMore' || entryId.startsWith('cursor-')) {
-          const v = content.value as string | undefined;
-          if (v) nextCursor = v;
-        }
-        continue;
-      }
-      const itemContent = content.itemContent as Record<string, unknown> | undefined;
-      if (itemContent?.tweet_results) {
-        collect((itemContent.tweet_results as { result?: unknown }).result);
-        continue;
-      }
-      // Module entry (e.g. conversationthread-<id>): replies inside items.
-      const items = content.items as Array<Record<string, unknown>> | undefined;
-      if (items) {
-        for (const item of items) {
-          const itemContent2 = (
-            item.item as { itemContent?: Record<string, unknown> } | undefined
-          )?.itemContent;
-          if (itemContent2?.tweet_results) {
-            collect((itemContent2.tweet_results as { result?: unknown }).result);
-          }
-        }
-      }
+    const record = value as Record<string, unknown>;
+    const arr = asArray(record.instructions);
+    if (
+      arr &&
+      arr.some(
+        (inst) =>
+          inst &&
+          typeof inst === 'object' &&
+          ('entries' in inst || 'entry' in inst || 'items' in inst),
+      )
+    ) {
+      return arr;
     }
+    const values = Object.values(record);
+    for (let i = values.length - 1; i >= 0; i--) stack.push(values[i]);
   }
+  return null;
+}
+
+// Walk the TweetDetail response and collect reply tweets plus the
+// next-page cursor. Entries are normally ordered ancestors ->
+// focal -> replies, but the focal tweet is excluded BY ID ONLY:
+// an earlier version dropped every tweet seen before the focal
+// entry, so a response whose focal entry took a shape the walker
+// missed (or a cursor page, which has no focal entry) silently
+// produced zero replies for posts that have them. Instruction
+// type is not gated either (TimelineAddEntries / TimelinePinEntry
+// / TimelineAddToModule / TimelineReplaceEntry all carry entries);
+// only promoted entries are skipped. Structural recursion follows
+// entries/entry/items/item/content/moduleItems only, and stops at
+// itemContent.tweet_results, so a quoted post nested inside a
+// tweet result is never collected as a reply.
+export function extractReplies(data: unknown, focalTweetId: string): ExtractedReplies {
+  const instructions = findInstructions(data);
+  const collected: Array<{ tweet: ReplyTweet; entryId: string }> = [];
+  const seenIds = new Set<string>();
+  let nextCursor: string | null = null;
+
+  const collect = (result: unknown, entryId: string): void => {
+    const tw = parseTweetResult(result);
+    if (!tw || seenIds.has(tw.id)) return;
+    seenIds.add(tw.id);
+    collected.push({ tweet: tw, entryId });
+  };
+
+  const walk = (node: unknown, entryId: string, depth: number): void => {
+    if (!node || typeof node !== 'object' || depth > 12) return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child, entryId, depth + 1);
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    const ownEntryId =
+      typeof record.entryId === 'string' ? record.entryId : entryId;
+    if (
+      ownEntryId.startsWith('promoted-') ||
+      ownEntryId.startsWith('promotedTweet-') ||
+      record.promotedMetadata
+    ) {
+      return;
+    }
+    // Pagination cursor (entry-level or content-level).
+    const content = record.content as Record<string, unknown> | undefined;
+    const cursorType =
+      (record.cursorType as string | undefined) ||
+      (content?.cursorType as string | undefined);
+    if (
+      cursorType === 'Bottom' ||
+      cursorType === 'ShowMore' ||
+      ownEntryId.startsWith('cursor-bottom-') ||
+      ownEntryId.startsWith('cursor-showMore-')
+    ) {
+      const v =
+        (record.value as string | undefined) ||
+        (content?.value as string | undefined);
+      if (v) nextCursor = v;
+      return;
+    }
+    const itemContent = record.itemContent as
+      | Record<string, unknown>
+      | undefined;
+    if (itemContent?.tweet_results) {
+      collect(
+        (itemContent.tweet_results as { result?: unknown }).result,
+        ownEntryId,
+      );
+      return;
+    }
+    if (record.tweet_results && record.entryType) {
+      collect(
+        (record.tweet_results as { result?: unknown }).result,
+        ownEntryId,
+      );
+      return;
+    }
+    for (const key of [
+      'instructions',
+      'entries',
+      'entry',
+      'items',
+      'item',
+      'content',
+      'moduleItems',
+    ]) {
+      if (key in record) walk(record[key], ownEntryId, depth + 1);
+    }
+  };
+
+  if (instructions) {
+    for (const inst of instructions) walk(inst, '', 0);
+  }
+
+  const focalIndex = collected.findIndex((c) => c.tweet.id === focalTweetId);
+  const sawFocal = focalIndex >= 0;
+  let replyEntries: Array<{ tweet: ReplyTweet; entryId: string }>;
+  if (sawFocal) {
+    // Ancestors precede the focal tweet; replies follow it.
+    replyEntries = collected
+      .slice(focalIndex + 1)
+      .filter((c) => c.tweet.id !== focalTweetId);
+  } else {
+    // No focal entry (cursor page, or a shape where the focal
+    // tweet is not an entry): keep everything except the focal id,
+    // but drop a leading ancestor run when reply markers show
+    // where the replies start — a direct reply to the focal post
+    // or a conversationthread module entry.
+    const firstReply = collected.findIndex(
+      (c) =>
+        c.tweet.inReplyTo === focalTweetId ||
+        c.entryId.startsWith('conversationthread-'),
+    );
+    replyEntries = (firstReply > 0 ? collected.slice(firstReply) : collected).filter(
+      (c) => c.tweet.id !== focalTweetId,
+    );
+  }
+
   return {
-    replies,
+    replies: replyEntries.map((c) => c.tweet),
     nextCursor,
     quotedPermalink: extractQuotedPermalink(data, focalTweetId),
+    recognized: instructions !== null,
+    sawFocal,
+    instructionCount: instructions?.length ?? 0,
+  };
+}
+
+class TweetDetailError extends Error {
+  readonly retryable: boolean;
+  constructor(message: string, retryable = true) {
+    super(message);
+    this.name = 'TweetDetailError';
+    this.retryable = retryable;
+  }
+}
+
+// Validate a GraphQL payload and extract the page. Throws
+// TweetDetailError when the payload is an error / unrecognised
+// shape rather than a genuine (possibly empty) replies page, so
+// callers retry with another queryId and never cache the failure
+// as "no replies".
+function parseTweetDetailPayload(
+  payload: unknown,
+  focalTweetId: string,
+  isFirstPage: boolean,
+): RepliesPage {
+  const root = (payload as Record<string, unknown> | undefined) || {};
+  const errors = Array.isArray(root.errors)
+    ? (root.errors as Array<Record<string, unknown>>)
+    : [];
+  const errorText = errors
+    .map((e) => (typeof e?.message === 'string' ? e.message : ''))
+    .filter(Boolean)
+    .join('; ');
+  const data = (root.data as unknown) ?? payload;
+  const page = extractReplies(data, focalTweetId);
+  if (!page.recognized) {
+    throw new TweetDetailError(
+      'TweetDetail response not recognised' +
+        (errorText ? `: ${errorText}` : ''),
+    );
+  }
+  if (page.replies.length === 0 && errors.length > 0) {
+    throw new TweetDetailError(
+      `TweetDetail GraphQL error${errorText ? `: ${errorText}` : ''}`,
+    );
+  }
+  if (isFirstPage && !page.sawFocal && page.replies.length === 0) {
+    // A genuine first page always contains the focal tweet entry;
+    // its absence means the query/variables are stale, not that
+    // the post has no replies.
+    throw new TweetDetailError(
+      'TweetDetail first page missing focal tweet' +
+        (errorText ? `: ${errorText}` : ''),
+    );
+  }
+  return {
+    replies: page.replies,
+    nextCursor: page.nextCursor,
+    quotedPermalink: page.quotedPermalink,
   };
 }
 
@@ -567,7 +791,13 @@ async function callTweetDetail(
     ...op.template,
     focalTweetId: tweetId,
   };
+  // The SSR template is captured from a status page and can carry
+  // a stale cursor / focal id of its own; a leftover cursor turns
+  // page 1 into a cursor page with no focal entry. Only the
+  // caller's cursor may be present.
   if (cursor) variables.cursor = cursor;
+  else delete variables.cursor;
+  if ('tweetId' in variables) variables.tweetId = tweetId;
   const url =
     'https://x.com/i/api/graphql/' +
     op.queryId +
@@ -610,16 +840,38 @@ async function callTweetDetail(
         }),
       },
     );
-    if (!post.ok) throw new Error('HTTP ' + post.status);
-    return (await post.json()) as unknown;
+    if (!post.ok) {
+      throw new TweetDetailError(
+        'HTTP ' + post.status,
+        post.status === 400 || post.status === 404 || post.status === 422,
+      );
+    }
+    try {
+      return (await post.json()) as unknown;
+    } catch {
+      throw new TweetDetailError('TweetDetail POST returned non-JSON');
+    }
   }
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return (await res.json()) as unknown;
+  if (!res.ok) {
+    throw new TweetDetailError(
+      'HTTP ' + res.status,
+      res.status === 400 || res.status === 404 || res.status === 422,
+    );
+  }
+  try {
+    return (await res.json()) as unknown;
+  } catch {
+    throw new TweetDetailError('TweetDetail returned non-JSON');
+  }
 }
 
 // Fetch one page of replies for a tweet. Page 1 is cached per tweet
-// id; later pages are fetched on demand (cursor). On a 404/422 the
-// operation is rediscovered once and the call retried once.
+// id; later pages are fetched on demand (cursor). Only validated
+// pages are cached — a failure (stale queryId, GraphQL error,
+// unrecognised shape) throws after retrying with each remaining
+// discovery source (SSR -> placeholder.json -> hardcoded), so the
+// popup shows its error/retry state and the next open tries again
+// instead of serving a cached empty page.
 export async function fetchTweetReplies(
   tweetId: string,
   cursor?: string,
@@ -628,38 +880,42 @@ export async function fetchTweetReplies(
     const cached = repliesCache.get(tweetId);
     if (cached) return cached;
   }
-  const op = await discoverTweetDetail(tweetId);
-  let data: unknown;
-  try {
-    data = await callTweetDetail(op, tweetId, cursor);
-  } catch (err) {
-    // Stale queryId / renamed variable: rediscover once and retry once.
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('404') || msg.includes('422')) {
-      cachedOp = null;
-      const fresh = await discoverTweetDetail(tweetId);
-      data = await callTweetDetail(fresh, tweetId, cursor);
-    } else {
-      throw err;
+  const triedQueryIds = new Set<string>();
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const op = await discoverTweetDetail(tweetId, triedQueryIds);
+    if (!op) break;
+    triedQueryIds.add(op.queryId);
+    try {
+      const payload = await callTweetDetail(op, tweetId, cursor);
+      const page = parseTweetDetailPayload(payload, tweetId, !cursor);
+      cachedOp = op;
+      if (!cursor) {
+        repliesCache.set(tweetId, page);
+      } else if (repliesCache.has(tweetId)) {
+        const prev = repliesCache.get(tweetId) as RepliesPage;
+        const merged: RepliesPage = {
+          replies: [...prev.replies, ...page.replies],
+          nextCursor: page.nextCursor,
+          quotedPermalink: prev.quotedPermalink ?? page.quotedPermalink,
+        };
+        repliesCache.set(tweetId, merged);
+      }
+      return page;
+    } catch (err) {
+      lastError = err;
+      if (cachedOp?.queryId === op.queryId) cachedOp = null;
+      const retryable =
+        err instanceof TweetDetailError ? err.retryable : true;
+      if (!retryable) break;
+      // else: rediscover excluding this queryId and try the next
+      // source; a network-level failure also lands here and gets
+      // a fresh attempt rather than an instant empty page.
     }
   }
-  const page = extractReplies(
-    (data as { data?: unknown } | undefined)?.data ?? data,
-    tweetId,
-  );
-  if (!cursor) {
-    // Cache page 1 (replies + cursor) so reopening is free.
-    repliesCache.set(tweetId, page);
-  } else if (repliesCache.has(tweetId)) {
-    const prev = repliesCache.get(tweetId) as RepliesPage;
-    const merged: RepliesPage = {
-      replies: [...prev.replies, ...page.replies],
-      nextCursor: page.nextCursor,
-      quotedPermalink: prev.quotedPermalink ?? page.quotedPermalink,
-    };
-    repliesCache.set(tweetId, merged);
-  }
-  return page;
+  throw lastError instanceof Error
+    ? lastError
+    : new TweetDetailError('TweetDetail request failed');
 }
 
 // Drop the per-tweet cache entry (e.g. after a failed load, so the

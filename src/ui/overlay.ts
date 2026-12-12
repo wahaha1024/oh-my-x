@@ -1,4 +1,5 @@
-import { ROOT_ID, resolveTheme } from '../core/styles';
+import { ROOT_ID, detectXTheme, resolveTheme } from '../core/styles';
+import { checkForUpdate } from '../core/update';
 import { getSettings, onSettingsChange, patchSection } from '../core/config';
 import { t } from '../core/i18n';
 import { clamp } from '../core/utils';
@@ -14,9 +15,40 @@ let tabsEl: HTMLElement | null = null;
 let activeTab: Tab = 'posts';
 let open = false;
 
+// Persist the last panel tab across reloads (GM storage when
+// available, localStorage otherwise).
+const TAB_KEY = 'ohmyx.panelTab';
+function loadTab(): Tab {
+  try {
+    const v =
+      typeof GM_getValue === 'function'
+        ? GM_getValue<string>(TAB_KEY, 'posts')
+        : localStorage.getItem(TAB_KEY) || 'posts';
+    return v === 'settings' || v === 'customjs' || v === 'about' ? v : 'posts';
+  } catch {
+    return 'posts';
+  }
+}
+function saveTab(tab: Tab): void {
+  try {
+    if (typeof GM_setValue === 'function') GM_setValue(TAB_KEY, tab);
+    else localStorage.setItem(TAB_KEY, tab);
+  } catch {
+    /* storage unavailable; tab memory is best-effort */
+  }
+}
+
 function setTheme(): void {
   if (!root) return;
   root.dataset.theme = resolveTheme(getSettings().theme);
+  // Publish X's own theme/background so page-level CSS (sticky tab
+  // bar) can paint a solid bar in X's colour instead of letting
+  // post text show through a transparent one.
+  const x = detectXTheme();
+  if (x) {
+    document.documentElement.dataset.omxXTheme = x.theme;
+    document.documentElement.style.setProperty('--omx-x-bg', x.cssBackground);
+  }
 }
 
 function renderTabs(): void {
@@ -37,6 +69,7 @@ function renderTabs(): void {
     btn.textContent = label;
     btn.addEventListener('click', () => {
       activeTab = key;
+      saveTab(key);
       renderTabs();
       void renderBody();
     });
@@ -76,6 +109,13 @@ function renderAboutView(): HTMLElement {
     <div class="omx-row"><span class="omx-row-label">${t('about.version')}</span><span class="omx-range-value">${version}</span></div>
     <div class="omx-row-hint">${t('about.note')}</div>
   `;
+  const checkBtn = document.createElement('button');
+  checkBtn.type = 'button';
+  checkBtn.className = 'omx-btn';
+  checkBtn.textContent = t('about.checkUpdate');
+  checkBtn.style.marginTop = '8px';
+  checkBtn.addEventListener('click', () => checkForUpdate(toast));
+  wrap.appendChild(checkBtn);
   return wrap;
 }
 
@@ -96,7 +136,9 @@ function applyBadgePos(): void {
     // Default: top-right corner (CSS), which never covers the account box
     // at the bottom-left or X's floating buttons at the bottom-right.
     root.style.left = '';
-    root.style.top = '';
+    // Below X's right-column search box (~53px tall at the top):
+    // at top:18px the badge sat on the search input's right end.
+    root.style.top = '76px';
     root.style.right = '18px';
     root.style.bottom = '';
   } else {
@@ -122,6 +164,12 @@ export function togglePanel(force?: boolean): void {
   if (open) {
     positionPanel();
     void renderBody();
+  } else if (body) {
+    // Unmount the body on close: the records list alone can hold
+    // thousands of nodes, and keeping them in the hidden panel
+    // made every page carry that DOM until SPA navigation.
+    renderToken += 1;
+    body.innerHTML = '';
   }
 }
 
@@ -293,12 +341,35 @@ export function mountOverlay(): void {
     togglePanel(false);
   });
 
+  activeTab = loadTab();
   applyBadgePos();
   setTheme();
   renderTabs();
   // Settings forms update in place; only the theme needs re-applying here.
   // Language switches reload the page from the settings view itself.
   onSettingsChange(() => setTheme());
-  void renderBody();
+  // X theme can flip without a settings change (its own display
+  // settings / OS scheme): watch body/html attributes and the
+  // colour-scheme media query so an auto panel tracks X live.
+  let themeTimer: ReturnType<typeof setTimeout> | null = null;
+  const queueTheme = () => {
+    if (themeTimer) return;
+    themeTimer = setTimeout(() => {
+      themeTimer = null;
+      setTheme();
+    }, 120);
+  };
+  const themeObserver = new MutationObserver(queueTheme);
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+  if (document.body) {
+    themeObserver.observe(document.body, { attributes: true, attributeFilter: ['style', 'class'] });
+  }
+  try {
+    window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', queueTheme);
+  } catch {
+    /* older engines: attribute watching still covers X flips */
+  }
+  // No initial renderBody(): the panel starts closed, and rendering
+  // the records list up front built thousands of hidden nodes.
   installHealthCheck();
 }

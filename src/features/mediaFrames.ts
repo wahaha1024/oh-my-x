@@ -19,12 +19,24 @@
  * layout box: every h-full ancestor keeps the uncapped height.
  * So each media element and every ancestor up to and including
  * the overflow-hidden layer gets .omx-media-cap (max-height in
- * CSS), stopping before the post root / flex-col container. The
- * overflow-hidden layer itself is the frame (.omx-media-frame):
- * the width-scale rule applies there only, so nested ancestors
- * never compound the percentage. Verified live: with the whole
- * chain capped the frame height becomes the cap and the outer
- * box shrinks; object-fit: contain letterboxes, no crop.
+ * CSS), stopping before the post root / flex-col container.
+ *
+ * The first overflow-hidden layer is NOT always the outermost
+ * box that reserves space (verified live 2026-12-12, Windows B,
+ * 1315px media column, imageScale 0.5, max-height 50vh): a video
+ * post's outer div.group.relative.w-full.overflow-hidden aspect
+ * container stayed 1315x1644 around a capped 657x539 frame
+ * (1105px of blank), a multi-photo carousel's absolute inset-0
+ * layer stayed 1315x1115 around a 644x537 frame, and link-card /
+ * article-cover containers likewise kept full-width height around
+ * the capped cover. So the chain keeps climbing past the first
+ * overflow-hidden layer while ancestors are still media-only
+ * shells (aspect / absolute / overflow-hidden / group-relative
+ * containers holding no post text, header or action bar); those
+ * outer shells get .omx-media-shell and the outermost one is the
+ * frame (.omx-media-frame), so the width-scale rule applies once
+ * at the true outer box and never compounds. object-fit: contain
+ * letterboxes inside the capped box; no crop.
  *
  * Frames holding more than one photo (or belonging to a post with
  * several photos, i.e. grid cells) get .omx-multi-photo: narrowing
@@ -35,7 +47,7 @@
  * and each photo inside gets object-fit: contain.
  */
 
-import { postElements, postImagesOf } from '../core/dom';
+import { POST_TEXT_SELECTOR, postElements, postImagesOf } from '../core/dom';
 
 const OLD_FRAME_SELECTOR =
   ':is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"])';
@@ -43,6 +55,31 @@ const PHOTO_SELECTOR = '[data-testid="tweetPhoto"]';
 const FRAME_CLASS = 'omx-media-frame';
 const MULTI_CLASS = 'omx-multi-photo';
 const CAP_CLASS = 'omx-media-cap';
+const SHELL_CLASS = 'omx-media-shell';
+
+// Link-card thumbnails and article covers are not post photos
+// (card_img, not /media/), so postImagesOf misses them; their
+// containers reserve the same full-width aspect height and leave
+// the same blank around the capped cover, so they are classified
+// as media too. Cover labels mirror tweetPopup's article markers.
+const CARD_IMAGE_SELECTOR = 'img[src*="pbs.twimg.com/card_img/"]';
+const ARTICLE_COVER_SELECTOR = [
+  '[data-testid="article-cover-image"]',
+  '[aria-label="文章封面图片"]',
+  '[aria-label="文章封面圖片"]',
+  '[aria-label="Article cover image"]',
+  '[aria-label="記事のカバー画像"]',
+  '[aria-label="기사 표지 이미지"]',
+  '[aria-label="Imagen de portada del artículo"]',
+  '[aria-label="Imagem de capa do artigo"]',
+  '[aria-label="Image de couverture de l’article"]',
+  '[aria-label="Artikel-Titelbild"]',
+  '[aria-label="Immagine di copertina dell’articolo"]',
+  '[aria-label="Обложка статьи"]',
+  '[aria-label="صورة غلاف المقال"]',
+  '[aria-label="Makale kapak resmi"]',
+  '[aria-label="लेख कवर छवि"]',
+].join(', ');
 
 function isOverflowHidden(el: HTMLElement): boolean {
   if (el.classList.contains('overflow-hidden')) return true;
@@ -60,26 +97,86 @@ function isFlexCol(el: HTMLElement): boolean {
 }
 
 /**
+ * Is this ancestor still just a media shell — an aspect-ratio /
+ * absolute / overflow-hidden container that reserves space for the
+ * media and holds nothing else of the post? Such shells above the
+ * first overflow-hidden layer must be capped too, or they keep
+ * their full-width aspect height around the capped frame (the
+ * 1105px blank under a capped video). Anything holding post text,
+ * the author header (time link), the action bar, a quote container
+ * or a card's title/excerpt text is not a shell: capping it would
+ * shrink or clip real content.
+ */
+function isMediaShell(el: HTMLElement): boolean {
+  // Quote containers navigate as a whole and hold author + text.
+  if (el.getAttribute('role') === 'link') return false;
+  if (el.querySelector('.x-engagement-button')) return false;
+  if (el.querySelector(POST_TEXT_SELECTOR)) return false;
+  if (el.querySelector('a[href*="/status/"] time')) return false;
+  // Card titles/excerpts and quoted text live outside the cover
+  // shell; a shell's own text is at most a duration/badge label.
+  const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+  if (text.length > 60) return false;
+  const cls = el.classList;
+  const hasAspectClass = [...cls].some((c) => c.startsWith('aspect-'));
+  let computedAspect = false;
+  let computedPosition = '';
+  try {
+    const cs = getComputedStyle(el);
+    computedAspect = !!cs.aspectRatio && cs.aspectRatio !== 'auto';
+    computedPosition = cs.position || '';
+  } catch {
+    /* class signals only */
+  }
+  return (
+    isOverflowHidden(el) ||
+    hasAspectClass ||
+    computedAspect ||
+    cls.contains('absolute') ||
+    computedPosition === 'absolute' ||
+    (cls.contains('group') && cls.contains('relative')) ||
+    (cls.contains('relative') && cls.contains('w-full')) ||
+    (computedPosition === 'relative' && cls.contains('w-full')) ||
+    // Carousel track / slide row stretched to the shell box.
+    (cls.contains('flex') && (cls.contains('h-full') || cls.contains('w-full')))
+  );
+}
+
+/**
  * Walk from a media element up its ancestor chain, collecting the
- * elements that need the height cap. Stops after (and including)
- * the first overflow-hidden ancestor, the old-DOM spacer frame,
- * or before the post root / flex-col container, whichever comes
- * first. Returns the chain (media first) and the frame element
- * (outermost capped ancestor) for width scaling.
+ * elements that need the height cap. The chain always reaches the
+ * first overflow-hidden ancestor (or the old-DOM spacer frame);
+ * for new-DOM media it then keeps climbing while ancestors are
+ * media-only shells (see isMediaShell), because that outer aspect
+ * container is the box that actually reserves the blank height.
+ * Stops before the post root / flex-col media column. Returns the
+ * chain (media first), the frame element (outermost capped
+ * ancestor, where width scaling applies) and the shell elements
+ * above the first overflow-hidden layer. Old-DOM tweetPhoto media
+ * never extends: its frame geometry is verified as-is on the flex
+ * layout and the spacer frame already owns the height.
  */
 function capChainOf(
   media: Element,
   postRoot: Element,
-): { chain: HTMLElement[]; frame: HTMLElement | null } {
+  extend: boolean,
+): { chain: HTMLElement[]; frame: HTMLElement | null; shells: HTMLElement[] } {
   const chain: HTMLElement[] = [];
+  const shells: HTMLElement[] = [];
   if (media instanceof HTMLElement) chain.push(media);
   let frame: HTMLElement | null = null;
+  let reachedBoundary = false;
   let el = media.parentElement;
   while (el && el !== postRoot && el !== document.body) {
     if (isFlexCol(el)) break;
+    if (reachedBoundary && !isMediaShell(el)) break;
     chain.push(el);
     frame = el;
-    if (el.matches(OLD_FRAME_SELECTOR) || isOverflowHidden(el)) break;
+    if (reachedBoundary) shells.push(el);
+    if (el.matches(OLD_FRAME_SELECTOR) || isOverflowHidden(el)) {
+      if (!extend) break;
+      reachedBoundary = true;
+    }
     el = el.parentElement;
   }
   if (!frame) {
@@ -87,10 +184,20 @@ function capChainOf(
     // ancestor): fall back to the photo link / parent as before.
     const link = media.closest<HTMLElement>('a[href*="/photo/"]');
     const parent = media.parentElement;
-    frame = link || (parent && parent !== postRoot ? parent : null);
+    // Never fall back to the flex-col media column / card container:
+    // capping that would shrink the whole card (title included).
+    // The media element itself (e.g. an article cover div sitting
+    // directly in the card column) is the safe frame then.
+    frame =
+      link ||
+      (parent && parent !== postRoot && !isFlexCol(parent)
+        ? parent
+        : media instanceof HTMLElement
+          ? media
+          : null);
     if (frame && !chain.includes(frame)) chain.push(frame);
   }
-  return { chain, frame };
+  return { chain, frame, shells };
 }
 
 /**
@@ -102,14 +209,30 @@ export function classifyMediaFrames(): void {
   try {
     const frames = new Map<HTMLElement, boolean>();
     const caps = new Set<HTMLElement>();
+    const shells = new Set<HTMLElement>();
     const mark = (frame: HTMLElement | null, multi: boolean): void => {
       if (!frame) return;
       frames.set(frame, (frames.get(frame) ?? false) || multi);
     };
-    const markChain = (media: Element, postRoot: Element, multi: boolean): void => {
-      const { chain, frame } = capChainOf(media, postRoot);
+    const markChain = (
+      media: Element,
+      postRoot: Element,
+      multi: boolean,
+      extend = true,
+    ): void => {
+      const { chain, frame, shells: chainShells } = capChainOf(media, postRoot, extend);
       for (const el of chain) caps.add(el);
-      mark(frame, multi);
+      for (const el of chainShells) shells.add(el);
+      // A shell that ends up holding several media (carousel track,
+      // photo grid) is multi even when reached from one photo, so
+      // the width rule never narrows the shared container.
+      const frameMulti =
+        multi ||
+        (!!frame &&
+          frame.querySelectorAll(
+            'img[src*="pbs.twimg.com/media/"], video',
+          ).length > 1);
+      mark(frame, frameMulti);
     };
 
     // Old DOM frames (multi = more than one tweetPhoto inside).
@@ -135,9 +258,23 @@ export function classifyMediaFrames(): void {
       try {
         const images = postImagesOf(article);
         const multi = images.length > 1;
-        for (const img of images) markChain(img, article, multi);
+        for (const img of images) {
+          // Old-DOM tweetPhoto geometry is verified as-is; only
+          // new-DOM media extends to the outer aspect shell.
+          markChain(img, article, multi, !img.closest(PHOTO_SELECTOR));
+        }
         for (const video of article.querySelectorAll<HTMLVideoElement>('video')) {
           markChain(video, article, false);
+        }
+        // Link-card thumbnails and article covers: single-media
+        // cards whose cover shell reserves the blank height. The
+        // shell climb stops at the card's title/excerpt text, so
+        // only the cover box is capped, never the whole card.
+        for (const img of article.querySelectorAll<HTMLImageElement>(CARD_IMAGE_SELECTOR)) {
+          markChain(img, article, false);
+        }
+        for (const cover of article.querySelectorAll<HTMLElement>(ARTICLE_COVER_SELECTOR)) {
+          markChain(cover, article, false);
         }
       } catch {
         /* best effort per post */
@@ -147,6 +284,33 @@ export function classifyMediaFrames(): void {
     for (const el of caps) {
       try {
         if (!el.classList.contains(CAP_CLASS)) el.classList.add(CAP_CLASS);
+      } catch {
+        /* best effort per element */
+      }
+    }
+    for (const el of shells) {
+      try {
+        if (!el.classList.contains(SHELL_CLASS)) el.classList.add(SHELL_CLASS);
+      } catch {
+        /* best effort per element */
+      }
+    }
+    // React reuses DOM nodes across posts: a container tagged for a
+    // previous post's media must not keep its cap when reused for a
+    // text post (that would clip text at the image max-height).
+    // Drop stale tags outside the popup clone (whose copied tags
+    // are intentional and not part of this classification pass).
+    for (const el of document.querySelectorAll<HTMLElement>(
+      `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}`,
+    )) {
+      try {
+        if (el.closest('.omx-tweet-popup')) continue;
+        if (!frames.has(el)) {
+          el.classList.remove(FRAME_CLASS);
+          el.classList.remove(MULTI_CLASS);
+        }
+        if (!caps.has(el)) el.classList.remove(CAP_CLASS);
+        if (!shells.has(el)) el.classList.remove(SHELL_CLASS);
       } catch {
         /* best effort per element */
       }

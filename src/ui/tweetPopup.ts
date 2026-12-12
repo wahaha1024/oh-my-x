@@ -162,7 +162,7 @@ function openTweetPopup(article: Element): void {
   const show = (): void => {
     if (!tpBody || !tpOverlay) return;
     const clone = cloneArticleIntoPopup(article, tpBody, statusUrl);
-    attachComments(article, tpBody, clone);
+    attachComments(article, tpBody, clone, statusUrl);
     tpOverlay.hidden = false;
   };
   if (expandShowMore(article)) {
@@ -177,7 +177,12 @@ function openTweetPopup(article: Element): void {
 // opens; page 1 is cached per tweet id. Any failure degrades to the
 // footer "Open in X" link (the note says so); nothing is retried
 // aggressively.
-function attachComments(article: Element, body: HTMLElement, clone: Element): void {
+function attachComments(
+  article: Element,
+  body: HTMLElement,
+  clone: Element,
+  statusUrl: string,
+): void {
   const id = tweetIdOf(article);
   const comments = document.createElement('div');
   comments.className = 'omx-tp-comments';
@@ -190,11 +195,39 @@ function attachComments(article: Element, body: HTMLElement, clone: Element): vo
   comments.appendChild(list);
   const note = document.createElement('div');
   note.className = 'omx-tp-comments-note';
-  note.textContent = t('settings.popup.commentsLoading');
   comments.appendChild(note);
   body.appendChild(comments);
-  if (!id) {
+
+  // Failure is shown as an error with retry + open-in-X, never as
+  // "no replies": fetchTweetReplies only resolves for a validated
+  // page (a genuinely empty one included) and never caches
+  // failures, so retrying here re-runs discovery + request.
+  const showError = (retry: (() => void) | null): void => {
     note.textContent = t('settings.popup.commentsError');
+    if (!note.isConnected) comments.appendChild(note);
+    comments.querySelector('.omx-tp-comments-retry')?.remove();
+    comments.querySelector('.omx-tp-comments-open')?.remove();
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'omx-tp-comments-more omx-tp-comments-retry';
+    retryBtn.textContent = t('settings.popup.commentsRetry');
+    retryBtn.hidden = !retry;
+    retryBtn.addEventListener('click', () => {
+      retryBtn.remove();
+      comments.querySelector('.omx-tp-comments-open')?.remove();
+      retry?.();
+    });
+    const openLink = document.createElement('a');
+    openLink.className = 'omx-tp-comments-more omx-tp-comments-open';
+    openLink.href = statusUrl;
+    openLink.target = '_blank';
+    openLink.rel = 'noopener';
+    openLink.textContent = t('settings.popup.openOriginal');
+    comments.append(retryBtn, openLink);
+  };
+
+  if (!id) {
+    showError(null);
     return;
   }
   let cursor: string | null = null;
@@ -203,7 +236,7 @@ function attachComments(article: Element, body: HTMLElement, clone: Element): vo
   loadMoreBtn.type = 'button';
   loadMoreBtn.className = 'omx-tp-comments-more';
   loadMoreBtn.textContent = t('settings.popup.commentsLoadMore');
-  loadMoreBtn.addEventListener('click', () => {
+  const loadMore = (): void => {
     if (loading || !cursor) return;
     loading = true;
     loadMoreBtn.disabled = true;
@@ -224,30 +257,40 @@ function attachComments(article: Element, body: HTMLElement, clone: Element): vo
         loading = false;
         loadMoreBtn.disabled = false;
         loadMoreBtn.textContent = t('settings.popup.commentsLoadMore');
-        note.textContent = t('settings.popup.commentsError');
+        if (!loadMoreBtn.isConnected) comments.appendChild(loadMoreBtn);
+        // The note was removed after page 1 loaded; showError
+        // re-attaches it so the failure is actually visible.
+        showError(loadMore);
       });
-  });
-  fetchTweetReplies(id)
-    .then((page) => {
-      // Scope to this popup's clone: if the user already opened
-      // another post, this late response must not retarget its cards.
-      updatePendingCardUrls(clone, page.quotedPermalink);
-      note.remove();
-      cursor = page.nextCursor;
-      if (page.replies.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'omx-tp-comments-note';
-        empty.textContent = t('settings.popup.commentsEmpty');
-        comments.appendChild(empty);
-        return;
-      }
-      for (const reply of page.replies) list.appendChild(renderReply(reply));
-      if (cursor) comments.appendChild(loadMoreBtn);
-    })
-    .catch(() => {
-      clearRepliesCache(id);
-      note.textContent = t('settings.popup.commentsError');
-    });
+  };
+  loadMoreBtn.addEventListener('click', loadMore);
+
+  const loadFirst = (): void => {
+    note.textContent = t('settings.popup.commentsLoading');
+    if (!note.isConnected) comments.appendChild(note);
+    fetchTweetReplies(id)
+      .then((page) => {
+        // Scope to this popup's clone: if the user already opened
+        // another post, this late response must not retarget its cards.
+        updatePendingCardUrls(clone, page.quotedPermalink);
+        note.remove();
+        cursor = page.nextCursor;
+        if (page.replies.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'omx-tp-comments-note omx-tp-comments-empty';
+          empty.textContent = t('settings.popup.commentsEmpty');
+          comments.appendChild(empty);
+          return;
+        }
+        for (const reply of page.replies) list.appendChild(renderReply(reply));
+        if (cursor) comments.appendChild(loadMoreBtn);
+      })
+      .catch(() => {
+        clearRepliesCache(id);
+        showError(loadFirst);
+      });
+  };
+  loadFirst();
 }
 
 // Render one reply as a link to its status page (opens in a new
@@ -353,7 +396,51 @@ const ARTICLE_CARD_MARKER_SELECTOR = [
   '[data-testid="article-cover-image"]',
   ...ARTICLE_LABELS.map((label) => `[role="img"][aria-label="${label}"]`),
   ...ARTICLE_COVER_LABELS.map((label) => `[aria-label="${label}"]`),
+  // Grid/new-DOM variants (verified missing live 2026-12-12: an
+  // article card in the popup got no marking at all). Broader
+  // hooks: any article-ish testid, aria-labels mentioning the
+  // article/cover, cover <img> alt text, and article links.
+  // markArticleCards filters out markers that contain the action
+  // bar or main text, so a broad match on a post-level container
+  // cannot tag the whole post.
+  '[data-testid*="article" i]',
+  '[aria-label*="文章"]',
+  '[aria-label*="article" i]',
+  'img[alt*="文章"]',
+  'img[alt*="article" i]',
+  'a[href*="/i/article/"]',
 ].join(', ');
+
+// Exact article-label leaves ("文章" / "Article" badge on the card)
+// are markers too — in the grid DOM the badge may be a plain text
+// leaf with no aria/testid hook at all.
+function articleLabelLeaves(root: Element): Element[] {
+  const bodyTexts = Array.from(root.querySelectorAll(POST_TEXT_SELECTOR));
+  const mainBody = bodyTexts[0] ?? null;
+  const out: Element[] = [];
+  for (const el of root.querySelectorAll('span, div')) {
+    if (el.children.length !== 0) continue;
+    if (mainBody && mainBody.contains(el)) continue;
+    const text = (el.textContent || '').trim();
+    if (ARTICLE_LABELS.includes(text) || ARTICLE_COVER_LABELS.includes(text)) out.push(el);
+  }
+  return out;
+}
+
+function articleMarkersOf(root: Element): Element[] {
+  const found = [
+    ...Array.from(root.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR)),
+    ...articleLabelLeaves(root),
+  ];
+  // Drop markers that are clearly post-level containers and
+  // markers nested inside another marker (keep the outermost).
+  return found.filter((marker, index) => {
+    if (marker === root) return false;
+    if (containsActionBar(marker)) return false;
+    if (marker.closest('[role="group"]')) return false;
+    return !found.some((other, otherIndex) => otherIndex !== index && other.contains(marker));
+  });
+}
 
 function containsActionBar(node: Element): boolean {
   return !!node.querySelector(
@@ -492,7 +579,7 @@ function quotedUrlFromReact(
   const pageArticle = pageArticleCounterpart(originalArticle, mainId);
   if (!pageArticle) return null;
   const pageMarker =
-    pageArticle.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR)[markerIndex] ?? null;
+    articleMarkersOf(pageArticle)[markerIndex] ?? null;
   return reactStatusUrlFromElement(pageMarker, pageArticle, mainId);
 }
 
@@ -502,9 +589,9 @@ function markArticleCards(
   mainId: string,
   statusUrl: string,
 ): void {
-  const cloneMarkers = Array.from(clone.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR));
+  const cloneMarkers = articleMarkersOf(clone);
   if (cloneMarkers.length === 0) return;
-  const originalMarkers = Array.from(original.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR));
+  const originalMarkers = articleMarkersOf(original);
   const quotedCard = findQuotedCard(clone);
   const texts = clone.querySelectorAll(POST_TEXT_SELECTOR);
   const mainText = texts[0] ?? null;
@@ -677,6 +764,8 @@ export function startTweetPopup(): void {
       const settings = getSettings();
       if (!settings.popup?.enabled) return;
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      // Already handled (e.g. lightbox claimed a media click).
+      if (event.defaultPrevented) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (target.closest('.omx-tweet-popup')) return;
@@ -693,8 +782,24 @@ export function startTweetPopup(): void {
       // keep their native behaviour; only the post body opens the
       // popup.
       if (target.closest('[data-testid="tweetPhoto"]')) return;
+      // Media frames/shells: the click target is often an overlay
+      // or aspect-shell element, not the <img> itself, so checking
+      // only closest('img') let media clicks fall through to the
+      // popup while the lightbox also opened (2026-12-12). But a
+      // frame tag can also sit on a container that wraps the whole
+      // post (article-cover climb), so only exclude when the frame
+      // holds no body text and the click is not on body text.
+      const mediaFrame = target.closest('.omx-media-frame, .omx-media-shell');
+      if (
+        mediaFrame &&
+        !target.closest(POST_TEXT_SELECTOR) &&
+        !mediaFrame.querySelector(POST_TEXT_SELECTOR)
+      ) {
+        return;
+      }
       const img = target.closest('img');
       if (img && isPostImage(img)) return;
+      if (img && /pbs\.twimg\.com\/(media|card_img|amplify_video_thumb)\//.test(img.src)) return;
       if (target.closest('video')) return;
       if (target.closest('[role="group"]')) return;
       if (target.closest('a')) return;

@@ -44,7 +44,7 @@ export interface AppearanceSettings {
 }
 
 export type RetweetMode = 'show' | 'hide';
-export type QuoteMode = 'show' | 'hide';
+export type QuoteMode = 'show' | 'dim' | 'hide';
 export type ReadingTheme = 'follow' | 'paper' | 'oled';
 
 export interface FilterSettings {

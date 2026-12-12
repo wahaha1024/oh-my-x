@@ -1,7 +1,14 @@
 declare const GM_addStyle: ((css: string) => HTMLStyleElement) | undefined;
 declare const GM_deleteValue: ((key: string) => void) | undefined;
 declare const GM_download:
-  | ((details: { url: string; name: string; onload?: () => void; onerror?: (e: unknown) => void }) => void)
+  | ((details: {
+      url: string;
+      name: string;
+      onload?: () => void;
+      onerror?: (e: unknown) => void;
+      ontimeout?: () => void;
+      timeout?: number;
+    }) => { abort?: () => void } | void)
   | undefined;
 declare const GM_getValue: (<T>(key: string, fallback?: T) => T) | undefined;
 declare const GM_info: { script?: { version?: string } } | undefined;
@@ -12,6 +19,7 @@ declare const GM_xmlhttpRequest:
       method: string;
       url: string;
       headers?: Record<string, string>;
+      data?: string;
       responseType?: string;
       onload?: (res: { status: number; response: unknown; responseText?: string }) => void;
       onerror?: (e: unknown) => void;

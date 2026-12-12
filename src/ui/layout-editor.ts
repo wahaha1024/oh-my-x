@@ -17,8 +17,8 @@ const MAX_CENTER = 1400;
 const MAX_RIGHT = 700;
 // Drag snapping: percentages are integers, so a drag snaps to 1%.
 // (Was 5px coarse / 1px fine when widths were px.)
-const DRAG_STEP = 1;
-const DRAG_FINE_STEP = 1;
+const DRAG_STEP = 0.5;
+const DRAG_FINE_STEP = 0.1;
 const DRAG_KEY_STEP = 1;
 
 /** px bounds as viewport percentages, against the current window. */
@@ -184,8 +184,28 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   // 顺序：左 | 线1 | 中 | 线2 | 右 | 边距（右栏与边距二选一显示）
   stage.append(left.el, d1, center.el, d2, right.el, gap.el);
 
+  // Snapshot at editor creation (panel open): drags apply live,
+  // so without an undo a mis-drag could only be fixed by resetting
+  // to defaults, losing the user's custom ratios.
+  const snapshot = {
+    layout: { ...getSettings().layout },
+    reading: {
+      contentWidth: getSettings().reading.contentWidth,
+      contentFollowCenter: getSettings().reading.contentFollowCenter,
+    },
+  };
   const foot = document.createElement('div');
   foot.className = 'omx-layout-editor-foot';
+  const undoBtn = document.createElement('button');
+  undoBtn.type = 'button';
+  undoBtn.className = 'omx-btn';
+  undoBtn.textContent = t('settings.layout.undo');
+  undoBtn.addEventListener('click', () => {
+    patchSection('layout', { ...snapshot.layout });
+    patchSection('reading', { ...snapshot.reading });
+    render();
+    onChange?.(getSettings().layout);
+  });
   const resetBtn = document.createElement('button');
   resetBtn.type = 'button';
   resetBtn.className = 'omx-btn';
@@ -197,7 +217,7 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   });
   const totalEl = document.createElement('span');
   totalEl.className = 'omx-layout-editor-total';
-  foot.append(resetBtn, totalEl);
+  foot.append(undoBtn, resetBtn, totalEl);
   wrap.append(foot);
 
   let drag:
@@ -210,6 +230,10 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
         gap: number;
         scale: number;
         moved: boolean;
+        origLeft: number;
+        origCenter: number;
+        origRight: number;
+        origGap: number;
       }
     | null = null;
   let pending: Partial<LayoutSettings> | null = null;
@@ -308,6 +332,10 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
         gap: s.rightGap,
         scale: scaleFor(!s.hideLeft, !s.hideSidebar),
         moved: false,
+        origLeft: s.leftPct,
+        origCenter: s.centerPct,
+        origRight: s.rightPct,
+        origGap: s.rightGap,
       };
       (which === 1 ? d1 : d2).classList.add('is-dragging');
       stage.setPointerCapture?.(event.pointerId);
@@ -333,9 +361,9 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
         const newLeft = clamp(
           snap(drag!.left + dx, step),
           minLeftPct(),
-          100 - minCenterPct() - drag!.right,
+          Math.min(40, 100 - Math.max(minCenterPct(), 30) - drag!.right),
         );
-        drag!.left = Math.round(newLeft);
+        drag!.left = Math.round(newLeft * 10) / 10;
         scheduleSave({ leftPct: drag!.left });
         render({
           left: drag!.left,
@@ -346,9 +374,13 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
         return;
       }
       const pair = drag!.left + drag!.center;
-      const newLeft = clamp(snap(drag!.left + dx, step), minLeftPct(), pair - minCenterPct());
-      drag!.left = Math.round(newLeft);
-      drag!.center = Math.round(pair - newLeft);
+      const newLeft = clamp(
+        snap(drag!.left + dx, step),
+        minLeftPct(),
+        Math.min(40, pair - Math.max(minCenterPct(), 30)),
+      );
+      drag!.left = Math.round(newLeft * 10) / 10;
+      drag!.center = Math.round((pair - drag!.left) * 10) / 10;
       scheduleSave({ leftPct: drag!.left, centerPct: drag!.center });
       render({ left: drag!.left, center: drag!.center, right: drag!.right, gap: drag!.gap });
     } else if (showRight) {
@@ -358,9 +390,9 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
         const newRight = clamp(
           snap(drag!.right - dx, step),
           minRightPct(),
-          100 - minCenterPct() - drag!.left,
+          Math.min(40, 100 - Math.max(minCenterPct(), 30) - drag!.left),
         );
-        drag!.right = Math.round(newRight);
+        drag!.right = Math.round(newRight * 10) / 10;
         scheduleSave({ rightPct: drag!.right });
         render({
           left: drag!.left,
@@ -371,9 +403,13 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
         return;
       }
       const pair = drag!.center + drag!.right;
-      const newRight = clamp(snap(drag!.right - dx, step), minRightPct(), pair - minCenterPct());
-      drag!.right = Math.round(newRight);
-      drag!.center = Math.round(pair - newRight);
+      const newRight = clamp(
+        snap(drag!.right - dx, step),
+        minRightPct(),
+        Math.min(40, pair - Math.max(minCenterPct(), 30)),
+      );
+      drag!.right = Math.round(newRight * 10) / 10;
+      drag!.center = Math.round((pair - drag!.right) * 10) / 10;
       scheduleSave({ centerPct: drag!.center, rightPct: drag!.right });
       render({ left: drag!.left, center: drag!.center, right: drag!.right, gap: drag!.gap });
     } else {
@@ -388,11 +424,35 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
     }
   };
 
+  let moveRaf = 0;
+  let lastMove: PointerEvent | null = null;
   stage.addEventListener('pointermove', (event) => {
     if (!drag) return;
-    const dx = (event.clientX - drag.startX) / drag.scale;
-    if (Math.abs(event.clientX - drag.startX) > 4) drag.moved = true;
-    applyDragDelta(drag.which, dx, event.shiftKey);
+    lastMove = event;
+    if (moveRaf) return;
+    moveRaf = requestAnimationFrame(() => {
+      moveRaf = 0;
+      if (!drag || !lastMove) return;
+      const dx = (lastMove.clientX - drag.startX) / drag.scale;
+      if (Math.abs(lastMove.clientX - drag.startX) > 2) drag.moved = true;
+      applyDragDelta(drag.which, dx, lastMove.shiftKey);
+    });
+  });
+  stage.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !drag) return;
+    // Cancel: restore the ratios from drag start.
+    const start = drag;
+    drag = null;
+    d1.classList.remove('is-dragging');
+    d2.classList.remove('is-dragging');
+    pending = null;
+    patchSection('layout', {
+      leftPct: start.origLeft,
+      centerPct: start.origCenter,
+      rightPct: start.origRight,
+      rightGap: start.origGap,
+    });
+    render();
   });
 
   // Keyboard: focus a divider, ArrowLeft/Right moves it ±1%.
@@ -410,6 +470,10 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       gap: s.rightGap,
       scale: scaleFor(!s.hideLeft, !s.hideSidebar),
       moved: true,
+      origLeft: s.leftPct,
+      origCenter: s.centerPct,
+      origRight: s.rightPct,
+      origGap: s.rightGap,
     };
     const delta = (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? DRAG_FINE_STEP : DRAG_KEY_STEP);
     applyDragDelta(which, delta, event.shiftKey);

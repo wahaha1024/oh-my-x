@@ -13,6 +13,12 @@ let filter: Filter = 'all';
 let sort: Sort = 'captured';
 let query = '';
 
+/** Records rendered per page. Rendering all records (2730 live,
+ *  cap 5000) built 10000+ DOM nodes and kept them in the hidden
+ *  panel after close; now only one page is in the DOM and the
+ *  panel unmounts the list on close/tab switch (overlay.ts). */
+export const POSTS_PAGE_SIZE = 50;
+
 function matches(post: PostRecord): boolean {
   if (filter === 'favorite' && !post.favorite) return false;
   if (filter === 'pinned' && !post.pinned) return false;
@@ -72,9 +78,11 @@ function itemElement(post: PostRecord, refresh: () => void): HTMLElement {
       <button class="omx-icon-btn" data-act="pin" data-active="${post.pinned}" title="${t(post.pinned ? 'posts.unpin' : 'posts.pin')}">${post.pinned ? '▲' : '△'}</button>
       <button class="omx-icon-btn" data-act="note" title="${t('posts.note')}">✎</button>
       <button class="omx-icon-btn" data-act="open" title="${t('posts.open')}">↗</button>
+      <button class="omx-icon-btn" data-act="delete" title="${t('posts.delete')}" aria-label="${t('posts.delete')}">🗑</button>
     </div>
   `;
   item.querySelectorAll<HTMLButtonElement>('.omx-icon-btn').forEach((btn) => {
+    if (!btn.getAttribute('aria-label') && btn.title) btn.setAttribute('aria-label', btn.title);
     btn.addEventListener('click', async (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -93,6 +101,10 @@ function itemElement(post: PostRecord, refresh: () => void): HTMLElement {
         }
       } else if (act === 'open') {
         window.open(post.url, '_blank', 'noopener');
+      } else if (act === 'delete') {
+        await deletePost(post.id);
+        toast(t('posts.deleted'));
+        refresh();
       }
     });
   });
@@ -120,6 +132,7 @@ export async function renderPostsView(): Promise<HTMLElement> {
   search.className = 'omx-input';
   search.type = 'search';
   search.placeholder = t('posts.search');
+  search.setAttribute('aria-label', t('posts.search'));
   search.value = query;
   toolbar.appendChild(search);
 
@@ -143,7 +156,7 @@ export async function renderPostsView(): Promise<HTMLElement> {
       filter = key;
       chips.querySelectorAll('.omx-chip').forEach((c) => c.setAttribute('aria-pressed', 'false'));
       chip.setAttribute('aria-pressed', 'true');
-      void refresh();
+      void refresh(true);
     });
     chips.appendChild(chip);
   }
@@ -152,6 +165,7 @@ export async function renderPostsView(): Promise<HTMLElement> {
   sortRow.className = 'omx-toolbar';
   const sortSelect = document.createElement('select');
   sortSelect.className = 'omx-select';
+  sortSelect.setAttribute('aria-label', t('posts.sort.captured'));
   sortSelect.innerHTML = `
     <option value="captured">${t('posts.sort.captured')}</option>
     <option value="author">${t('posts.sort.author')}</option>
@@ -159,7 +173,7 @@ export async function renderPostsView(): Promise<HTMLElement> {
   sortSelect.value = sort;
   sortSelect.addEventListener('change', () => {
     sort = sortSelect.value as Sort;
-    void refresh();
+    void refresh(true);
   });
 
   const exportBtn = document.createElement('button');
@@ -190,7 +204,8 @@ export async function renderPostsView(): Promise<HTMLElement> {
       if (!file) return;
       const n = await importAll(await file.text());
       toast(`${t('toast.saved')} (${n})`);
-      void refresh();
+      cachedAll = null;
+      void refresh(true);
     });
     input.click();
   });
@@ -205,17 +220,28 @@ export async function renderPostsView(): Promise<HTMLElement> {
     const all = await getAllPosts();
     for (const p of all) await deletePost(p.id);
     toast(t('posts.cleared'));
-    void refresh();
+    cachedAll = null;
+    void refresh(true);
   });
 
   sortRow.append(sortSelect, exportBtn, importBtn, clearBtn);
 
-  async function refresh(): Promise<void> {
+  // Full data cached in memory; search/filter/sort run over the
+  // cache, only the visible page is rendered to DOM.
+  let cachedAll: PostRecord[] | null = null;
+  let visibleCount = POSTS_PAGE_SIZE;
+
+  async function refresh(resetPage = false): Promise<void> {
+    if (resetPage) visibleCount = POSTS_PAGE_SIZE;
     list.innerHTML = '';
     try {
-      const all = await getAllPosts();
-      const shown = sortPosts(all.filter(matches));
-      count.textContent = t('posts.count', { n: shown.length });
+      if (!cachedAll) cachedAll = await getAllPosts();
+      const shown = sortPosts(cachedAll.filter(matches));
+      const page = shown.slice(0, visibleCount);
+      count.textContent =
+        shown.length > page.length
+          ? t('posts.showing', { n: shown.length, m: page.length })
+          : t('posts.count', { n: shown.length });
       if (shown.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'omx-empty';
@@ -223,8 +249,24 @@ export async function renderPostsView(): Promise<HTMLElement> {
         list.appendChild(empty);
         return;
       }
-      for (const post of shown) {
-        list.appendChild(itemElement(post, () => void refresh()));
+      for (const post of page) {
+        list.appendChild(
+          itemElement(post, () => {
+            cachedAll = null;
+            void refresh();
+          }),
+        );
+      }
+      if (shown.length > page.length) {
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'omx-btn omx-load-more';
+        more.textContent = t('posts.loadMore', { n: shown.length - page.length });
+        more.addEventListener('click', () => {
+          visibleCount += POSTS_PAGE_SIZE;
+          void refresh();
+        });
+        list.appendChild(more);
       }
     } catch (err) {
       console.error('[Oh My X] failed to load posts', err);
@@ -238,7 +280,7 @@ export async function renderPostsView(): Promise<HTMLElement> {
 
   search.addEventListener('input', () => {
     query = search.value.trim();
-    void refresh();
+    void refresh(true);
   });
 
   wrap.append(toolbar, chips, sortRow, count, list);

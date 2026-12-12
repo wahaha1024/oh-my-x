@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.26
+// @version      0.9.27
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -224,6 +224,53 @@
     const next = merge(DEFAULT_SETTINGS, parsed.settings);
     saveSettings(next);
     return next;
+  }
+
+  // src/core/update.ts
+  var UPDATE_URL = "https://raw.githubusercontent.com/wahaha1024/oh-my-x/gh-pages/oh-my-x.user.js";
+  function compareVersions(a, b) {
+    const pa = String(a).split(".").map((n) => parseInt(n, 10) || 0);
+    const pb = String(b).split(".").map((n) => parseInt(n, 10) || 0);
+    for (let i2 = 0; i2 < Math.max(pa.length, pb.length); i2++) {
+      const d = (pa[i2] || 0) - (pb[i2] || 0);
+      if (d !== 0) return d;
+    }
+    return 0;
+  }
+  function checkForUpdate(notify) {
+    const current = typeof GM_info !== "undefined" && GM_info?.script?.version || "0.1.0";
+    if (typeof GM_xmlhttpRequest !== "function") {
+      window.open(UPDATE_URL, "_blank");
+      return;
+    }
+    GM_xmlhttpRequest({
+      method: "GET",
+      url: UPDATE_URL,
+      timeout: 1e4,
+      onload: (res) => {
+        const m = String(res.responseText || "").match(/@version\s+([0-9][0-9A-Za-z.+-]*)/);
+        if (!m) {
+          notify("检查更新失败，已打开更新页");
+          window.open(UPDATE_URL, "_blank");
+          return;
+        }
+        const latest = m[1];
+        if (compareVersions(latest, current) > 0) {
+          notify(`发现新版本 v${latest}，正在打开更新页…`);
+          window.open(UPDATE_URL, "_blank");
+        } else {
+          notify(`已是最新版本 v${current}`);
+        }
+      },
+      onerror: () => {
+        notify("检查更新失败，已打开更新页");
+        window.open(UPDATE_URL, "_blank");
+      },
+      ontimeout: () => {
+        notify("检查更新超时，已打开更新页");
+        window.open(UPDATE_URL, "_blank");
+      }
+    });
   }
 
   // src/core/network.ts
@@ -509,7 +556,7 @@ ${handle}`.toLowerCase();
   position: fixed;
   z-index: 2147483000;
   right: 18px;
-  top: 18px;
+  top: 76px;
   font-family: var(--omx-font);
   font-size: 13px;
   line-height: 1.5;
@@ -518,11 +565,11 @@ ${handle}`.toLowerCase();
 }
 
 #${ROOT_ID}[data-theme="light"] {
-  --omx-bg: #f7f7f4;
+  --omx-bg: #f5f5f5;
   --omx-surface: #ffffff;
-  --omx-surface-2: #f0f0ec;
-  --omx-line: #e2e1dc;
-  --omx-line-strong: #cfcec8;
+  --omx-surface-2: #f0f0f0;
+  --omx-line: #e3e3e3;
+  --omx-line-strong: #cfcfcf;
   --omx-text: #1b1b19;
   --omx-muted: #66665f;
   --omx-faint: #8a8a82;
@@ -531,8 +578,11 @@ ${handle}`.toLowerCase();
   --omx-ok: #2f7d52;
   --omx-warn: #9a6b12;
   --omx-danger: #b3362f;
-  --omx-glass-bg: rgba(255, 255, 255, .88);
-  --omx-glass-bg-soft: rgba(255, 255, 255, .72);
+  --omx-glass-bg: rgba(255, 255, 255, .92);
+  --omx-glass-bg-soft: rgba(255, 255, 255, .78);
+  /* saturate(1.5) amplified green timeline content through the
+     light glass (read as a green tint with eye-care off). */
+  --omx-glass-blur: blur(10.25px) saturate(1.05);
   --omx-glass-btn: rgba(255, 255, 255, .25);
   --omx-glass-border: rgba(0, 0, 0, .15);
   --omx-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .65);
@@ -1120,7 +1170,10 @@ ${handle}`.toLowerCase();
 .omx-toast {
   position: fixed;
   right: 18px;
-  bottom: 74px;
+  /* Above the back-to-top button (bottom:150px) and X's chat
+     button, which the old bottom:74px overlapped. */
+  bottom: 204px;
+  max-width: min(420px, calc(100vw - 36px));
   background: var(--omx-glass-bg);
   -webkit-backdrop-filter: var(--omx-glass-blur);
   backdrop-filter: var(--omx-glass-blur);
@@ -1171,6 +1224,7 @@ ${handle}`.toLowerCase();
 .omx-inline-btn { border-radius: 9999px; transition: transform .22s var(--omx-glass-ease), color .22s var(--omx-glass-ease), background .22s var(--omx-glass-ease); }
 .omx-inline-btn:hover { color: var(--omx-accent, #f0a04b); background: rgba(127, 127, 127, .16); transform: scale(1.02); }
 
+.omx-load-more { display: block; width: 100%; margin-top: 10px; }
 @media (max-width: 700px) {
   .omx-panel { position: fixed; inset: 8px; width: auto; max-height: none; bottom: 8px; }
   .omx-lb-img { max-width: 100vw; max-height: 100vh; }
@@ -1192,10 +1246,30 @@ ${handle}`.toLowerCase();
     style.textContent = css;
     (document.head || document.documentElement).appendChild(style);
   }
+  function detectXTheme() {
+    try {
+      for (const el of [document.body, document.documentElement]) {
+        if (!el) continue;
+        const bg = getComputedStyle(el).backgroundColor || "";
+        const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)/);
+        if (!m) continue;
+        const alpha = m[4] === void 0 ? 1 : parseFloat(m[4]);
+        if (alpha < 0.5) continue;
+        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+        const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+        return {
+          theme: luminance < 0.4 ? "dark" : "light",
+          cssBackground: `rgba(${r}, ${g}, ${b}, .88)`
+        };
+      }
+    } catch {
+    }
+    return null;
+  }
   function resolveTheme(mode) {
     if (mode === "dark") return "dark";
     if (mode === "light") return "light";
-    return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    return detectXTheme()?.theme ?? (window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark");
   }
   function applyLayout(layout) {
     const old = document.getElementById(LAYOUT_STYLE_ID);
@@ -1234,8 +1308,16 @@ ${handle}`.toLowerCase();
     } else if (hideLeft) {
       gridInnerColumns = `${pct(layout.centerPct)} ${pct(layout.rightPct)}`;
       gridInnerJustify = layout.align === "center" ? "justify-content: center !important;" : "justify-content: space-between !important;";
-    } else {
+    } else if (centerFill) {
       gridInnerColumns = `${pct(innerCenterShare)} ${pct(innerRightShare)}`;
+    } else {
+      const innerWidth = 100 - layout.leftPct;
+      const centerShare = innerWidth > 0 ? layout.centerPct / innerWidth * 100 : 100;
+      const rightShare = innerWidth > 0 ? layout.rightPct / innerWidth * 100 : 0;
+      gridInnerColumns = `${pct(centerShare)} ${pct(rightShare)}`;
+      if (layout.centerPct + layout.rightPct < innerWidth - 1e-3) {
+        gridInnerJustify = layout.align === "center" ? "justify-content: center !important;" : "justify-content: space-between !important;";
+      }
     }
     const css = `
     :root {
@@ -1447,27 +1529,61 @@ ${handle}`.toLowerCase();
     [data-omx-layout-page]:has(> [data-omx-layout-root] > [data-omx-layout-inner] > aside) {
       max-width: none !important;
       width: 100% !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
     }
     [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) {
+      display: grid !important;
       max-width: none !important;
       width: 100% !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
       grid-template-columns: ${gridRootColumns} !important;
+      /* Any implicit track (e.g. from a native explicit placement
+         we failed to reset) must share space, never size to
+         content and push the timeline right. */
+      grid-auto-columns: minmax(0, 1fr) !important;
       justify-content: stretch !important;
     }
     [data-omx-layout-inner]:has(> aside) {
+      display: grid !important;
       grid-template-columns: ${gridInnerColumns} !important;
+      grid-auto-columns: minmax(0, 1fr) !important;
+      /* Explicit placement is load-bearing for the variants
+         (verified live 2026-12-12, Windows B): X's shell items
+         carry native grid-column placement (inner = column 2,
+         main/aside = columns 1/2). With the left rail hidden the
+         root has a single track, so a column-2 inner creates an
+         implicit content-sized track and leaves the 1fr track as
+         a huge left blank (centre at x=853 of 2071, aside/search
+         squeezed); fullWidth stuck the centre at the right edge
+         the same way. Pin every item to its track. */
+      grid-column: ${hideLeft ? "1" : "2"} !important;
+      grid-row: 1 !important;
       width: 100% !important;
+      max-width: none !important;
+      min-width: 0 !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
+      justify-self: stretch !important;
       ${gridInnerJustify}
     }
     /* Left rail wrapper: stretch into its track (native fixed
        256px). No nav width rule here — the nav fills the wrapper
        on its own (verified); the flex nav cap is flex-scoped. */
-    [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) > div:first-child {
-      ${hideLeft ? "display: none !important;" : "width: auto !important; justify-self: stretch !important;"}
+    [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) > div:first-child:not([data-omx-layout-inner]) {
+      grid-column: 1 !important;
+      grid-row: 1 !important;
+      min-width: 0 !important;
+      ${hideLeft ? "display: none !important;" : "width: auto !important; max-width: none !important; justify-self: stretch !important;"}
     }
     [data-omx-layout-inner]:has(> aside) > main {
+      grid-column: 1 !important;
+      grid-row: 1 !important;
+      box-sizing: border-box !important;
       max-width: none !important;
       width: 100% !important;
+      min-width: 0 !important;
       margin-left: 0 !important;
       margin-right: 0 !important;
       justify-self: stretch !important;
@@ -1481,7 +1597,20 @@ ${handle}`.toLowerCase();
       max-width: none !important;
     }
     [data-omx-layout-inner]:has(> aside) > aside {
+      grid-column: 2 !important;
+      grid-row: 1 !important;
+      min-width: 0 !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
       ${hideSidebar ? "display: none !important;" : "max-width: none !important; width: auto !important; justify-self: stretch !important;"}
+    }
+    /* Aside descendants keep native fixed widths (search box etc.);
+       stretch the top chain so the sidebar fills its track instead
+       of squeezing to content when tracks change. */
+    [data-omx-layout-inner]:has(> aside) > aside > div {
+      width: 100% !important;
+      max-width: none !important;
+      min-width: 0 !important;
     }
 
     /* Full-width media: photos fill the (possibly wide) post column. */
@@ -1489,8 +1618,11 @@ ${handle}`.toLowerCase();
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
     html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
     html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) { width: 100% !important; }
-    /* New DOM frames are tagged .omx-media-frame by mediaFrames.ts. */
-    html[data-omx-full-media="1"] .omx-media-frame { max-width: 100% !important; }
+    /* New DOM frames are tagged .omx-media-frame by mediaFrames.ts;
+       outer aspect shells above the first overflow-hidden layer are
+       .omx-media-shell (the outermost shell is the frame). */
+    html[data-omx-full-media="1"] .omx-media-frame,
+    html[data-omx-full-media="1"] .omx-media-shell { max-width: 100% !important; }
 
     /* Media size: the photo block takes a share of the post column
        (--omx-image-scale, default 0.5) instead of the full width, so
@@ -1519,6 +1651,17 @@ ${handle}`.toLowerCase();
     .omx-media-frame:not(.omx-multi-photo) {
       max-width: min(calc(var(--omx-image-scale) * 100%), 100%) !important;
       margin-inline: auto !important;
+    }
+    /* The width scale applies once, at the outermost frame. A frame
+       nested inside a shell (carousel slide, grid cell, popup clone
+       of an already-tagged post) must fill its shell instead of
+       compounding the percentage a second time. Shells themselves
+       only get the height cap below: capping every shell's width
+       would compound the same way. With imageScale >= 1 the frame
+       rule above is max-width:100%, i.e. uncapped media is left at
+       its natural full-column size. */
+    .omx-media-shell .omx-media-frame {
+      max-width: 100% !important;
     }
     /* The direct parent of the photo no longer sets the width (it used
        to, and that is what cropped the sides); it just fills the frame.
@@ -1549,7 +1692,8 @@ ${handle}`.toLowerCase();
        whole photo shows inside the capped frame instead of the
        sides/top being cropped. Avatars (/profile_images/) and
        card images (/card_img/) are not matched. */
-    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"] {
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/card_img/"] {
       object-fit: contain !important;
     }
     /* The photo container must not paint its own background: with
@@ -1562,7 +1706,8 @@ ${handle}`.toLowerCase();
     :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     [data-testid="tweetPhoto"],
     div:has(> [data-testid="tweetPhoto"]),
-    .omx-media-frame {
+    .omx-media-frame,
+    .omx-media-shell {
       background-color: transparent !important;
     }
     /* Max photo height: a photo taller than this share of the viewport
@@ -1576,16 +1721,27 @@ ${handle}`.toLowerCase();
     :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     [data-testid="tweetPhoto"],
     .omx-media-frame,
+    .omx-media-shell,
     .omx-media-cap {
       max-height: var(--omx-image-max-height, 50vh) !important;
     }
+    /* Outer aspect shells (video container, carousel absolute
+       layer and its positioned parent, link-card / article-cover
+       box) reserve height from their full-column width via
+       aspect-ratio or inset-0 stretching; the max-height cap above
+       is what makes that reserved box follow the capped frame
+       instead of leaving a blank slab under the media. An absolute
+       shell with top/bottom pinned is over-constrained once
+       max-height binds, so it caps at the top of its parent. */
     /* Cap the media element itself too: in the new DOM the img fills
        its h-full wrapper chain, so capping the chain +
        object-fit:contain letterboxes the full photo inside the
        capped box instead of cropping it; a static img is capped
        directly. Video posters/players get the same height cap. */
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"],
-    .omx-media-frame video {
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/card_img/"],
+    .omx-media-frame video,
+    .omx-media-shell video {
       max-height: var(--omx-image-max-height, 50vh) !important;
       object-fit: contain !important;
     }
@@ -1838,6 +1994,10 @@ ${handle}`.toLowerCase();
     "posts.export": "导出 JSON",
     "posts.import": "导入 JSON",
     "posts.cleared": "记录已清空",
+    "posts.delete": "删除这条记录",
+    "posts.deleted": "已删除",
+    "posts.loadMore": "加载更多（还有 {n} 条）",
+    "posts.showing": "共 {n} 条 · 已显示 {m} 条",
     "settings.section.general": "常规",
     "settings.section.reading": "阅读排版",
     "settings.section.appearance": "外观",
@@ -1883,6 +2043,7 @@ ${handle}`.toLowerCase();
     "settings.popup.commentsError": "评论加载失败，请在 X 打开查看",
     "settings.popup.commentsEmpty": "暂无评论",
     "settings.popup.commentsLoadMore": "加载更多评论",
+    "settings.popup.commentsRetry": "重试",
     "settings.popup.commentsCountReplies": "回复",
     "settings.popup.commentsCountRetweets": "转推",
     "settings.popup.commentsCountLikes": "喜欢",
@@ -1908,7 +2069,7 @@ ${handle}`.toLowerCase();
     "settings.eyeCare.hint": "全屏叠加一层淡色，缓解长时间阅读的疲劳；绿色和暖黄用正片叠底，暗色内容和视频不受影响。配色来自“绿黄黑护眼模式”。",
     "settings.enabled": "启用脚本",
     "settings.theme": "主题",
-    "settings.theme.auto": "跟随系统",
+    "settings.theme.auto": "跟随 X",
     "settings.theme.dark": "深色",
     "settings.theme.light": "亮色",
     "settings.language": "界面语言",
@@ -1927,6 +2088,7 @@ ${handle}`.toLowerCase();
     "settings.filter.minEngagement": "隐藏低互动推文",
     "settings.mode.show": "显示",
     "settings.mode.hide": "隐藏",
+    "settings.mode.dim": "弱化",
     "settings.mode.off": "关闭",
     "settings.filter.forYou": "隐藏「为你」时间线（默认「正在关注」+ 最新）",
     "settings.filter.grok": "隐藏 Grok 推文",
@@ -1983,11 +2145,17 @@ ${handle}`.toLowerCase();
     "action.copyFailed": "复制失败",
     "action.readLater": "稍后读",
     "action.savedReadLater": "已加入稍后读",
+    "action.removedReadLater": "已移除稍后读",
+    "action.copiedText": "已复制文本",
+    "action.copiedLink": "已复制链接",
+    "action.close": "关闭",
     "action.copyText": "复制文本",
     "action.copyLink": "复制链接",
     "action.backTop": "回到顶部",
-    "action.translate": "翻译",
     "action.downloading": "正在下载 {n} 个媒体…",
+    "action.downloadDone": "已下载 {n} 个媒体",
+    "action.downloadingGeneric": "正在下载媒体…",
+    "action.downloadFailed": "下载失败 {n} 个",
     "action.done": "完成",
     "action.failed": "失败",
     "action.noMedia": "这条帖子没有可下载的媒体",
@@ -1995,6 +2163,8 @@ ${handle}`.toLowerCase();
     "action.captureFailed": "截图失败",
     "about.version": "版本",
     "about.note": "数据保存在本地，不上传任何服务器。",
+    "about.checkUpdate": "检查更新",
+    "settings.layout.undo": "撤销修改",
     "toast.filtered": "已过滤 {n} 条内容",
     "toast.saved": "已保存"
   };
@@ -2030,6 +2200,10 @@ ${handle}`.toLowerCase();
     "posts.export": "Export JSON",
     "posts.import": "Import JSON",
     "posts.cleared": "Records cleared",
+    "posts.delete": "Delete this record",
+    "posts.deleted": "Deleted",
+    "posts.loadMore": "Load more ({n} remaining)",
+    "posts.showing": "{n} records · showing {m}",
     "settings.section.general": "General",
     "settings.section.reading": "Reading",
     "settings.section.appearance": "Appearance",
@@ -2075,6 +2249,7 @@ ${handle}`.toLowerCase();
     "settings.popup.commentsError": "Replies failed to load — open in X",
     "settings.popup.commentsEmpty": "No replies yet",
     "settings.popup.commentsLoadMore": "Load more replies",
+    "settings.popup.commentsRetry": "Retry",
     "settings.popup.commentsCountReplies": "Replies",
     "settings.popup.commentsCountRetweets": "Reposts",
     "settings.popup.commentsCountLikes": "Likes",
@@ -2100,7 +2275,7 @@ ${handle}`.toLowerCase();
     "settings.eyeCare.hint": "Tints the whole page with a soft overlay for long reading sessions; green and warm yellow use multiply so dark content and video keep their depth. Colors from the “Green Yellow Black eye protection” script.",
     "settings.enabled": "Enable script",
     "settings.theme": "Theme",
-    "settings.theme.auto": "System",
+    "settings.theme.auto": "Follow X",
     "settings.theme.dark": "Dark",
     "settings.theme.light": "Light",
     "settings.language": "Language",
@@ -2119,6 +2294,7 @@ ${handle}`.toLowerCase();
     "settings.filter.minEngagement": "Hide low-engagement posts",
     "settings.mode.show": "Show",
     "settings.mode.hide": "Hide",
+    "settings.mode.dim": "Dim",
     "settings.mode.off": "Off",
     "settings.filter.forYou": "Hide the For you timeline (default to Following)",
     "settings.filter.grok": "Hide Grok tweets",
@@ -2175,11 +2351,17 @@ ${handle}`.toLowerCase();
     "action.copyFailed": "Copy failed",
     "action.readLater": "Read later",
     "action.savedReadLater": "Saved to read later",
+    "action.removedReadLater": "Removed from read later",
+    "action.copiedText": "Text copied",
+    "action.copiedLink": "Link copied",
+    "action.close": "Close",
     "action.copyText": "Copy text",
     "action.copyLink": "Copy link",
     "action.backTop": "Back to top",
-    "action.translate": "Translate",
     "action.downloading": "Downloading {n} media…",
+    "action.downloadDone": "Downloaded {n} media",
+    "action.downloadingGeneric": "Downloading media…",
+    "action.downloadFailed": "Failed to download {n} media",
     "action.done": "Done",
     "action.failed": "Failed",
     "action.noMedia": "No downloadable media in this post",
@@ -2187,6 +2369,8 @@ ${handle}`.toLowerCase();
     "action.captureFailed": "Screenshot failed",
     "about.version": "Version",
     "about.note": "All data stays local. Nothing is uploaded.",
+    "about.checkUpdate": "Check for updates",
+    "settings.layout.undo": "Undo changes",
     "toast.filtered": "Filtered {n} items",
     "toast.saved": "Saved"
   };
@@ -2422,7 +2606,31 @@ ${handle}`.toLowerCase();
 
   // src/features/filter.ts
   var HIDDEN_ATTR = "data-omx-hidden";
-  var PROMOTED_LABELS = ["Promoted", "Sponsored", "推广", "廣告", "广告", "Ad", "プロモーション", "프로모션"];
+  var PROMOTED_LABELS = [
+    // (No bare 'Ad': too easily an author nickname leaf.)
+    "Promoted",
+    "Sponsored",
+    "推广",
+    "廣告",
+    "广告",
+    "プロモーション",
+    "프로모션",
+    "推广内容",
+    "推廣內容",
+    "广告帖子",
+    "贊助",
+    "赞助",
+    "Promoted post",
+    "Sponsored post",
+    "Anzeige",
+    "Publicité",
+    "Patrocinado",
+    "Sponsorizzato",
+    "Реклама",
+    "إعلان",
+    "Sponsorlu"
+  ];
+  var PROMOTED_ATTRIBUTION_RE = /^(promoted|sponsored)\s+by\s+\S|由\s*\S+\s*(推广|推廣|赞助|贊助)$|^(广告|廣告|推广|推廣)\s*[·•|]/i;
   var FILTERED_IDS = /* @__PURE__ */ new Set();
   var HIDDEN_NODES = /* @__PURE__ */ new WeakSet();
   var hiddenStats = {};
@@ -2511,17 +2719,48 @@ ${handle}`.toLowerCase();
   function isPromotedCell(article) {
     if (article.querySelector('[data-testid="placementTracking"]')) return true;
     const social = article.querySelector('[data-testid="socialContext"]');
-    if (social && PROMOTED_LABELS.some((label) => (social.innerText || "").trim() === label)) return true;
-    const hasTime = !!article.querySelector("time");
-    const bodyText = article.querySelector(POST_TEXT_SELECTOR);
-    const candidates = article.querySelectorAll('[data-testid="socialContext"], span, div');
-    for (const el of Array.from(candidates).slice(0, 60)) {
+    if (social) {
+      const socialText = (social.innerText || social.textContent || "").trim();
+      if (PROMOTED_LABELS.includes(socialText) || PROMOTED_ATTRIBUTION_RE.test(socialText)) {
+        return true;
+      }
+    }
+    for (const el of article.querySelectorAll("[aria-label]")) {
+      const label = (el.getAttribute("aria-label") || "").trim();
+      if (PROMOTED_LABELS.includes(label)) return true;
+      if (el === article && PROMOTED_ATTRIBUTION_RE.test(label)) return true;
+    }
+    const bodyTexts = Array.from(article.querySelectorAll(POST_TEXT_SELECTOR));
+    const mainBody = bodyTexts[0] ?? null;
+    const quotedRegions = [];
+    const nested = article.querySelector(ARTICLE_SELECTOR);
+    if (nested && nested !== article) quotedRegions.push(nested);
+    if (bodyTexts.length > 1) {
+      const roleLink = bodyTexts[1].closest('[role="link"]');
+      if (roleLink && roleLink !== article && article.contains(roleLink)) {
+        quotedRegions.push(roleLink);
+      }
+    }
+    const inQuoted = (el) => quotedRegions.some((region) => region.contains(el));
+    const actionBar = actionBarOf(article);
+    const candidates = article.querySelectorAll("span, div, a");
+    for (const el of candidates) {
       if (el.children.length !== 0) continue;
-      if (bodyText && bodyText.contains(el)) continue;
+      if (mainBody && mainBody.contains(el)) continue;
+      if (inQuoted(el)) continue;
+      if (actionBar && actionBar.contains(el)) continue;
+      const anchor = el.closest("a[href]");
+      if (anchor) {
+        const href = anchor.getAttribute("href") || "";
+        if (/^https?:\/\//.test(href) && !/^https?:\/\/(www\.)?(x|twitter)\.com\//.test(href)) {
+          continue;
+        }
+        if (href.includes("/i/article/")) continue;
+      }
       const text = (el.innerText || el.textContent || "").trim();
-      if (!PROMOTED_LABELS.includes(text)) continue;
-      if (el.closest('[data-testid="socialContext"]')) return true;
-      if (!hasTime) return true;
+      if (!text || text.length > 40) continue;
+      if (PROMOTED_LABELS.includes(text)) return true;
+      if (PROMOTED_ATTRIBUTION_RE.test(text)) return true;
     }
     return false;
   }
@@ -2703,6 +2942,7 @@ ${handle}`.toLowerCase();
   var filter = "all";
   var sort = "captured";
   var query = "";
+  var POSTS_PAGE_SIZE = 50;
   function matches(post) {
     if (filter === "favorite" && !post.favorite) return false;
     if (filter === "pinned" && !post.pinned) return false;
@@ -2752,9 +2992,11 @@ ${handle}`.toLowerCase();
       <button class="omx-icon-btn" data-act="pin" data-active="${post.pinned}" title="${t(post.pinned ? "posts.unpin" : "posts.pin")}">${post.pinned ? "▲" : "△"}</button>
       <button class="omx-icon-btn" data-act="note" title="${t("posts.note")}">✎</button>
       <button class="omx-icon-btn" data-act="open" title="${t("posts.open")}">↗</button>
+      <button class="omx-icon-btn" data-act="delete" title="${t("posts.delete")}" aria-label="${t("posts.delete")}">🗑</button>
     </div>
   `;
     item.querySelectorAll(".omx-icon-btn").forEach((btn) => {
+      if (!btn.getAttribute("aria-label") && btn.title) btn.setAttribute("aria-label", btn.title);
       btn.addEventListener("click", async (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -2773,6 +3015,10 @@ ${handle}`.toLowerCase();
           }
         } else if (act === "open") {
           window.open(post.url, "_blank", "noopener");
+        } else if (act === "delete") {
+          await deletePost(post.id);
+          toast(t("posts.deleted"));
+          refresh();
         }
       });
     });
@@ -2798,6 +3044,7 @@ ${handle}`.toLowerCase();
     search.className = "omx-input";
     search.type = "search";
     search.placeholder = t("posts.search");
+    search.setAttribute("aria-label", t("posts.search"));
     search.value = query;
     toolbar.appendChild(search);
     const chips = document.createElement("div");
@@ -2820,7 +3067,7 @@ ${handle}`.toLowerCase();
         filter = key;
         chips.querySelectorAll(".omx-chip").forEach((c) => c.setAttribute("aria-pressed", "false"));
         chip.setAttribute("aria-pressed", "true");
-        void refresh();
+        void refresh(true);
       });
       chips.appendChild(chip);
     }
@@ -2828,6 +3075,7 @@ ${handle}`.toLowerCase();
     sortRow.className = "omx-toolbar";
     const sortSelect = document.createElement("select");
     sortSelect.className = "omx-select";
+    sortSelect.setAttribute("aria-label", t("posts.sort.captured"));
     sortSelect.innerHTML = `
     <option value="captured">${t("posts.sort.captured")}</option>
     <option value="author">${t("posts.sort.author")}</option>
@@ -2835,7 +3083,7 @@ ${handle}`.toLowerCase();
     sortSelect.value = sort;
     sortSelect.addEventListener("change", () => {
       sort = sortSelect.value;
-      void refresh();
+      void refresh(true);
     });
     const exportBtn = document.createElement("button");
     exportBtn.type = "button";
@@ -2864,7 +3112,8 @@ ${handle}`.toLowerCase();
         if (!file) return;
         const n = await importAll(await file.text());
         toast(`${t("toast.saved")} (${n})`);
-        void refresh();
+        cachedAll = null;
+        void refresh(true);
       });
       input.click();
     });
@@ -2878,15 +3127,20 @@ ${handle}`.toLowerCase();
       const all = await getAllPosts();
       for (const p of all) await deletePost(p.id);
       toast(t("posts.cleared"));
-      void refresh();
+      cachedAll = null;
+      void refresh(true);
     });
     sortRow.append(sortSelect, exportBtn, importBtn, clearBtn);
-    async function refresh() {
+    let cachedAll = null;
+    let visibleCount = POSTS_PAGE_SIZE;
+    async function refresh(resetPage = false) {
+      if (resetPage) visibleCount = POSTS_PAGE_SIZE;
       list.innerHTML = "";
       try {
-        const all = await getAllPosts();
-        const shown = sortPosts(all.filter(matches));
-        count.textContent = t("posts.count", { n: shown.length });
+        if (!cachedAll) cachedAll = await getAllPosts();
+        const shown = sortPosts(cachedAll.filter(matches));
+        const page = shown.slice(0, visibleCount);
+        count.textContent = shown.length > page.length ? t("posts.showing", { n: shown.length, m: page.length }) : t("posts.count", { n: shown.length });
         if (shown.length === 0) {
           const empty = document.createElement("div");
           empty.className = "omx-empty";
@@ -2894,8 +3148,24 @@ ${handle}`.toLowerCase();
           list.appendChild(empty);
           return;
         }
-        for (const post of shown) {
-          list.appendChild(itemElement(post, () => void refresh()));
+        for (const post of page) {
+          list.appendChild(
+            itemElement(post, () => {
+              cachedAll = null;
+              void refresh();
+            })
+          );
+        }
+        if (shown.length > page.length) {
+          const more = document.createElement("button");
+          more.type = "button";
+          more.className = "omx-btn omx-load-more";
+          more.textContent = t("posts.loadMore", { n: shown.length - page.length });
+          more.addEventListener("click", () => {
+            visibleCount += POSTS_PAGE_SIZE;
+            void refresh();
+          });
+          list.appendChild(more);
         }
       } catch (err2) {
         console.error("[Oh My X] failed to load posts", err2);
@@ -2908,7 +3178,7 @@ ${handle}`.toLowerCase();
     }
     search.addEventListener("input", () => {
       query = search.value.trim();
-      void refresh();
+      void refresh(true);
     });
     wrap.append(toolbar, chips, sortRow, count, list);
     await refresh();
@@ -2923,8 +3193,8 @@ ${handle}`.toLowerCase();
   var MAX_LEFT = 500;
   var MAX_CENTER = 1400;
   var MAX_RIGHT = 700;
-  var DRAG_STEP = 1;
-  var DRAG_FINE_STEP = 1;
+  var DRAG_STEP = 0.5;
+  var DRAG_FINE_STEP = 0.1;
   var DRAG_KEY_STEP = 1;
   var pctOf = (px) => px / window.innerWidth * 100;
   var minLeftPct = () => Math.ceil(pctOf(MIN_LEFT));
@@ -3059,8 +3329,25 @@ ${handle}`.toLowerCase();
     d2.setAttribute("aria-orientation", "vertical");
     d2.title = t("settings.layout.divider.reset");
     stage.append(left.el, d1, center.el, d2, right.el, gap.el);
+    const snapshot = {
+      layout: { ...getSettings().layout },
+      reading: {
+        contentWidth: getSettings().reading.contentWidth,
+        contentFollowCenter: getSettings().reading.contentFollowCenter
+      }
+    };
     const foot = document.createElement("div");
     foot.className = "omx-layout-editor-foot";
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "omx-btn";
+    undoBtn.textContent = t("settings.layout.undo");
+    undoBtn.addEventListener("click", () => {
+      patchSection("layout", { ...snapshot.layout });
+      patchSection("reading", { ...snapshot.reading });
+      render();
+      onChange?.(getSettings().layout);
+    });
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
     resetBtn.className = "omx-btn";
@@ -3072,7 +3359,7 @@ ${handle}`.toLowerCase();
     });
     const totalEl = document.createElement("span");
     totalEl.className = "omx-layout-editor-total";
-    foot.append(resetBtn, totalEl);
+    foot.append(undoBtn, resetBtn, totalEl);
     wrap.append(foot);
     let drag2 = null;
     let pending2 = null;
@@ -3154,7 +3441,11 @@ ${handle}`.toLowerCase();
           right: s.rightPct,
           gap: s.rightGap,
           scale: scaleFor(!s.hideLeft, !s.hideSidebar),
-          moved: false
+          moved: false,
+          origLeft: s.leftPct,
+          origCenter: s.centerPct,
+          origRight: s.rightPct,
+          origGap: s.rightGap
         };
         (which === 1 ? d1 : d2).classList.add("is-dragging");
         stage.setPointerCapture?.(event.pointerId);
@@ -3174,9 +3465,9 @@ ${handle}`.toLowerCase();
           const newLeft2 = clamp(
             snap(drag2.left + dx, step2),
             minLeftPct(),
-            100 - minCenterPct() - drag2.right
+            Math.min(40, 100 - Math.max(minCenterPct(), 30) - drag2.right)
           );
-          drag2.left = Math.round(newLeft2);
+          drag2.left = Math.round(newLeft2 * 10) / 10;
           scheduleSave({ leftPct: drag2.left });
           render({
             left: drag2.left,
@@ -3187,9 +3478,13 @@ ${handle}`.toLowerCase();
           return;
         }
         const pair = drag2.left + drag2.center;
-        const newLeft = clamp(snap(drag2.left + dx, step2), minLeftPct(), pair - minCenterPct());
-        drag2.left = Math.round(newLeft);
-        drag2.center = Math.round(pair - newLeft);
+        const newLeft = clamp(
+          snap(drag2.left + dx, step2),
+          minLeftPct(),
+          Math.min(40, pair - Math.max(minCenterPct(), 30))
+        );
+        drag2.left = Math.round(newLeft * 10) / 10;
+        drag2.center = Math.round((pair - drag2.left) * 10) / 10;
         scheduleSave({ leftPct: drag2.left, centerPct: drag2.center });
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       } else if (showRight) {
@@ -3197,9 +3492,9 @@ ${handle}`.toLowerCase();
           const newRight2 = clamp(
             snap(drag2.right - dx, step2),
             minRightPct(),
-            100 - minCenterPct() - drag2.left
+            Math.min(40, 100 - Math.max(minCenterPct(), 30) - drag2.left)
           );
-          drag2.right = Math.round(newRight2);
+          drag2.right = Math.round(newRight2 * 10) / 10;
           scheduleSave({ rightPct: drag2.right });
           render({
             left: drag2.left,
@@ -3210,9 +3505,13 @@ ${handle}`.toLowerCase();
           return;
         }
         const pair = drag2.center + drag2.right;
-        const newRight = clamp(snap(drag2.right - dx, step2), minRightPct(), pair - minCenterPct());
-        drag2.right = Math.round(newRight);
-        drag2.center = Math.round(pair - newRight);
+        const newRight = clamp(
+          snap(drag2.right - dx, step2),
+          minRightPct(),
+          Math.min(40, pair - Math.max(minCenterPct(), 30))
+        );
+        drag2.right = Math.round(newRight * 10) / 10;
+        drag2.center = Math.round((pair - drag2.right) * 10) / 10;
         scheduleSave({ centerPct: drag2.center, rightPct: drag2.right });
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       } else {
@@ -3223,11 +3522,34 @@ ${handle}`.toLowerCase();
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       }
     };
+    let moveRaf = 0;
+    let lastMove = null;
     stage.addEventListener("pointermove", (event) => {
       if (!drag2) return;
-      const dx = (event.clientX - drag2.startX) / drag2.scale;
-      if (Math.abs(event.clientX - drag2.startX) > 4) drag2.moved = true;
-      applyDragDelta(drag2.which, dx, event.shiftKey);
+      lastMove = event;
+      if (moveRaf) return;
+      moveRaf = requestAnimationFrame(() => {
+        moveRaf = 0;
+        if (!drag2 || !lastMove) return;
+        const dx = (lastMove.clientX - drag2.startX) / drag2.scale;
+        if (Math.abs(lastMove.clientX - drag2.startX) > 2) drag2.moved = true;
+        applyDragDelta(drag2.which, dx, lastMove.shiftKey);
+      });
+    });
+    stage.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !drag2) return;
+      const start2 = drag2;
+      drag2 = null;
+      d1.classList.remove("is-dragging");
+      d2.classList.remove("is-dragging");
+      pending2 = null;
+      patchSection("layout", {
+        leftPct: start2.origLeft,
+        centerPct: start2.origCenter,
+        rightPct: start2.origRight,
+        rightGap: start2.origGap
+      });
+      render();
     });
     const keyAdjust = (which, event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -3241,7 +3563,11 @@ ${handle}`.toLowerCase();
         right: s.rightPct,
         gap: s.rightGap,
         scale: scaleFor(!s.hideLeft, !s.hideSidebar),
-        moved: true
+        moved: true,
+        origLeft: s.leftPct,
+        origCenter: s.centerPct,
+        origRight: s.rightPct,
+        origGap: s.rightGap
       };
       const delta = (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? DRAG_FINE_STEP : DRAG_KEY_STEP);
       applyDragDelta(which, delta, event.shiftKey);
@@ -3315,7 +3641,7 @@ ${handle}`.toLowerCase();
     el.appendChild(h);
     return el;
   }
-  function switchRow(label, checked, onChange) {
+  function switchRow(label, checked, onChange, keywords) {
     const row = document.createElement("div");
     row.className = "omx-row";
     const labelEl = document.createElement("span");
@@ -3326,6 +3652,8 @@ ${handle}`.toLowerCase();
     const input = document.createElement("input");
     input.type = "checkbox";
     input.checked = checked;
+    input.setAttribute("aria-label", label);
+    if (keywords) row.dataset.keywords = keywords;
     input.addEventListener("change", () => onChange(input.checked));
     const knob = document.createElement("span");
     sw.append(input, knob);
@@ -3338,29 +3666,35 @@ ${handle}`.toLowerCase();
     const labelEl = document.createElement("span");
     labelEl.className = "omx-row-label";
     labelEl.textContent = label;
+    const snap = (v) => {
+      const snapped = min + Math.round((v - min) / step2) * step2;
+      const clamped = Math.min(max, Math.max(min, snapped));
+      return Math.round(clamped * 1e3) / 1e3;
+    };
     const input = document.createElement("input");
     input.type = "range";
     input.className = "omx-range";
     input.min = String(min);
     input.max = String(max);
     input.step = String(step2);
-    input.value = String(value);
+    input.value = String(snap(value));
+    input.setAttribute("aria-label", label);
     const out = document.createElement("span");
     out.className = "omx-range-value";
-    out.textContent = format(value);
+    out.textContent = format(snap(value));
     input.addEventListener("input", () => {
       out.textContent = format(Number(input.value));
     });
     input.addEventListener("change", () => onChange(Number(input.value)));
     const rangeRowEl = row;
     rangeRowEl.syncValue = (v) => {
-      if (document.activeElement !== input) input.value = String(v);
-      out.textContent = format(v);
+      if (document.activeElement !== input) input.value = String(snap(v));
+      out.textContent = format(snap(v));
     };
     row.append(labelEl, input, out);
     return rangeRowEl;
   }
-  function selectRow(label, value, options, onChange) {
+  function selectRow(label, value, options, onChange, keywords) {
     const row = document.createElement("div");
     row.className = "omx-row";
     const labelEl = document.createElement("span");
@@ -3369,6 +3703,8 @@ ${handle}`.toLowerCase();
     const select = document.createElement("select");
     select.className = "omx-select";
     select.style.width = "auto";
+    select.setAttribute("aria-label", label);
+    if (keywords) row.dataset.keywords = keywords;
     for (const [key, text] of options) {
       const opt = document.createElement("option");
       opt.value = key;
@@ -3388,6 +3724,7 @@ ${handle}`.toLowerCase();
     const area = document.createElement("textarea");
     area.className = "omx-textarea";
     area.value = value;
+    area.setAttribute("aria-label", label);
     area.addEventListener(
       "change",
       () => onChange(
@@ -3405,6 +3742,7 @@ ${handle}`.toLowerCase();
     const area = document.createElement("textarea");
     area.className = "omx-textarea";
     area.value = value;
+    area.setAttribute("aria-label", label);
     area.addEventListener("change", () => onChange(area.value));
     wrap.append(labelEl, area);
     return wrap;
@@ -3418,6 +3756,7 @@ ${handle}`.toLowerCase();
     const input = document.createElement("input");
     input.type = "color";
     input.value = value;
+    input.setAttribute("aria-label", label);
     input.style.width = "40px";
     input.style.height = "26px";
     input.style.padding = "0";
@@ -3435,6 +3774,7 @@ ${handle}`.toLowerCase();
     customJsUrl.type = "url";
     customJsUrl.className = "omx-input";
     customJsUrl.placeholder = "https://raw.githubusercontent.com/…/custom.js";
+    customJsUrl.setAttribute("aria-label", t("settings.customJs.url"));
     customJsUrl.value = s.customJs.url || "";
     customJsUrl.style.flex = "1";
     customJsUrl.style.minWidth = "0";
@@ -3511,6 +3851,7 @@ ${handle}`.toLowerCase();
     search.type = "search";
     search.className = "omx-input";
     search.placeholder = t("settings.search");
+    search.setAttribute("aria-label", t("settings.search"));
     search.style.marginBottom = "8px";
     search.addEventListener("input", () => {
       const q = search.value.trim().toLowerCase();
@@ -3518,7 +3859,8 @@ ${handle}`.toLowerCase();
         if (sec === tools) return;
         let any = false;
         sec.querySelectorAll(".omx-row, .omx-textarea, .omx-layout-editor").forEach((row) => {
-          const match = !q || (row.textContent || "").toLowerCase().includes(q);
+          const haystack = `${row.textContent || ""} ${row.dataset.keywords || ""}`.toLowerCase();
+          const match = !q || haystack.includes(q);
           row.style.display = match ? "" : "none";
           if (match) any = true;
         });
@@ -3569,7 +3911,15 @@ ${handle}`.toLowerCase();
       })
     );
     tools.append(search, presetRow, ioRow);
-    const readingContentRow = rangeRow(t("settings.reading.contentWidth"), s.reading.contentWidth, 420, 900, 10, (v) => `${v}px`, (v) => patchSection("reading", { contentWidth: v }));
+    const effectiveContentWidth = () => {
+      const cur = getSettings();
+      if (cur.reading.contentFollowCenter !== false && cur.layout.enabled) {
+        const centerPct = Math.max(0, 100 - cur.layout.leftPct - cur.layout.rightPct);
+        return Math.round(window.innerWidth * centerPct / 100);
+      }
+      return cur.reading.contentWidth;
+    };
+    const readingContentRow = rangeRow(t("settings.reading.contentWidth"), effectiveContentWidth(), 420, 1600, 10, (v) => `${Math.round(v)}px`, (v) => patchSection("reading", { contentWidth: v }));
     const readingContentSlider = readingContentRow.querySelector("input[type='range']");
     if (readingContentSlider) readingContentSlider.disabled = s.reading.contentFollowCenter !== false;
     const reading = section(t("settings.section.reading"));
@@ -3658,11 +4008,11 @@ ${handle}`.toLowerCase();
     );
     const filter2 = section(t("settings.section.filter"));
     filter2.append(
-      switchRow(t("settings.filter.ads"), s.filter.ads, (v) => patchSection("filter", { ads: v })),
-      switchRow(t("settings.filter.adultSpam"), s.filter.adultSpam, (v) => patchSection("filter", { adultSpam: v })),
+      switchRow(t("settings.filter.ads"), s.filter.ads, (v) => patchSection("filter", { ads: v }), "隐藏 广告 推广 hide ads promoted"),
+      switchRow(t("settings.filter.adultSpam"), s.filter.adultSpam, (v) => patchSection("filter", { adultSpam: v }), "隐藏 成人 黄推 过滤 hide adult spam"),
       switchRow(t("settings.filter.forYou"), s.filter.hideForYouTimeline, (v) => patchSection("filter", { hideForYouTimeline: v })),
       switchRow(t("settings.filter.grok"), s.filter.hideGrokTweets, (v) => patchSection("filter", { hideGrokTweets: v })),
-      switchRow(t("settings.filter.suggested"), s.filter.hideSuggestedContent, (v) => patchSection("filter", { hideSuggestedContent: v })),
+      switchRow(t("settings.filter.suggested"), s.filter.hideSuggestedContent, (v) => patchSection("filter", { hideSuggestedContent: v }), "隐藏 推荐 hide suggested"),
       selectRow(t("settings.filter.level"), s.filter.adultSpamLevel, [
         ["conservative", t("settings.filter.level.conservative")],
         ["standard", t("settings.filter.level.standard")],
@@ -3671,14 +4021,27 @@ ${handle}`.toLowerCase();
       textAreaRow(t("settings.filter.whitelist"), s.filter.whitelist.join("\n"), (v) => patchSection("filter", { whitelist: v })),
       textAreaRow(t("settings.filter.blockWords"), s.filter.customBlockWords.join("\n"), (v) => patchSection("filter", { customBlockWords: v })),
       textAreaRow(t("settings.filter.excludeWords"), s.filter.excludeWords.join("\n"), (v) => patchSection("filter", { excludeWords: v })),
-      selectRow(t("settings.filter.retweets"), s.filter.retweets, [
-        ["show", t("settings.mode.show")],
-        ["hide", t("settings.mode.hide")]
-      ], (v) => patchSection("filter", { retweets: v })),
-      selectRow(t("settings.filter.quotes"), s.filter.quoteTweets, [
-        ["show", t("settings.mode.show")],
-        ["hide", t("settings.mode.hide")]
-      ], (v) => patchSection("filter", { quoteTweets: v })),
+      selectRow(
+        t("settings.filter.retweets"),
+        s.filter.retweets,
+        [
+          ["show", t("settings.mode.show")],
+          ["hide", t("settings.mode.hide")]
+        ],
+        (v) => patchSection("filter", { retweets: v }),
+        "隐藏 转推 转帖 hide retweets"
+      ),
+      selectRow(
+        t("settings.filter.quotes"),
+        s.filter.quoteTweets,
+        [
+          ["show", t("settings.mode.show")],
+          ["dim", t("settings.mode.dim")],
+          ["hide", t("settings.mode.hide")]
+        ],
+        (v) => patchSection("filter", { quoteTweets: v }),
+        "隐藏 弱化 引用 hide dim quote"
+      ),
       textAreaRow(t("settings.filter.highlight"), s.filter.highlightWords.join("\n"), (v) => patchSection("filter", { highlightWords: v })),
       selectRow(t("settings.filter.minEngagement"), String(s.filter.minEngagement), [
         ["0", t("settings.mode.off")],
@@ -3828,18 +4191,23 @@ ${handle}`.toLowerCase();
       rightRow.syncValue(settings.layout.rightPct);
       imageRow.syncValue(settings.layout.imageScale);
       maxHeightRow.syncValue(settings.layout.imageMaxHeight);
-      readingContentRow.syncValue(settings.reading.contentWidth);
+      readingContentRow.syncValue(effectiveContentWidth());
     });
     layout.append(
       switchRow(t("settings.layout.enabled"), s.layout.enabled, (v) => patchSection("layout", { enabled: v })),
       editor,
       switchRow(t("settings.layout.fullWidth"), s.layout.fullWidth === true, (v) => patchSection("layout", { fullWidth: v })),
       switchRow(t("settings.layout.centerFill"), s.layout.centerFill !== false, (v) => patchSection("layout", { centerFill: v })),
-      switchRow(t("settings.layout.hideLeft"), s.layout.hideLeft, (v) => patchSection("layout", { hideLeft: v })),
-      switchRow(t("settings.layout.hideSidebar"), s.layout.hideSidebar, (v) => {
-        patchSection("layout", { hideSidebar: v });
-        gapRow.style.display = v ? "" : "none";
-      }),
+      switchRow(t("settings.layout.hideLeft"), s.layout.hideLeft, (v) => patchSection("layout", { hideLeft: v }), "隐藏 左侧栏 导航 hide left"),
+      switchRow(
+        t("settings.layout.hideSidebar"),
+        s.layout.hideSidebar,
+        (v) => {
+          patchSection("layout", { hideSidebar: v });
+          gapRow.style.display = v ? "" : "none";
+        },
+        "隐藏 右侧栏 hide right sidebar"
+      ),
       selectRow(t("settings.layout.align"), s.layout.align, [
         ["left", t("settings.layout.align.left")],
         ["center", t("settings.layout.align.center")]
@@ -3855,7 +4223,7 @@ ${handle}`.toLowerCase();
         ["comfortable", t("settings.layout.navDensity.comfortable")],
         ["compact", t("settings.layout.navDensity.compact")]
       ], (v) => patchSection("layout", { navDensity: v })),
-      switchRow(t("settings.layout.metrics"), s.layout.hideMetrics, (v) => patchSection("layout", { hideMetrics: v })),
+      switchRow(t("settings.layout.metrics"), s.layout.hideMetrics, (v) => patchSection("layout", { hideMetrics: v }), "隐藏 数字 互动 hide metrics counts"),
       gapRow
     );
     const customJs = buildCustomJsSection();
@@ -3881,9 +4249,30 @@ ${handle}`.toLowerCase();
   var tabsEl = null;
   var activeTab = "posts";
   var open = false;
+  var TAB_KEY = "ohmyx.panelTab";
+  function loadTab() {
+    try {
+      const v = typeof GM_getValue === "function" ? GM_getValue(TAB_KEY, "posts") : localStorage.getItem(TAB_KEY) || "posts";
+      return v === "settings" || v === "customjs" || v === "about" ? v : "posts";
+    } catch {
+      return "posts";
+    }
+  }
+  function saveTab(tab) {
+    try {
+      if (typeof GM_setValue === "function") GM_setValue(TAB_KEY, tab);
+      else localStorage.setItem(TAB_KEY, tab);
+    } catch {
+    }
+  }
   function setTheme() {
     if (!root) return;
     root.dataset.theme = resolveTheme(getSettings().theme);
+    const x2 = detectXTheme();
+    if (x2) {
+      document.documentElement.dataset.omxXTheme = x2.theme;
+      document.documentElement.style.setProperty("--omx-x-bg", x2.cssBackground);
+    }
   }
   function renderTabs() {
     if (!tabsEl) return;
@@ -3903,6 +4292,7 @@ ${handle}`.toLowerCase();
       btn.textContent = label;
       btn.addEventListener("click", () => {
         activeTab = key;
+        saveTab(key);
         renderTabs();
         void renderBody();
       });
@@ -3937,6 +4327,13 @@ ${handle}`.toLowerCase();
     <div class="omx-row"><span class="omx-row-label">${t("about.version")}</span><span class="omx-range-value">${version}</span></div>
     <div class="omx-row-hint">${t("about.note")}</div>
   `;
+    const checkBtn = document.createElement("button");
+    checkBtn.type = "button";
+    checkBtn.className = "omx-btn";
+    checkBtn.textContent = t("about.checkUpdate");
+    checkBtn.style.marginTop = "8px";
+    checkBtn.addEventListener("click", () => checkForUpdate(toast));
+    wrap.appendChild(checkBtn);
     return wrap;
   }
   function toast(message, ms = 2200) {
@@ -3951,7 +4348,7 @@ ${handle}`.toLowerCase();
     const b = getSettings().badge;
     if (b.left < 0 || b.top < 0) {
       root.style.left = "";
-      root.style.top = "";
+      root.style.top = "76px";
       root.style.right = "18px";
       root.style.bottom = "";
     } else {
@@ -3974,6 +4371,9 @@ ${handle}`.toLowerCase();
     if (open) {
       positionPanel();
       void renderBody();
+    } else if (body) {
+      renderToken += 1;
+      body.innerHTML = "";
     }
   }
   function installHealthCheck() {
@@ -4113,11 +4513,28 @@ ${handle}`.toLowerCase();
       if (document.querySelector(".omx-tweet-popup:not([hidden]), .omx-lightbox:not([hidden])")) return;
       togglePanel(false);
     });
+    activeTab = loadTab();
     applyBadgePos();
     setTheme();
     renderTabs();
     onSettingsChange(() => setTheme());
-    void renderBody();
+    let themeTimer = null;
+    const queueTheme = () => {
+      if (themeTimer) return;
+      themeTimer = setTimeout(() => {
+        themeTimer = null;
+        setTheme();
+      }, 120);
+    };
+    const themeObserver = new MutationObserver(queueTheme);
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
+    if (document.body) {
+      themeObserver.observe(document.body, { attributes: true, attributeFilter: ["style", "class"] });
+    }
+    try {
+      window.matchMedia?.("(prefers-color-scheme: light)").addEventListener?.("change", queueTheme);
+    } catch {
+    }
     installHealthCheck();
   }
 
@@ -4245,6 +4662,25 @@ ${handle}`.toLowerCase();
   var FRAME_CLASS = "omx-media-frame";
   var MULTI_CLASS = "omx-multi-photo";
   var CAP_CLASS = "omx-media-cap";
+  var SHELL_CLASS = "omx-media-shell";
+  var CARD_IMAGE_SELECTOR = 'img[src*="pbs.twimg.com/card_img/"]';
+  var ARTICLE_COVER_SELECTOR = [
+    '[data-testid="article-cover-image"]',
+    '[aria-label="文章封面图片"]',
+    '[aria-label="文章封面圖片"]',
+    '[aria-label="Article cover image"]',
+    '[aria-label="記事のカバー画像"]',
+    '[aria-label="기사 표지 이미지"]',
+    '[aria-label="Imagen de portada del artículo"]',
+    '[aria-label="Imagem de capa do artigo"]',
+    '[aria-label="Image de couverture de l’article"]',
+    '[aria-label="Artikel-Titelbild"]',
+    '[aria-label="Immagine di copertina dell’articolo"]',
+    '[aria-label="Обложка статьи"]',
+    '[aria-label="صورة غلاف المقال"]',
+    '[aria-label="Makale kapak resmi"]',
+    '[aria-label="लेख कवर छवि"]'
+  ].join(", ");
   function isOverflowHidden(el) {
     if (el.classList.contains("overflow-hidden")) return true;
     try {
@@ -4257,38 +4693,70 @@ ${handle}`.toLowerCase();
   function isFlexCol(el) {
     return el.classList.contains("flex") && el.classList.contains("flex-col");
   }
-  function capChainOf(media, postRoot) {
+  function isMediaShell(el) {
+    if (el.getAttribute("role") === "link") return false;
+    if (el.querySelector(".x-engagement-button")) return false;
+    if (el.querySelector(POST_TEXT_SELECTOR)) return false;
+    if (el.querySelector('a[href*="/status/"] time')) return false;
+    const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+    if (text.length > 60) return false;
+    const cls = el.classList;
+    const hasAspectClass = [...cls].some((c) => c.startsWith("aspect-"));
+    let computedAspect = false;
+    let computedPosition = "";
+    try {
+      const cs = getComputedStyle(el);
+      computedAspect = !!cs.aspectRatio && cs.aspectRatio !== "auto";
+      computedPosition = cs.position || "";
+    } catch {
+    }
+    return isOverflowHidden(el) || hasAspectClass || computedAspect || cls.contains("absolute") || computedPosition === "absolute" || cls.contains("group") && cls.contains("relative") || cls.contains("relative") && cls.contains("w-full") || computedPosition === "relative" && cls.contains("w-full") || // Carousel track / slide row stretched to the shell box.
+    cls.contains("flex") && (cls.contains("h-full") || cls.contains("w-full"));
+  }
+  function capChainOf(media, postRoot, extend) {
     const chain = [];
+    const shells = [];
     if (media instanceof HTMLElement) chain.push(media);
     let frame = null;
+    let reachedBoundary = false;
     let el = media.parentElement;
     while (el && el !== postRoot && el !== document.body) {
       if (isFlexCol(el)) break;
+      if (reachedBoundary && !isMediaShell(el)) break;
       chain.push(el);
       frame = el;
-      if (el.matches(OLD_FRAME_SELECTOR) || isOverflowHidden(el)) break;
+      if (reachedBoundary) shells.push(el);
+      if (el.matches(OLD_FRAME_SELECTOR) || isOverflowHidden(el)) {
+        if (!extend) break;
+        reachedBoundary = true;
+      }
       el = el.parentElement;
     }
     if (!frame) {
       const link = media.closest('a[href*="/photo/"]');
       const parent = media.parentElement;
-      frame = link || (parent && parent !== postRoot ? parent : null);
+      frame = link || (parent && parent !== postRoot && !isFlexCol(parent) ? parent : media instanceof HTMLElement ? media : null);
       if (frame && !chain.includes(frame)) chain.push(frame);
     }
-    return { chain, frame };
+    return { chain, frame, shells };
   }
   function classifyMediaFrames() {
     try {
       const frames = /* @__PURE__ */ new Map();
       const caps = /* @__PURE__ */ new Set();
+      const shells = /* @__PURE__ */ new Set();
       const mark = (frame, multi) => {
         if (!frame) return;
         frames.set(frame, (frames.get(frame) ?? false) || multi);
       };
-      const markChain = (media, postRoot, multi) => {
-        const { chain, frame } = capChainOf(media, postRoot);
+      const markChain = (media, postRoot, multi, extend = true) => {
+        const { chain, frame, shells: chainShells } = capChainOf(media, postRoot, extend);
         for (const el of chain) caps.add(el);
-        mark(frame, multi);
+        for (const el of chainShells) shells.add(el);
+        const frameMulti = multi || !!frame && frame.querySelectorAll(
+          'img[src*="pbs.twimg.com/media/"], video'
+        ).length > 1;
+        mark(frame, frameMulti);
       };
       for (const photo of document.querySelectorAll(PHOTO_SELECTOR)) {
         try {
@@ -4306,9 +4774,17 @@ ${handle}`.toLowerCase();
         try {
           const images = postImagesOf(article);
           const multi = images.length > 1;
-          for (const img of images) markChain(img, article, multi);
+          for (const img of images) {
+            markChain(img, article, multi, !img.closest(PHOTO_SELECTOR));
+          }
           for (const video of article.querySelectorAll("video")) {
             markChain(video, article, false);
+          }
+          for (const img of article.querySelectorAll(CARD_IMAGE_SELECTOR)) {
+            markChain(img, article, false);
+          }
+          for (const cover of article.querySelectorAll(ARTICLE_COVER_SELECTOR)) {
+            markChain(cover, article, false);
           }
         } catch {
         }
@@ -4316,6 +4792,26 @@ ${handle}`.toLowerCase();
       for (const el of caps) {
         try {
           if (!el.classList.contains(CAP_CLASS)) el.classList.add(CAP_CLASS);
+        } catch {
+        }
+      }
+      for (const el of shells) {
+        try {
+          if (!el.classList.contains(SHELL_CLASS)) el.classList.add(SHELL_CLASS);
+        } catch {
+        }
+      }
+      for (const el of document.querySelectorAll(
+        `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}`
+      )) {
+        try {
+          if (el.closest(".omx-tweet-popup")) continue;
+          if (!frames.has(el)) {
+            el.classList.remove(FRAME_CLASS);
+            el.classList.remove(MULTI_CLASS);
+          }
+          if (!caps.has(el)) el.classList.remove(CAP_CLASS);
+          if (!shells.has(el)) el.classList.remove(SHELL_CLASS);
         } catch {
         }
       }
@@ -4531,27 +5027,70 @@ ${handle}`.toLowerCase();
   var CSS2 = `
   /* Nav density. Old shell: header[role=banner] nav. New shell:
      nav[aria-label] is the main nav (label is localised; cover the
-     common ones, the structural fallback is the first nav). */
-  html[data-omx-nav="comfortable"] header[role="banner"] nav > a,
-  html[data-omx-nav="comfortable"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
-  html[data-omx-nav="compact"] header[role="banner"] nav > a,
-  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
-  html[data-omx-nav="comfortable"] nav[aria-label="主要"] > a,
-  html[data-omx-nav="comfortable"] nav[aria-label="Primary"] > a,
-  html[data-omx-nav="compact"] nav[aria-label="主要"] > a,
-  html[data-omx-nav="compact"] nav[aria-label="Primary"] > a,
-  html[data-omx-nav="comfortable"] nav.omx-main-nav > a,
-  html[data-omx-nav="compact"] nav.omx-main-nav > a {
-    padding-top: 0 !important;
-    padding-bottom: 0 !important;
+     common ones, the structural fallback is the tagged
+     .omx-main-nav). The old rules only zeroed link padding and
+     set inner padding for compact, which changed nothing in the
+     grid DOM (verified live 2026-12-12: link height 48, label
+     56px wide in every density — links are not direct nav
+     children there and height comes from min-height/inner rows).
+     Now: descendant link selectors, explicit min-height +
+     padding on the link and its inner row, and label font-size,
+     so compact < default (48px) < comfortable visibly. */
+  html[data-omx-nav="compact"] {
+    --omx-nav-link-min-height: 36px;
+    --omx-nav-link-padding-y: 2px;
+    --omx-nav-inner-padding-y: 4px;
+    --omx-nav-label-size: 15px;
+    --omx-nav-label-line-height: 20px;
   }
-  html[data-omx-nav="compact"] header[role="banner"] nav > a > div,
-  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"] > div,
-  html[data-omx-nav="compact"] nav[aria-label="主要"] > a > div,
-  html[data-omx-nav="compact"] nav[aria-label="Primary"] > a > div,
-  html[data-omx-nav="compact"] nav.omx-main-nav > a > div {
-    padding-top: 6px !important;
-    padding-bottom: 6px !important;
+  html[data-omx-nav="comfortable"] {
+    --omx-nav-link-min-height: 56px;
+    --omx-nav-link-padding-y: 8px;
+    --omx-nav-inner-padding-y: 10px;
+    --omx-nav-label-size: 19px;
+    --omx-nav-label-line-height: 26px;
+  }
+  html[data-omx-nav="compact"] header[role="banner"] nav a,
+  html[data-omx-nav="comfortable"] header[role="banner"] nav a,
+  html[data-omx-nav="compact"] nav[aria-label="主要"] a,
+  html[data-omx-nav="comfortable"] nav[aria-label="主要"] a,
+  html[data-omx-nav="compact"] nav[aria-label="Primary"] a,
+  html[data-omx-nav="comfortable"] nav[aria-label="Primary"] a,
+  html[data-omx-nav="compact"] nav.omx-main-nav a,
+  html[data-omx-nav="comfortable"] nav.omx-main-nav a,
+  html[data-omx-nav="compact"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
+  html[data-omx-nav="comfortable"] header[role="banner"] nav > div[data-testid="AppTabBar_More_Menu"],
+  html[data-omx-nav="compact"] nav.omx-main-nav > div[role="button"],
+  html[data-omx-nav="comfortable"] nav.omx-main-nav > div[role="button"] {
+    min-height: var(--omx-nav-link-min-height) !important;
+    padding-top: var(--omx-nav-link-padding-y) !important;
+    padding-bottom: var(--omx-nav-link-padding-y) !important;
+    font-size: var(--omx-nav-label-size) !important;
+    line-height: var(--omx-nav-label-line-height) !important;
+    box-sizing: border-box !important;
+  }
+  html[data-omx-nav="compact"] header[role="banner"] nav a > div,
+  html[data-omx-nav="comfortable"] header[role="banner"] nav a > div,
+  html[data-omx-nav="compact"] nav[aria-label="主要"] a > div,
+  html[data-omx-nav="comfortable"] nav[aria-label="主要"] a > div,
+  html[data-omx-nav="compact"] nav[aria-label="Primary"] a > div,
+  html[data-omx-nav="comfortable"] nav[aria-label="Primary"] a > div,
+  html[data-omx-nav="compact"] nav.omx-main-nav a > div,
+  html[data-omx-nav="comfortable"] nav.omx-main-nav a > div {
+    padding-top: var(--omx-nav-inner-padding-y) !important;
+    padding-bottom: var(--omx-nav-inner-padding-y) !important;
+    min-height: 0 !important;
+  }
+  html[data-omx-nav="compact"] nav.omx-main-nav a span,
+  html[data-omx-nav="comfortable"] nav.omx-main-nav a span,
+  html[data-omx-nav="compact"] nav[aria-label="主要"] a span,
+  html[data-omx-nav="comfortable"] nav[aria-label="主要"] a span,
+  html[data-omx-nav="compact"] nav[aria-label="Primary"] a span,
+  html[data-omx-nav="comfortable"] nav[aria-label="Primary"] a span,
+  html[data-omx-nav="compact"] header[role="banner"] nav a span,
+  html[data-omx-nav="comfortable"] header[role="banner"] nav a span {
+    font-size: var(--omx-nav-label-size) !important;
+    line-height: var(--omx-nav-label-line-height) !important;
   }
 
   /* Hide interaction counts. Old DOM: app-text-transition-container
@@ -4576,16 +5115,70 @@ ${handle}`.toLowerCase();
 
   [data-omx-foryou="1"] { display: none !important; }
 
-  /* 专注模式：只留时间线 */
+  /* 专注模式：只留时间线，居中阅读列。旧规则只藏右栏、把左栏
+     压到 88px 并藏导航文字，结果两侧整列空白、导航不可见、中栏
+     既不居中也不扩宽（2026-12-12 实测）。现在左右栏干净隐藏，
+     中栏居中并限宽到阅读宽度，grid/flex 两套结构都覆盖。 */
   html[data-omx-focus="1"] [data-testid="sidebarColumn"],
   html[data-omx-focus="1"] aside { display: none !important; }
-  html[data-omx-focus="1"] header[role="banner"] { width: 88px !important; }
-  html[data-omx-focus="1"] header[role="banner"] nav a span,
-  html[data-omx-focus="1"] header[role="banner"] nav [dir="ltr"] span,
-  html[data-omx-focus="1"] nav[aria-label="主要"] > a span,
-  html[data-omx-focus="1"] nav[aria-label="Primary"] > a span,
-  html[data-omx-focus="1"] nav.omx-main-nav > a span { display: none !important; }
-  html[data-omx-focus="1"] [data-testid="SideNav_NewTweet_Button"] { display: none !important; }
+  /* Flex shell: left rail is header[role=banner]. */
+  html[data-omx-focus="1"] header[role="banner"] { display: none !important; }
+  /* Grid shell: left rail is the root grid's first child. */
+  html[data-omx-focus="1"] [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  html[data-omx-focus="1"] [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) > div:first-child:not([data-omx-layout-inner]) {
+    display: none !important;
+  }
+  html[data-omx-focus="1"] [data-omx-layout-inner]:has(> aside) {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-column: 1 !important;
+  }
+  /* Centre column: centred reading width in both shells. */
+  html[data-omx-focus="1"] main {
+    max-width: min(900px, 100%) !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+  html[data-omx-focus="1"] [data-omx-layout-inner]:has(> aside) > main {
+    grid-column: 1 !important;
+    justify-self: center !important;
+  }
+  /* Compose must not slide under the sticky tab bar. */
+  html[data-omx-focus="1"] main [data-testid="tweetTextarea_0"],
+  html[data-omx-focus="1"] main div:has(> [data-testid="tweetTextarea_0"]) {
+    position: relative !important;
+    z-index: 1 !important;
+  }
+
+  /* Sticky timeline tab bar: X paints it near-transparent, so post
+     text showed through and overlapped the tabs while scrolling
+     (both themes, verified live). Solid X-coloured background +
+     blur; --omx-x-bg is published by overlay setTheme from X's
+     own body background. */
+  main [role="tablist"],
+  main div:has(> [role="tablist"]),
+  [data-omx-layout-inner]:has(> aside) main header {
+    background: var(--omx-x-bg, rgba(128, 128, 128, .88)) !important;
+    -webkit-backdrop-filter: blur(12px) saturate(1.2) !important;
+    backdrop-filter: blur(12px) saturate(1.2) !important;
+  }
+  main div:has(> [role="tablist"]) {
+    position: sticky !important;
+    top: 0 !important;
+    z-index: 20 !important;
+  }
+
+  /* Profile banner: at a 68% centre column the 3:1 banner grows
+     excessively tall. Cap its height, crop with cover. */
+  main img[src*="pbs.twimg.com/profile_banners/"],
+  main a[href$="/header_photo"] img {
+    max-height: 220px !important;
+    width: 100% !important;
+    object-fit: cover !important;
+  }
 
   /* 页面主题 */
   html[data-omx-page-theme="paper"] body,
@@ -4607,8 +5200,13 @@ ${handle}`.toLowerCase();
   /* 引用推文弱化：嵌套帖子（引用块）的正文。旧 DOM 是嵌套
      data-testid="tweet"，新 DOM 是嵌套 [role="article"]；正文用
      .font-normal 锁定，避免弱化昵称（.font-semibold）。 */
-  article [data-testid="tweet"] [data-testid="tweetText"],
-  [role="article"] [role="article"] div[dir="auto"].text-body.font-normal { opacity: .82; }
+  html[data-omx-quote="dim"] article [data-testid="tweet"],
+  html[data-omx-quote="dim"] [role="article"] [role="article"] {
+    opacity: .55 !important;
+    transition: opacity .15s ease;
+  }
+  html[data-omx-quote="dim"] article [data-testid="tweet"]:hover,
+  html[data-omx-quote="dim"] [role="article"] [role="article"]:hover { opacity: 1 !important; }
 `;
   var FOR_YOU_RE = /^(For you|为你|為你|为你推荐|推薦|推荐|おすすめ|추천)/i;
   function installCss() {
@@ -4677,6 +5275,7 @@ ${handle}`.toLowerCase();
     root2.setAttribute("data-omx-hide-metrics", s.layout.hideMetrics ? "1" : "0");
     root2.setAttribute("data-omx-hide-suggested", s.filter.hideSuggestedContent ? "1" : "0");
     root2.setAttribute("data-omx-focus", s.reading.focusMode ? "1" : "0");
+    root2.setAttribute("data-omx-quote", s.filter.quoteTweets);
     root2.setAttribute("data-omx-page-theme", s.reading.theme);
     tagMetricCounts();
     if (!s.filter.hideForYouTimeline) {
@@ -5406,6 +6005,9 @@ ${handle}`.toLowerCase();
   }
 
   // src/features/download.ts
+  var GM_DOWNLOAD_TIMEOUT_MS = 3e4;
+  var FETCH_TIMEOUT_MS = 2e4;
+  var MAX_FALLBACK_TABS = 3;
   function absolute(url) {
     try {
       return new URL(url, location.href).href;
@@ -5413,19 +6015,51 @@ ${handle}`.toLowerCase();
       return url;
     }
   }
+  function extOf(url, fallback) {
+    try {
+      const parsed = new URL(url, location.href);
+      const format = parsed.searchParams.get("format");
+      if (format && /^[a-z0-9]{2,5}$/i.test(format)) return format.toLowerCase();
+      const match = parsed.pathname.match(/\.([a-z0-9]{2,5})$/i);
+      if (match) return match[1].toLowerCase();
+    } catch {
+    }
+    return fallback;
+  }
+  var CARD_IMAGE_SELECTOR2 = [
+    'img[src*="pbs.twimg.com/card_img/"]',
+    '[data-testid="article-cover-image"] img',
+    '[aria-label="文章封面图片"] img',
+    '[aria-label="Article cover image"] img'
+  ].join(", ");
   function mediaFromArticle(article) {
     const out = [];
-    const photos = postImagesOf(article);
-    photos.forEach((img, index2) => {
-      const src = img.src;
+    const seen2 = /* @__PURE__ */ new Set();
+    const pushImage = (src) => {
       if (!src) return;
-      out.push({ kind: "image", url: absolute(withMediaName(src, "orig")), thumb: src, ext: "jpg" });
-      void index2;
-    });
+      const url = absolute(withMediaName(src, "orig"));
+      const key = url.split("?")[0];
+      if (seen2.has(key)) return;
+      seen2.add(key);
+      out.push({ kind: "image", url, thumb: src, ext: extOf(url, "jpg") });
+    };
+    for (const img of postImagesOf(article)) pushImage(img.src);
+    for (const img of article.querySelectorAll(CARD_IMAGE_SELECTOR2)) {
+      pushImage(img.src || img.getAttribute("src") || "");
+    }
+    for (const img of article.querySelectorAll(
+      'img[alt*="文章封面"], img[alt*="Article cover" i]'
+    )) {
+      pushImage(img.src || img.getAttribute("src") || "");
+    }
     const videos = article.querySelectorAll("video");
     videos.forEach((video) => {
       const src = video.src || video.querySelector("source")?.src || "";
-      if (src) out.push({ kind: "video", url: absolute(src), ext: "mp4" });
+      if (src) {
+        out.push({ kind: "video", url: absolute(src), ext: extOf(src, "mp4") });
+      } else if (video.poster) {
+        pushImage(video.poster);
+      }
     });
     return out;
   }
@@ -5453,22 +6087,54 @@ ${handle}`.toLowerCase();
       return { url: item.url, name: safeFilename(`${base}.${item.ext}`) };
     });
   }
+  function reasonOf(err2) {
+    if (err2 instanceof Error) return err2.message;
+    const e = err2;
+    if (typeof e?.message === "string" && e.message) return e.message;
+    if (typeof e?.error === "string" && e.error) return e.error;
+    return "GM_download 出错";
+  }
+  function openOriginal(job) {
+    try {
+      return !!window.open(job.url, "_blank", "noopener");
+    } catch {
+      return false;
+    }
+  }
   function saveUrl(job) {
     return new Promise((resolve) => {
       if (typeof GM_download === "function") {
-        GM_download({
-          url: job.url,
-          name: job.name,
-          onload: () => resolve(),
-          onerror: () => {
-            fallbackDownload(job);
-            resolve();
-          }
-        });
+        let settled = false;
+        const settle = (outcome) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(outcome);
+        };
+        const timer = setTimeout(
+          () => settle({ ok: false, reason: `下载超时（${GM_DOWNLOAD_TIMEOUT_MS / 1e3} 秒）` }),
+          GM_DOWNLOAD_TIMEOUT_MS
+        );
+        try {
+          GM_download({
+            url: job.url,
+            name: job.name,
+            timeout: GM_DOWNLOAD_TIMEOUT_MS,
+            onload: () => settle({ ok: true }),
+            onerror: (err2) => settle({ ok: false, reason: reasonOf(err2) }),
+            ontimeout: () => settle({ ok: false, reason: `下载超时（${GM_DOWNLOAD_TIMEOUT_MS / 1e3} 秒）` })
+          });
+        } catch (err2) {
+          settle({ ok: false, reason: err2 instanceof Error ? err2.message : String(err2) });
+        }
         return;
       }
-      fallbackDownload(job);
-      resolve();
+      try {
+        fallbackDownload(job);
+        resolve({ ok: true });
+      } catch (err2) {
+        resolve({ ok: false, reason: err2 instanceof Error ? err2.message : String(err2) });
+      }
     });
   }
   function fetchArrayBuffer(url) {
@@ -5477,19 +6143,38 @@ ${handle}`.toLowerCase();
         resolve(null);
         return;
       }
-      GM_xmlhttpRequest({
-        method: "GET",
-        url,
-        responseType: "arraybuffer",
-        onload: (res) => {
-          try {
-            resolve(new Uint8Array(res.response));
-          } catch {
-            resolve(null);
-          }
-        },
-        onerror: () => resolve(null)
-      });
+      let settled = false;
+      const settle = (data) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(data);
+      };
+      const timer = setTimeout(() => settle(null), FETCH_TIMEOUT_MS);
+      try {
+        GM_xmlhttpRequest({
+          method: "GET",
+          url,
+          responseType: "arraybuffer",
+          timeout: FETCH_TIMEOUT_MS,
+          onload: (res) => {
+            try {
+              if (res.status < 200 || res.status >= 300) {
+                settle(null);
+                return;
+              }
+              const data = new Uint8Array(res.response);
+              settle(data.length > 0 ? data : null);
+            } catch {
+              settle(null);
+            }
+          },
+          onerror: () => settle(null),
+          ontimeout: () => settle(null)
+        });
+      } catch {
+        settle(null);
+      }
     });
   }
   function saveBlob(blob, name) {
@@ -5497,7 +6182,9 @@ ${handle}`.toLowerCase();
     const a = document.createElement("a");
     a.href = url;
     a.download = name;
+    document.body.appendChild(a);
     a.click();
+    a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4e3);
   }
   function fallbackDownload(job) {
@@ -5512,28 +6199,53 @@ ${handle}`.toLowerCase();
   }
   async function downloadArticleMedia(article) {
     const settings = getSettings();
-    if (!settings.download.enabled) return 0;
+    const empty = { total: 0, succeeded: 0, failed: 0, opened: 0 };
+    if (!settings.download.enabled) return empty;
     const items = mediaFromArticle(article);
     const jobs = buildJobs(article, items);
     const postId = postIdOf(article);
+    const result = { ...empty, total: jobs.length };
+    if (jobs.length === 0) return result;
+    const failJob = (job, reason) => {
+      result.failed++;
+      result.reason ??= reason;
+      if (result.opened < MAX_FALLBACK_TABS && openOriginal(job)) result.opened++;
+    };
     if (settings.download.zip && jobs.length > 1) {
       const files = {};
+      const fetched = [];
+      const missed = [];
       for (const job of jobs) {
         const data = await fetchArrayBuffer(job.url);
-        if (data) files[job.name] = data;
+        if (data) {
+          files[job.name] = data;
+          fetched.push(job);
+        } else {
+          missed.push(job);
+        }
       }
-      if (Object.keys(files).length > 0) {
+      if (fetched.length > 0) {
         const zipped = zipSync(files);
-        saveBlob(new Blob([zipped], { type: "application/zip" }), safeFilename(`${postId}.zip`));
-        for (const job of jobs) void recordDownload(job.url, postId, job.name);
-        return jobs.length;
+        saveBlob(
+          new Blob([zipped], { type: "application/zip" }),
+          safeFilename(`${postId}.zip`)
+        );
+        result.succeeded += fetched.length;
+        for (const job of fetched) void recordDownload(job.url, postId, job.name);
+        for (const job of missed) failJob(job, "抓取媒体失败或超时");
+        return result;
       }
     }
     for (const job of jobs) {
-      await saveUrl(job);
-      void recordDownload(job.url, postId, job.name);
+      const outcome = await saveUrl(job);
+      if (outcome.ok) {
+        result.succeeded++;
+        void recordDownload(job.url, postId, job.name);
+      } else {
+        failJob(job, outcome.reason || "下载失败");
+      }
     }
-    return jobs.length;
+    return result;
   }
 
   // src/vendor/dom-to-image-more.ts
@@ -6838,6 +7550,29 @@ ${handle}`.toLowerCase();
     });
     return btn;
   }
+  async function downloadWithToast(article) {
+    const silent = getSettings().download.silent;
+    if (!silent) toast(t("action.downloadingGeneric"));
+    try {
+      const result = await downloadArticleMedia(article);
+      if (silent) return;
+      if (result.total === 0) {
+        toast(t("action.noMedia"));
+      } else if (result.failed === 0) {
+        toast(t("action.downloadDone", { n: result.succeeded }));
+      } else {
+        const reason = result.reason ? `: ${result.reason.slice(0, 80)}` : "";
+        const opened = result.opened > 0 ? "（已打开原图）" : "";
+        toast(`${t("action.downloadFailed", { n: result.failed })}${reason}${opened}`);
+      }
+    } catch (err2) {
+      console.error("[Oh My X] download failed", err2);
+      if (!silent) {
+        const reason = err2 instanceof Error ? err2.message : String(err2);
+        toast(`${t("action.downloadFailed", { n: 1 })}: ${reason.slice(0, 80)}`);
+      }
+    }
+  }
   function articleMeta(article) {
     const link = statusLinkOf(article);
     return {
@@ -6847,28 +7582,47 @@ ${handle}`.toLowerCase();
       url: link?.href || ""
     };
   }
-  async function saveReadLater(article) {
+  async function toggleReadLater(article, btn) {
     const m = articleMeta(article);
-    await putPost({
-      id: m.id,
-      author: m.handle,
-      handle: m.handle,
-      text: m.text,
-      createdAt: Date.now(),
-      capturedAt: Date.now(),
-      source: "saved",
-      url: m.url,
-      media: [],
-      favorite: false,
-      pinned: false,
-      note: "",
-      readLater: true
-    });
-    toast(t("action.savedReadLater"));
+    try {
+      const existing = await getPost(m.id);
+      if (existing?.readLater) {
+        if (existing.source === "saved" && !existing.favorite && !existing.pinned && !existing.note) {
+          await deletePost(m.id);
+        } else {
+          await putPost({ ...existing, readLater: false });
+        }
+        btn.dataset.active = "false";
+        toast(t("action.removedReadLater"));
+        return;
+      }
+      await putPost({
+        ...existing ?? {
+          id: m.id,
+          author: m.handle,
+          handle: m.handle,
+          text: m.text,
+          createdAt: Date.now(),
+          capturedAt: Date.now(),
+          source: "saved",
+          url: m.url,
+          media: [],
+          favorite: false,
+          pinned: false,
+          note: ""
+        },
+        readLater: true
+      });
+      btn.dataset.active = "true";
+      toast(t("action.savedReadLater"));
+    } catch (err2) {
+      console.error("[Oh My X] read-later toggle failed", err2);
+      toast(t("action.failed"));
+    }
   }
-  function copyToClipboard(value) {
+  function copyToClipboard(value, kind) {
     navigator.clipboard?.writeText(value).then(
-      () => toast(t("action.copied")),
+      () => toast(t(kind === "link" ? "action.copiedLink" : "action.copiedText")),
       () => toast(t("action.copyFailed"))
     );
   }
@@ -6877,29 +7631,21 @@ ${handle}`.toLowerCase();
     const bar = actionBarOf(article);
     if (!bar) return;
     if (!bar.querySelector("[data-omx-save]")) {
-      bar.appendChild(makeButton("data-omx-save", "⏱", t("action.readLater"), () => void saveReadLater(article)));
-      bar.appendChild(makeButton("data-omx-copytext", "⧉", t("action.copyText"), () => copyToClipboard(articleMeta(article).text)));
-      bar.appendChild(makeButton("data-omx-copylink", "🔗", t("action.copyLink"), () => copyToClipboard(articleMeta(article).url)));
-      bar.appendChild(
-        makeButton("data-omx-translate", "译", t("action.translate"), () => {
-          const text = articleMeta(article).text;
-          window.open(
-            `https://translate.google.com/?sl=auto&tl=zh-CN&text=${encodeURIComponent(text)}&op=translate`,
-            "_blank",
-            "noopener"
-          );
-        })
-      );
+      const saveBtn = makeButton("data-omx-save", "⏱", t("action.readLater"), () => void toggleReadLater(article, saveBtn));
+      bar.appendChild(saveBtn);
+      bar.appendChild(makeButton("data-omx-copytext", "⧉", t("action.copyText"), () => copyToClipboard(articleMeta(article).text, "text")));
+      bar.appendChild(makeButton("data-omx-copylink", "🔗", t("action.copyLink"), () => copyToClipboard(articleMeta(article).url, "link")));
     }
-    if (settings.download.enabled && !bar.querySelector(`[${DOWNLOAD_ATTR}]`)) {
+    const existingDownload = bar.querySelector(`[${DOWNLOAD_ATTR}]`);
+    const hasMedia = settings.download.enabled && mediaFromArticle(article).length > 0;
+    if (hasMedia && !existingDownload) {
       bar.appendChild(
-        makeButton(DOWNLOAD_ATTR, "⤓", t("action.download"), async () => {
-          const n = await downloadArticleMedia(article);
-          if (!settings.download.silent) {
-            toast(n > 0 ? t("action.downloading", { n }) : t("action.noMedia"));
-          }
+        makeButton(DOWNLOAD_ATTR, "⤓", t("action.download"), () => {
+          void downloadWithToast(article);
         })
       );
+    } else if (!hasMedia && existingDownload) {
+      existingDownload.remove();
     }
     if (settings.screenshot.enabled && !bar.querySelector(`[${SHOT_ATTR}]`)) {
       bar.appendChild(
@@ -6934,7 +7680,7 @@ ${handle}`.toLowerCase();
         if (!last) return;
         if (event.key === "d") {
           event.preventDefault();
-          void downloadArticleMedia(last);
+          void downloadWithToast(last);
         } else if (event.key === "s") {
           event.preventDefault();
           void captureArticle(last);
@@ -6976,7 +7722,7 @@ ${handle}`.toLowerCase();
     let queued = false;
     const scan2 = () => {
       queued = false;
-      for (const article of postElements()) {
+      for (const article of document.querySelectorAll(ARTICLE_SELECTOR)) {
         try {
           inject(article);
         } catch {
@@ -7098,14 +7844,23 @@ ${handle}`.toLowerCase();
       "click",
       (event) => {
         if (!getSettings().download.lightbox) return;
-        const img = event.target.closest?.("img");
+        const target = event.target;
+        let img = target.closest?.("img");
+        if (!img || !isPostImage(img)) {
+          if (target.closest('button, a, [role="group"], [data-omx-skip-capture]')) return;
+          const frame = target.closest?.('.omx-media-frame, [data-testid="tweetPhoto"]');
+          if (!frame || frame.querySelector(".x-engagement-button")) return;
+          img = Array.from(frame.querySelectorAll("img")).find(
+            (el) => isPostImage(el)
+          ) ?? null;
+        }
         if (!img || !isPostImage(img)) return;
         const article = img.closest(ARTICLE_SELECTOR);
         if (!article) return;
         const list = imagesOf(article);
         if (list.length === 0) return;
         event.preventDefault();
-        event.stopPropagation();
+        event.stopImmediatePropagation();
         const start2 = Math.max(0, list.indexOf(withMediaName(img.src, "orig")));
         open2(list, start2);
       },
@@ -7181,6 +7936,8 @@ ${handle}`.toLowerCase();
     withVoice: true
   };
   var cachedOp = null;
+  var ssrOpCache = null;
+  var placeholderOpCache = null;
   var repliesCache = /* @__PURE__ */ new Map();
   function getCt0() {
     const m = document.cookie.split(";").map((c) => c.trim()).find((c) => c.startsWith("ct0="));
@@ -7242,48 +7999,71 @@ ${handle}`.toLowerCase();
       if (depth !== 0) continue;
       const jsonEscaped = html.slice(braceStart, i2 + 1);
       const after = html.slice(i2 + 1, i2 + 24);
-      if (!after.startsWith('",name:"TweetDetail"')) continue;
+      const before = html.slice(Math.max(0, m.index - 96), m.index);
+      const adjacent = after.startsWith('",name:"TweetDetail"') || before.includes('name:"TweetDetail"');
+      if (!adjacent) continue;
       const template = parseTemplate(jsonEscaped);
-      if (template) return { queryId: qid, template };
+      if (template) return { queryId: qid, template, source: "ssr" };
+    }
+    const qidRe = /(?:queryId|id):"([A-Za-z0-9_-]{8,})"/g;
+    while ((m = qidRe.exec(html)) !== null) {
+      const window2 = html.slice(Math.max(0, m.index - 160), m.index + 240);
+      if (!window2.includes('"TweetDetail"')) continue;
+      return {
+        queryId: m[1],
+        template: { ...FALLBACK_VARIABLES },
+        source: "ssr"
+      };
     }
     return null;
   }
-  async function discoverTweetDetail(tweetId) {
-    if (cachedOp) return cachedOp;
-    try {
-      const res = await fetch(`https://x.com/i/web/status/${tweetId}`, {
-        credentials: "include"
-      });
-      if (res.ok) {
-        const html = await res.text();
-        const rec2 = extractOperationFromHtml(html);
-        if (rec2) {
-          cachedOp = rec2;
-          return rec2;
+  async function discoverTweetDetail(tweetId, excludeQueryIds = /* @__PURE__ */ new Set()) {
+    if (cachedOp && !excludeQueryIds.has(cachedOp.queryId)) return cachedOp;
+    if (!ssrOpCache) {
+      try {
+        const res = await fetch(`https://x.com/i/web/status/${tweetId}`, {
+          credentials: "include"
+        });
+        if (res.ok) {
+          const html = await res.text();
+          ssrOpCache = extractOperationFromHtml(html);
         }
+      } catch {
       }
-    } catch {
     }
-    try {
-      const res = await fetch(PLACEHOLDER_URL);
-      const json = await res.json();
-      const qid = json?.TweetDetail?.queryId;
-      if (qid) {
-        const rec2 = {
-          queryId: qid,
-          template: { ...FALLBACK_VARIABLES }
-        };
-        cachedOp = rec2;
-        return rec2;
+    if (ssrOpCache && !excludeQueryIds.has(ssrOpCache.queryId)) {
+      cachedOp = ssrOpCache;
+      return ssrOpCache;
+    }
+    if (!placeholderOpCache) {
+      try {
+        const res = await fetch(PLACEHOLDER_URL);
+        const json = await res.json();
+        const qid = json?.TweetDetail?.queryId;
+        if (qid) {
+          placeholderOpCache = {
+            queryId: qid,
+            template: { ...FALLBACK_VARIABLES },
+            source: "placeholder"
+          };
+        }
+      } catch {
       }
-    } catch {
     }
-    const rec = {
-      queryId: FALLBACK_QUERY_ID,
-      template: { ...FALLBACK_VARIABLES }
-    };
-    cachedOp = rec;
-    return rec;
+    if (placeholderOpCache && !excludeQueryIds.has(placeholderOpCache.queryId)) {
+      cachedOp = placeholderOpCache;
+      return placeholderOpCache;
+    }
+    if (!excludeQueryIds.has(FALLBACK_QUERY_ID)) {
+      const rec = {
+        queryId: FALLBACK_QUERY_ID,
+        template: { ...FALLBACK_VARIABLES },
+        source: "fallback"
+      };
+      cachedOp = rec;
+      return rec;
+    }
+    return null;
   }
   function userAvatarUrl(userResult) {
     if (!userResult) return "";
@@ -7411,68 +8191,161 @@ ${handle}`.toLowerCase();
     }
     return null;
   }
-  function extractReplies(data, focalTweetId) {
-    const replies = [];
-    let nextCursor = null;
+  function findInstructions(data) {
     const root2 = data || {};
+    const asArray = (v) => Array.isArray(v) ? v : null;
     const conv = root2.threaded_conversation_with_injections_v2;
-    const instructions = conv?.instructions || root2.tweetResult?.result?.timeline?.instructions || [];
-    let seenFocal = false;
-    const seen2 = /* @__PURE__ */ new Set();
-    const collect = (result) => {
-      const tw = parseTweetResult(result);
-      if (!tw || seen2.has(tw.id)) return;
-      seen2.add(tw.id);
-      if (tw.id === focalTweetId) {
-        seenFocal = true;
-        return;
-      }
-      if (!seenFocal) return;
-      replies.push(tw);
-    };
-    for (const inst of instructions) {
-      if (inst.type === "TimelinePinEntry") {
-        const entry = inst.entry;
-        const content = entry?.content;
-        const itemContent = content?.itemContent;
-        if (itemContent?.tweet_results) {
-          collect(itemContent.tweet_results.result);
-        }
+    const convOld = root2.threaded_conversation_with_injections;
+    const tweetResult = root2.tweetResult;
+    const candidates = [
+      conv?.instructions,
+      convOld?.instructions,
+      tweetResult?.result?.timeline?.instructions,
+      tweetResult?.result?.timeline_response?.instructions,
+      root2.timeline?.instructions,
+      root2.timeline_response?.instructions
+    ];
+    for (const c of candidates) {
+      const arr = asArray(c);
+      if (arr) return arr;
+    }
+    const stack = [data];
+    const seen2 = /* @__PURE__ */ new WeakSet();
+    let visited = 0;
+    while (stack.length > 0 && visited < 5e3) {
+      const value = stack.pop();
+      if (!value || typeof value !== "object" || seen2.has(value)) continue;
+      seen2.add(value);
+      visited++;
+      if (Array.isArray(value)) {
+        for (let i2 = value.length - 1; i2 >= 0; i2--) stack.push(value[i2]);
         continue;
       }
-      if (inst.type !== "TimelineAddEntries") continue;
-      const entries = inst.entries || [];
-      for (const entry of entries) {
-        const entryId = entry.entryId || "";
-        const content = entry.content || {};
-        if (entryId.startsWith("cursor-bottom-") || entryId.startsWith("cursor-showMore-") || content.entryType === "TimelineTimelineCursor") {
-          const cursorType = content.cursorType;
-          if (cursorType === "Bottom" || cursorType === "ShowMore" || entryId.startsWith("cursor-")) {
-            const v = content.value;
-            if (v) nextCursor = v;
-          }
-          continue;
-        }
-        const itemContent = content.itemContent;
-        if (itemContent?.tweet_results) {
-          collect(itemContent.tweet_results.result);
-          continue;
-        }
-        const items = content.items;
-        if (items) {
-          for (const item of items) {
-            const itemContent2 = item.item?.itemContent;
-            if (itemContent2?.tweet_results) {
-              collect(itemContent2.tweet_results.result);
-            }
-          }
-        }
+      const record = value;
+      const arr = asArray(record.instructions);
+      if (arr && arr.some(
+        (inst) => inst && typeof inst === "object" && ("entries" in inst || "entry" in inst || "items" in inst)
+      )) {
+        return arr;
       }
+      const values = Object.values(record);
+      for (let i2 = values.length - 1; i2 >= 0; i2--) stack.push(values[i2]);
+    }
+    return null;
+  }
+  function extractReplies(data, focalTweetId) {
+    const instructions = findInstructions(data);
+    const collected = [];
+    const seenIds = /* @__PURE__ */ new Set();
+    let nextCursor = null;
+    const collect = (result, entryId) => {
+      const tw = parseTweetResult(result);
+      if (!tw || seenIds.has(tw.id)) return;
+      seenIds.add(tw.id);
+      collected.push({ tweet: tw, entryId });
+    };
+    const walk = (node, entryId, depth) => {
+      if (!node || typeof node !== "object" || depth > 12) return;
+      if (Array.isArray(node)) {
+        for (const child of node) walk(child, entryId, depth + 1);
+        return;
+      }
+      const record = node;
+      const ownEntryId = typeof record.entryId === "string" ? record.entryId : entryId;
+      if (ownEntryId.startsWith("promoted-") || ownEntryId.startsWith("promotedTweet-") || record.promotedMetadata) {
+        return;
+      }
+      const content = record.content;
+      const cursorType = record.cursorType || content?.cursorType;
+      if (cursorType === "Bottom" || cursorType === "ShowMore" || ownEntryId.startsWith("cursor-bottom-") || ownEntryId.startsWith("cursor-showMore-")) {
+        const v = record.value || content?.value;
+        if (v) nextCursor = v;
+        return;
+      }
+      const itemContent = record.itemContent;
+      if (itemContent?.tweet_results) {
+        collect(
+          itemContent.tweet_results.result,
+          ownEntryId
+        );
+        return;
+      }
+      if (record.tweet_results && record.entryType) {
+        collect(
+          record.tweet_results.result,
+          ownEntryId
+        );
+        return;
+      }
+      for (const key of [
+        "instructions",
+        "entries",
+        "entry",
+        "items",
+        "item",
+        "content",
+        "moduleItems"
+      ]) {
+        if (key in record) walk(record[key], ownEntryId, depth + 1);
+      }
+    };
+    if (instructions) {
+      for (const inst of instructions) walk(inst, "", 0);
+    }
+    const focalIndex = collected.findIndex((c) => c.tweet.id === focalTweetId);
+    const sawFocal = focalIndex >= 0;
+    let replyEntries;
+    if (sawFocal) {
+      replyEntries = collected.slice(focalIndex + 1).filter((c) => c.tweet.id !== focalTweetId);
+    } else {
+      const firstReply = collected.findIndex(
+        (c) => c.tweet.inReplyTo === focalTweetId || c.entryId.startsWith("conversationthread-")
+      );
+      replyEntries = (firstReply > 0 ? collected.slice(firstReply) : collected).filter(
+        (c) => c.tweet.id !== focalTweetId
+      );
     }
     return {
-      replies,
+      replies: replyEntries.map((c) => c.tweet),
       nextCursor,
-      quotedPermalink: extractQuotedPermalink(data, focalTweetId)
+      quotedPermalink: extractQuotedPermalink(data, focalTweetId),
+      recognized: instructions !== null,
+      sawFocal,
+      instructionCount: instructions?.length ?? 0
+    };
+  }
+  var TweetDetailError = class extends Error {
+    constructor(message, retryable = true) {
+      super(message);
+      this.name = "TweetDetailError";
+      this.retryable = retryable;
+    }
+  };
+  function parseTweetDetailPayload(payload, focalTweetId, isFirstPage) {
+    const root2 = payload || {};
+    const errors = Array.isArray(root2.errors) ? root2.errors : [];
+    const errorText = errors.map((e) => typeof e?.message === "string" ? e.message : "").filter(Boolean).join("; ");
+    const data = root2.data ?? payload;
+    const page = extractReplies(data, focalTweetId);
+    if (!page.recognized) {
+      throw new TweetDetailError(
+        "TweetDetail response not recognised" + (errorText ? `: ${errorText}` : "")
+      );
+    }
+    if (page.replies.length === 0 && errors.length > 0) {
+      throw new TweetDetailError(
+        `TweetDetail GraphQL error${errorText ? `: ${errorText}` : ""}`
+      );
+    }
+    if (isFirstPage && !page.sawFocal && page.replies.length === 0) {
+      throw new TweetDetailError(
+        "TweetDetail first page missing focal tweet" + (errorText ? `: ${errorText}` : "")
+      );
+    }
+    return {
+      replies: page.replies,
+      nextCursor: page.nextCursor,
+      quotedPermalink: page.quotedPermalink
     };
   }
   async function callTweetDetail(op, tweetId, cursor) {
@@ -7483,6 +8356,8 @@ ${handle}`.toLowerCase();
       focalTweetId: tweetId
     };
     if (cursor) variables.cursor = cursor;
+    else delete variables.cursor;
+    if ("tweetId" in variables) variables.tweetId = tweetId;
     const url = "https://x.com/i/api/graphql/" + op.queryId + "/TweetDetail?variables=" + encodeURIComponent(JSON.stringify(variables)) + "&features=" + encodeURIComponent(JSON.stringify(FEATURES)) + "&fieldToggles=" + encodeURIComponent(JSON.stringify(FIELD_TOGGLES));
     const res = await fetch(url, {
       headers: {
@@ -7514,47 +8389,65 @@ ${handle}`.toLowerCase();
           })
         }
       );
-      if (!post.ok) throw new Error("HTTP " + post.status);
-      return await post.json();
+      if (!post.ok) {
+        throw new TweetDetailError(
+          "HTTP " + post.status,
+          post.status === 400 || post.status === 404 || post.status === 422
+        );
+      }
+      try {
+        return await post.json();
+      } catch {
+        throw new TweetDetailError("TweetDetail POST returned non-JSON");
+      }
     }
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    return await res.json();
+    if (!res.ok) {
+      throw new TweetDetailError(
+        "HTTP " + res.status,
+        res.status === 400 || res.status === 404 || res.status === 422
+      );
+    }
+    try {
+      return await res.json();
+    } catch {
+      throw new TweetDetailError("TweetDetail returned non-JSON");
+    }
   }
   async function fetchTweetReplies(tweetId, cursor) {
     if (!cursor) {
       const cached = repliesCache.get(tweetId);
       if (cached) return cached;
     }
-    const op = await discoverTweetDetail(tweetId);
-    let data;
-    try {
-      data = await callTweetDetail(op, tweetId, cursor);
-    } catch (err2) {
-      const msg = err2 instanceof Error ? err2.message : "";
-      if (msg.includes("404") || msg.includes("422")) {
-        cachedOp = null;
-        const fresh = await discoverTweetDetail(tweetId);
-        data = await callTweetDetail(fresh, tweetId, cursor);
-      } else {
-        throw err2;
+    const triedQueryIds = /* @__PURE__ */ new Set();
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const op = await discoverTweetDetail(tweetId, triedQueryIds);
+      if (!op) break;
+      triedQueryIds.add(op.queryId);
+      try {
+        const payload = await callTweetDetail(op, tweetId, cursor);
+        const page = parseTweetDetailPayload(payload, tweetId, !cursor);
+        cachedOp = op;
+        if (!cursor) {
+          repliesCache.set(tweetId, page);
+        } else if (repliesCache.has(tweetId)) {
+          const prev = repliesCache.get(tweetId);
+          const merged = {
+            replies: [...prev.replies, ...page.replies],
+            nextCursor: page.nextCursor,
+            quotedPermalink: prev.quotedPermalink ?? page.quotedPermalink
+          };
+          repliesCache.set(tweetId, merged);
+        }
+        return page;
+      } catch (err2) {
+        lastError = err2;
+        if (cachedOp?.queryId === op.queryId) cachedOp = null;
+        const retryable = err2 instanceof TweetDetailError ? err2.retryable : true;
+        if (!retryable) break;
       }
     }
-    const page = extractReplies(
-      data?.data ?? data,
-      tweetId
-    );
-    if (!cursor) {
-      repliesCache.set(tweetId, page);
-    } else if (repliesCache.has(tweetId)) {
-      const prev = repliesCache.get(tweetId);
-      const merged = {
-        replies: [...prev.replies, ...page.replies],
-        nextCursor: page.nextCursor,
-        quotedPermalink: prev.quotedPermalink ?? page.quotedPermalink
-      };
-      repliesCache.set(tweetId, merged);
-    }
-    return page;
+    throw lastError instanceof Error ? lastError : new TweetDetailError("TweetDetail request failed");
   }
   function clearRepliesCache(tweetId) {
     repliesCache.delete(tweetId);
@@ -7669,7 +8562,7 @@ ${handle}`.toLowerCase();
     const show2 = () => {
       if (!tpBody || !tpOverlay) return;
       const clone = cloneArticleIntoPopup(article, tpBody, statusUrl);
-      attachComments(article, tpBody, clone);
+      attachComments(article, tpBody, clone, statusUrl);
       tpOverlay.hidden = false;
     };
     if (expandShowMore(article)) {
@@ -7678,7 +8571,7 @@ ${handle}`.toLowerCase();
       show2();
     }
   }
-  function attachComments(article, body2, clone) {
+  function attachComments(article, body2, clone, statusUrl) {
     const id = tweetIdOf(article);
     const comments = document.createElement("div");
     comments.className = "omx-tp-comments";
@@ -7691,11 +8584,33 @@ ${handle}`.toLowerCase();
     comments.appendChild(list);
     const note = document.createElement("div");
     note.className = "omx-tp-comments-note";
-    note.textContent = t("settings.popup.commentsLoading");
     comments.appendChild(note);
     body2.appendChild(comments);
-    if (!id) {
+    const showError = (retry) => {
       note.textContent = t("settings.popup.commentsError");
+      if (!note.isConnected) comments.appendChild(note);
+      comments.querySelector(".omx-tp-comments-retry")?.remove();
+      comments.querySelector(".omx-tp-comments-open")?.remove();
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "omx-tp-comments-more omx-tp-comments-retry";
+      retryBtn.textContent = t("settings.popup.commentsRetry");
+      retryBtn.hidden = !retry;
+      retryBtn.addEventListener("click", () => {
+        retryBtn.remove();
+        comments.querySelector(".omx-tp-comments-open")?.remove();
+        retry?.();
+      });
+      const openLink = document.createElement("a");
+      openLink.className = "omx-tp-comments-more omx-tp-comments-open";
+      openLink.href = statusUrl;
+      openLink.target = "_blank";
+      openLink.rel = "noopener";
+      openLink.textContent = t("settings.popup.openOriginal");
+      comments.append(retryBtn, openLink);
+    };
+    if (!id) {
+      showError(null);
       return;
     }
     let cursor = null;
@@ -7704,7 +8619,7 @@ ${handle}`.toLowerCase();
     loadMoreBtn.type = "button";
     loadMoreBtn.className = "omx-tp-comments-more";
     loadMoreBtn.textContent = t("settings.popup.commentsLoadMore");
-    loadMoreBtn.addEventListener("click", () => {
+    const loadMore = () => {
       if (loading || !cursor) return;
       loading = true;
       loadMoreBtn.disabled = true;
@@ -7723,26 +8638,33 @@ ${handle}`.toLowerCase();
         loading = false;
         loadMoreBtn.disabled = false;
         loadMoreBtn.textContent = t("settings.popup.commentsLoadMore");
-        note.textContent = t("settings.popup.commentsError");
+        if (!loadMoreBtn.isConnected) comments.appendChild(loadMoreBtn);
+        showError(loadMore);
       });
-    });
-    fetchTweetReplies(id).then((page) => {
-      updatePendingCardUrls(clone, page.quotedPermalink);
-      note.remove();
-      cursor = page.nextCursor;
-      if (page.replies.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "omx-tp-comments-note";
-        empty.textContent = t("settings.popup.commentsEmpty");
-        comments.appendChild(empty);
-        return;
-      }
-      for (const reply of page.replies) list.appendChild(renderReply(reply));
-      if (cursor) comments.appendChild(loadMoreBtn);
-    }).catch(() => {
-      clearRepliesCache(id);
-      note.textContent = t("settings.popup.commentsError");
-    });
+    };
+    loadMoreBtn.addEventListener("click", loadMore);
+    const loadFirst = () => {
+      note.textContent = t("settings.popup.commentsLoading");
+      if (!note.isConnected) comments.appendChild(note);
+      fetchTweetReplies(id).then((page) => {
+        updatePendingCardUrls(clone, page.quotedPermalink);
+        note.remove();
+        cursor = page.nextCursor;
+        if (page.replies.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "omx-tp-comments-note omx-tp-comments-empty";
+          empty.textContent = t("settings.popup.commentsEmpty");
+          comments.appendChild(empty);
+          return;
+        }
+        for (const reply of page.replies) list.appendChild(renderReply(reply));
+        if (cursor) comments.appendChild(loadMoreBtn);
+      }).catch(() => {
+        clearRepliesCache(id);
+        showError(loadFirst);
+      });
+    };
+    loadFirst();
   }
   function renderReply(reply) {
     const link = document.createElement("a");
@@ -7846,8 +8768,45 @@ ${handle}`.toLowerCase();
   var ARTICLE_CARD_MARKER_SELECTOR = [
     '[data-testid="article-cover-image"]',
     ...ARTICLE_LABELS.map((label) => `[role="img"][aria-label="${label}"]`),
-    ...ARTICLE_COVER_LABELS.map((label) => `[aria-label="${label}"]`)
+    ...ARTICLE_COVER_LABELS.map((label) => `[aria-label="${label}"]`),
+    // Grid/new-DOM variants (verified missing live 2026-12-12: an
+    // article card in the popup got no marking at all). Broader
+    // hooks: any article-ish testid, aria-labels mentioning the
+    // article/cover, cover <img> alt text, and article links.
+    // markArticleCards filters out markers that contain the action
+    // bar or main text, so a broad match on a post-level container
+    // cannot tag the whole post.
+    '[data-testid*="article" i]',
+    '[aria-label*="文章"]',
+    '[aria-label*="article" i]',
+    'img[alt*="文章"]',
+    'img[alt*="article" i]',
+    'a[href*="/i/article/"]'
   ].join(", ");
+  function articleLabelLeaves(root2) {
+    const bodyTexts = Array.from(root2.querySelectorAll(POST_TEXT_SELECTOR));
+    const mainBody = bodyTexts[0] ?? null;
+    const out = [];
+    for (const el of root2.querySelectorAll("span, div")) {
+      if (el.children.length !== 0) continue;
+      if (mainBody && mainBody.contains(el)) continue;
+      const text = (el.textContent || "").trim();
+      if (ARTICLE_LABELS.includes(text) || ARTICLE_COVER_LABELS.includes(text)) out.push(el);
+    }
+    return out;
+  }
+  function articleMarkersOf(root2) {
+    const found = [
+      ...Array.from(root2.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR)),
+      ...articleLabelLeaves(root2)
+    ];
+    return found.filter((marker, index2) => {
+      if (marker === root2) return false;
+      if (containsActionBar(marker)) return false;
+      if (marker.closest('[role="group"]')) return false;
+      return !found.some((other, otherIndex) => otherIndex !== index2 && other.contains(marker));
+    });
+  }
   function containsActionBar(node) {
     return !!node.querySelector(
       '.x-engagement-button, [data-testid="reply"], [data-testid="like"], [data-testid="retweet"]'
@@ -7958,13 +8917,13 @@ ${handle}`.toLowerCase();
     if (direct) return direct;
     const pageArticle = pageArticleCounterpart(originalArticle, mainId);
     if (!pageArticle) return null;
-    const pageMarker = pageArticle.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR)[markerIndex] ?? null;
+    const pageMarker = articleMarkersOf(pageArticle)[markerIndex] ?? null;
     return reactStatusUrlFromElement(pageMarker, pageArticle, mainId);
   }
   function markArticleCards(original, clone, mainId, statusUrl) {
-    const cloneMarkers = Array.from(clone.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR));
+    const cloneMarkers = articleMarkersOf(clone);
     if (cloneMarkers.length === 0) return;
-    const originalMarkers = Array.from(original.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR));
+    const originalMarkers = articleMarkersOf(original);
     const quotedCard = findQuotedCard(clone);
     const texts = clone.querySelectorAll(POST_TEXT_SELECTOR);
     const mainText = texts[0] ?? null;
@@ -8080,6 +9039,7 @@ ${handle}`.toLowerCase();
         const settings = getSettings();
         if (!settings.popup?.enabled) return;
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        if (event.defaultPrevented) return;
         const target = event.target;
         if (!(target instanceof Element)) return;
         if (target.closest(".omx-tweet-popup")) return;
@@ -8088,8 +9048,13 @@ ${handle}`.toLowerCase();
         const current = location.pathname.match(/\/status\/(\d+)/)?.[1];
         if (current && tweetIdOf(article) === current) return;
         if (target.closest('[data-testid="tweetPhoto"]')) return;
+        const mediaFrame = target.closest(".omx-media-frame, .omx-media-shell");
+        if (mediaFrame && !target.closest(POST_TEXT_SELECTOR) && !mediaFrame.querySelector(POST_TEXT_SELECTOR)) {
+          return;
+        }
         const img = target.closest("img");
         if (img && isPostImage(img)) return;
+        if (img && /pbs\.twimg\.com\/(media|card_img|amplify_video_thumb)\//.test(img.src)) return;
         if (target.closest("video")) return;
         if (target.closest('[role="group"]')) return;
         if (target.closest("a")) return;
@@ -8104,55 +9069,10 @@ ${handle}`.toLowerCase();
   }
 
   // src/main.ts
-  var UPDATE_URL = "https://raw.githubusercontent.com/wahaha1024/oh-my-x/gh-pages/oh-my-x.user.js";
-  function compareVersions(a, b) {
-    const pa = String(a).split(".").map((n) => parseInt(n, 10) || 0);
-    const pb = String(b).split(".").map((n) => parseInt(n, 10) || 0);
-    for (let i2 = 0; i2 < Math.max(pa.length, pb.length); i2++) {
-      const d = (pa[i2] || 0) - (pb[i2] || 0);
-      if (d !== 0) return d;
-    }
-    return 0;
-  }
-  function checkForUpdate() {
-    const current = typeof GM_info !== "undefined" && GM_info?.script?.version || "0.1.0";
-    if (typeof GM_xmlhttpRequest !== "function") {
-      window.open(UPDATE_URL, "_blank");
-      return;
-    }
-    GM_xmlhttpRequest({
-      method: "GET",
-      url: UPDATE_URL,
-      timeout: 1e4,
-      onload: (res) => {
-        const m = String(res.responseText || "").match(/@version\s+([0-9][0-9A-Za-z.+-]*)/);
-        if (!m) {
-          toast("检查更新失败，已打开更新页");
-          window.open(UPDATE_URL, "_blank");
-          return;
-        }
-        const latest = m[1];
-        if (compareVersions(latest, current) > 0) {
-          toast(`发现新版本 v${latest}，正在打开更新页…`);
-          window.open(UPDATE_URL, "_blank");
-        } else {
-          toast(`已是最新版本 v${current}`);
-        }
-      },
-      onerror: () => {
-        toast("检查更新失败，已打开更新页");
-        window.open(UPDATE_URL, "_blank");
-      },
-      ontimeout: () => {
-        toast("检查更新超时，已打开更新页");
-        window.open(UPDATE_URL, "_blank");
-      }
-    });
-  }
   function registerMenus() {
     if (typeof GM_registerMenuCommand !== "function") return;
     const version = typeof GM_info !== "undefined" && GM_info?.script?.version || "0.1.0";
-    GM_registerMenuCommand(`版本 v${version} · 检查更新`, () => checkForUpdate());
+    GM_registerMenuCommand(`版本 v${version} · 检查更新`, () => checkForUpdate(toast));
     GM_registerMenuCommand("打开 / 关闭面板 (Alt+X)", () => togglePanel());
     GM_registerMenuCommand("切换主题", () => {
       const current = getSettings().theme;
@@ -8195,8 +9115,8 @@ ${handle}`.toLowerCase();
     startInlineButtons();
     startHotkeys();
     startLongPress();
-    startTweetPopup();
     startLightbox();
+    startTweetPopup();
     registerMenus();
     bindHotkey();
   }

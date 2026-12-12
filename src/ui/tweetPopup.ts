@@ -73,11 +73,13 @@ function ensureTweetPopup(): void {
   // every other handler (stopPropagation in the capture phase)
   // but never preventDefault: author/handle/time/mention/hashtag/
   // external links and the comment rows then navigate natively,
-  // honouring each anchor's own target. The quoted-post card is
-  // not an anchor at all in X's DOM (React wires its click), so
-  // the clone's card carries data-omx-quote-url (see
-  // markQuotedCard) and a click on it navigates to the quoted
-  // post the same way X would: same tab, new tab on Cmd/Ctrl.
+  // honouring each anchor's own target. Quoted-post and X Article
+  // cards are not anchors at all in X's DOM (React wires their
+  // clicks), so cloned cards carry data-omx-quote-url /
+  // data-omx-article-url (see markQuotedCard / markArticleCards)
+  // and a click on one navigates the same way X would: same tab,
+  // new tab on Cmd/Ctrl. Article marking takes precedence when an
+  // article card sits inside a quoted-post container.
   tpOverlay.addEventListener(
     'click',
     (event) => {
@@ -87,11 +89,12 @@ function ensureTweetPopup(): void {
         event.stopPropagation();
         return;
       }
-      const card = target.closest<HTMLElement>('[data-omx-quote-url]');
+      const articleCard = target.closest<HTMLElement>('[data-omx-article-url]');
+      const card = articleCard || target.closest<HTMLElement>('[data-omx-quote-url]');
       if (!card) return;
       // Media keeps the lightbox / native player, buttons stay inert.
       if (target.closest('button, video, img, [role="group"]')) return;
-      const url = card.dataset.omxQuoteUrl;
+      const url = articleCard ? card.dataset.omxArticleUrl : card.dataset.omxQuoteUrl;
       if (!url) return;
       event.preventDefault();
       event.stopPropagation();
@@ -158,8 +161,8 @@ function openTweetPopup(article: Element): void {
   // clone immediately.
   const show = (): void => {
     if (!tpBody || !tpOverlay) return;
-    cloneArticleIntoPopup(article, tpBody);
-    attachComments(article, tpBody);
+    const clone = cloneArticleIntoPopup(article, tpBody, statusUrl);
+    attachComments(article, tpBody, clone);
     tpOverlay.hidden = false;
   };
   if (expandShowMore(article)) {
@@ -174,7 +177,7 @@ function openTweetPopup(article: Element): void {
 // opens; page 1 is cached per tweet id. Any failure degrades to the
 // footer "Open in X" link (the note says so); nothing is retried
 // aggressively.
-function attachComments(article: Element, body: HTMLElement): void {
+function attachComments(article: Element, body: HTMLElement, clone: Element): void {
   const id = tweetIdOf(article);
   const comments = document.createElement('div');
   comments.className = 'omx-tp-comments';
@@ -226,6 +229,9 @@ function attachComments(article: Element, body: HTMLElement): void {
   });
   fetchTweetReplies(id)
     .then((page) => {
+      // Scope to this popup's clone: if the user already opened
+      // another post, this late response must not retarget its cards.
+      updatePendingCardUrls(clone, page.quotedPermalink);
       note.remove();
       cursor = page.nextCursor;
       if (page.replies.length === 0) {
@@ -310,13 +316,265 @@ function formatCount(n: number): string {
 // Clone the article into the popup body. Cloned buttons are inert
 // (React never wires them up outside its root), so the action bar is
 // made non-interactive via CSS.
-function cloneArticleIntoPopup(article: Element, body: HTMLElement): void {
+function cloneArticleIntoPopup(article: Element, body: HTMLElement, statusUrl: string): Element {
   const clone = article.cloneNode(true) as Element;
   clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
   // Our own inline buttons are dead weight in the clone.
   clone.querySelectorAll('[data-omx-skip-capture]').forEach((el) => el.remove());
-  markQuotedCard(clone, tweetIdOf(article));
+  const mainId = tweetIdOf(article);
+  markArticleCards(article, clone, mainId, statusUrl);
+  markQuotedCard(clone, mainId, statusUrl);
   body.replaceChildren(clone);
+  return clone;
+}
+
+// X Article cards have no <a href> and no click handler of their
+// own: native navigation is wired by React on an ancestor (the
+// div[role="link"] quote container for a quoted article, the post
+// container for a standalone article post), so the popup clone's
+// card is dead. The native target is a status permalink — opening
+// it renders the article reader; there is no /i/article/<id> URL
+// in the DOM. Detect cards by their cover markers (testid first,
+// then localized aria-labels) and tag the clickable region with
+// data-omx-article-url for the overlay click handler.
+const ARTICLE_LABELS = [
+  '文章', 'Article', '記事', '기사', 'Artículo', 'Artigo', 'Artikel',
+  'Articolo', 'Статья', 'مقال', 'Makale', 'लेख',
+];
+const ARTICLE_COVER_LABELS = [
+  '文章封面图片', '文章封面圖片', 'Article cover image',
+  '記事のカバー画像', '기사 표지 이미지',
+  'Imagen de portada del artículo', 'Imagem de capa do artigo',
+  "Image de couverture de l’article", 'Artikel-Titelbild',
+  "Immagine di copertina dell’articolo", 'Обложка статьи',
+  'صورة غلاف المقال', 'Makale kapak resmi', 'लेख कवर छवि',
+];
+const ARTICLE_CARD_MARKER_SELECTOR = [
+  '[data-testid="article-cover-image"]',
+  ...ARTICLE_LABELS.map((label) => `[role="img"][aria-label="${label}"]`),
+  ...ARTICLE_COVER_LABELS.map((label) => `[aria-label="${label}"]`),
+].join(', ');
+
+function containsActionBar(node: Element): boolean {
+  return !!node.querySelector(
+    '.x-engagement-button, [data-testid="reply"], [data-testid="like"], [data-testid="retweet"]',
+  );
+}
+
+// Highest block around an article cover marker that is still just
+// the card: climb until the next ancestor would also contain the
+// post header (author/time) or the action bar.
+function articleCardContainer(marker: Element, clone: Element): Element {
+  let card: Element = marker;
+  let node = marker.parentElement;
+  while (node && node !== clone) {
+    if (containsActionBar(node)) break;
+    if (node.querySelector('[data-testid="User-Name"], time')) break;
+    card = node;
+    node = node.parentElement;
+  }
+  return card;
+}
+
+function statusUrlFromString(value: string, mainId: string): string | null {
+  const match = value.match(
+    /(?:https?:\/\/(?:www\.)?(?:x|twitter)\.com)?\/([A-Za-z0-9_]+)\/status\/(\d+)(?:[/?#]|$)/,
+  );
+  if (!match || match[2] === mainId) return null;
+  if (value.includes(`/status/${match[2]}/analytics`)) return null;
+  return `https://x.com/${match[1]}/status/${match[2]}`;
+}
+
+// Bounded search of a React props/fiber object graph for a status
+// permalink string (e.g. a link prop { pathname: '/bob/status/2' }).
+// Link-ish keys are searched first; fiber plumbing that would walk
+// the whole tree (return/child/sibling/alternate/stateNode) and DOM
+// nodes are skipped. Cycles and runaway graphs are capped.
+function findStatusUrlInReactValue(root: unknown, mainId: string): string | null {
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 0 }];
+  const seen = new WeakSet<object>();
+  let visited = 0;
+  while (stack.length > 0 && visited < 4000) {
+    const { value, depth } = stack.pop() as { value: unknown; depth: number };
+    if (typeof value === 'string') {
+      const url = statusUrlFromString(value, mainId);
+      if (url) return url;
+      continue;
+    }
+    if (!value || typeof value !== 'object' || depth > 9) continue;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    visited++;
+    if ((value as { nodeType?: unknown }).nodeType !== undefined) continue;
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i--) {
+        stack.push({ value: value[i], depth: depth + 1 });
+      }
+      continue;
+    }
+    const skip = new Set([
+      'return', 'child', 'sibling', 'alternate', 'stateNode', '_owner', 'ref',
+    ]);
+    const score = (key: string): number => {
+      if (/link|href|pathname|permalink|status|^to$|url/i.test(key)) return 0;
+      if (/memoizedProps|pendingProps|props/.test(key)) return 1;
+      if (key === 'children') return 2;
+      return 3;
+    };
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([key, v]) => !skip.has(key) && typeof v !== 'function')
+      .sort((a, b) => score(a[0]) - score(b[0]));
+    for (let i = entries.length - 1; i >= 0; i--) {
+      stack.push({ value: entries[i][1], depth: depth + 1 });
+    }
+  }
+  return null;
+}
+
+// Read the quoted permalink out of React's expando props/fiber on
+// the ORIGINAL quote container (the clone has no expandos). The
+// userscript runs in an isolated world, so page-set expandos may
+// not be visible on our element wrappers; also try the page-world
+// counterpart element via unsafeWindow. Every step is guarded —
+// any failure just falls through to the TweetDetail fallback.
+function reactStatusUrlFromElement(
+  start: Element | null,
+  boundary: Element | null,
+  mainId: string,
+): string | null {
+  let node: Element | null = start;
+  while (node) {
+    try {
+      for (const key of Object.keys(node)) {
+        if (!/^__react(Props|Fiber|Container)\$/.test(key)) continue;
+        const url = findStatusUrlInReactValue(
+          (node as unknown as Record<string, unknown>)[key],
+          mainId,
+        );
+        if (url) return url;
+      }
+    } catch {
+      /* isolated-world access can throw; fall through */
+    }
+    if (node === boundary) break;
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function pageArticleCounterpart(article: Element, mainId: string): Element | null {
+  try {
+    if (typeof unsafeWindow === 'undefined') return null;
+    const pageDoc = unsafeWindow.document;
+    if (!pageDoc || pageDoc === document) return null;
+    const matches = Array.from(pageDoc.querySelectorAll(ARTICLE_SELECTOR)).filter(
+      (el) => tweetIdOf(el) === mainId,
+    );
+    if (matches.length === 1) return matches[0];
+    const localMatches = Array.from(document.querySelectorAll(ARTICLE_SELECTOR)).filter(
+      (el) => tweetIdOf(el) === mainId,
+    );
+    const index = localMatches.indexOf(article);
+    return index >= 0 ? matches[index] ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
+function quotedUrlFromReact(
+  originalArticle: Element,
+  originalMarker: Element | null,
+  markerIndex: number,
+  mainId: string,
+): string | null {
+  const direct = reactStatusUrlFromElement(originalMarker, originalArticle, mainId);
+  if (direct) return direct;
+  const pageArticle = pageArticleCounterpart(originalArticle, mainId);
+  if (!pageArticle) return null;
+  const pageMarker =
+    pageArticle.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR)[markerIndex] ?? null;
+  return reactStatusUrlFromElement(pageMarker, pageArticle, mainId);
+}
+
+function markArticleCards(
+  original: Element,
+  clone: Element,
+  mainId: string,
+  statusUrl: string,
+): void {
+  const cloneMarkers = Array.from(clone.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR));
+  if (cloneMarkers.length === 0) return;
+  const originalMarkers = Array.from(original.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR));
+  const quotedCard = findQuotedCard(clone);
+  const texts = clone.querySelectorAll(POST_TEXT_SELECTOR);
+  const mainText = texts[0] ?? null;
+  const handled = new Set<Element>();
+
+  cloneMarkers.forEach((marker, index) => {
+    const roleLink = marker.closest('[role="link"]');
+    const roleLinkInClone =
+      roleLink && roleLink !== clone && clone.contains(roleLink) ? roleLink : null;
+    const inQuotedCard = !!quotedCard?.contains(marker);
+    // A role=link wrapper around the card that does not contain the
+    // main text (or that carries its own author/time header) is the
+    // quote container; a standalone article card has neither.
+    const roleLinkLooksQuoted =
+      !!roleLinkInClone &&
+      ((!!mainText && !roleLinkInClone.contains(mainText)) ||
+        !!roleLinkInClone.querySelector('[data-testid="User-Name"], time'));
+    const isQuoted = inQuotedCard || roleLinkLooksQuoted;
+
+    let card: Element;
+    if (inQuotedCard && quotedCard) card = quotedCard;
+    else if (isQuoted && roleLinkInClone) card = roleLinkInClone;
+    else card = articleCardContainer(marker, clone);
+    if (card === clone || handled.has(card)) return;
+    handled.add(card);
+
+    // Resolution order: standalone -> own permalink. Quoted ->
+    // React props/fiber on the original container, then the
+    // TweetDetail response (updatePendingCardUrls, once comments
+    // load), with the outer permalink as the last-resort target so
+    // the click is never dead while pending.
+    let url = statusUrl;
+    let pending = false;
+    if (isQuoted) {
+      const fromReact = quotedUrlFromReact(
+        original,
+        originalMarkers[index] ?? null,
+        index,
+        mainId,
+      );
+      if (fromReact) url = fromReact;
+      else pending = true;
+    }
+    card.setAttribute('data-omx-article-url', url);
+    if (pending) card.setAttribute('data-omx-article-pending', '1');
+    if (isQuoted) {
+      // Unify with quote-card handling: the whole quote region
+      // navigates to the same target, article marking wins clicks.
+      card.setAttribute('data-omx-quote-url', url);
+      if (pending) card.setAttribute('data-omx-quote-pending', '1');
+    }
+  });
+}
+
+// Once TweetDetail answers, replace pending card targets (outer
+// permalink placeholders) with the real quoted permalink.
+function updatePendingCardUrls(clone: Element, quotedPermalink: string | null): void {
+  if (!quotedPermalink) return;
+  clone
+    .querySelectorAll('[data-omx-article-pending], [data-omx-quote-pending]')
+    .forEach((el) => {
+      if (el.hasAttribute('data-omx-article-url')) {
+        el.setAttribute('data-omx-article-url', quotedPermalink);
+      }
+      if (el.hasAttribute('data-omx-quote-url')) {
+        el.setAttribute('data-omx-quote-url', quotedPermalink);
+      }
+      el.removeAttribute('data-omx-article-pending');
+      el.removeAttribute('data-omx-quote-pending');
+    });
 }
 
 // The quoted-post card inside a post is a plain clickable block in
@@ -328,36 +586,55 @@ function cloneArticleIntoPopup(article: Element, body: HTMLElement): void {
 // highest block around the second body-text element (the quoted
 // text) that contains neither the main text nor the action bar —
 // the same shape hasQuote() in features/filter.ts relies on.
-function markQuotedCard(clone: Element, mainId: string): void {
+function findQuotedCard(clone: Element): Element | null {
+  const nested = clone.querySelector(ARTICLE_SELECTOR);
+  if (nested && nested !== clone) return nested;
   const texts = clone.querySelectorAll(POST_TEXT_SELECTOR);
   const mainText = texts[0] ?? null;
   const quotedText = texts.length > 1 ? texts[1] : null;
-  let card: Element | null = null;
-  const nested = clone.querySelector(ARTICLE_SELECTOR);
-  if (nested && nested !== clone) {
-    card = nested;
-  } else if (quotedText) {
-    let node = quotedText.parentElement;
-    while (node && node !== clone) {
-      if (mainText && node.contains(mainText)) break;
-      if (node.querySelector('[role="group"] .x-engagement-button')) break;
-      card = node;
-      node = node.parentElement;
-    }
+  if (!quotedText) return null;
+  const roleLink = quotedText.closest('[role="link"]');
+  if (
+    roleLink &&
+    roleLink !== clone &&
+    clone.contains(roleLink) &&
+    !(mainText && roleLink.contains(mainText)) &&
+    !containsActionBar(roleLink)
+  ) {
+    return roleLink;
   }
+  let card: Element | null = null;
+  let node = quotedText.parentElement;
+  while (node && node !== clone) {
+    if (mainText && node.contains(mainText)) break;
+    if (containsActionBar(node)) break;
+    card = node;
+    node = node.parentElement;
+  }
+  return card;
+}
+
+function markQuotedCard(clone: Element, mainId: string, statusUrl: string): void {
+  const card = findQuotedCard(clone);
   if (!card || card === clone) return;
+  // Article marking already unified this region (quoted article).
+  if (card.hasAttribute('data-omx-article-url')) return;
   // Prefer a status link inside the card itself; a status link
   // embedded in the main text must not become the card's target.
   const scopes: Element[] = [card, clone];
   for (const scope of scopes) {
     for (const link of scope.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]')) {
-      if (/\/analytics\/?$/.test(new URL(link.href).pathname)) continue;
-      const match = link.href.match(/^(https?:\/\/[^/]+\/[A-Za-z0-9_]+\/status\/(\d+))/);
-      if (!match || match[2] === mainId) continue;
-      card.setAttribute('data-omx-quote-url', match[1]);
+      const url = statusUrlFromString(link.href, mainId);
+      if (!url) continue;
+      card.setAttribute('data-omx-quote-url', url);
       return;
     }
   }
+  // No quoted anchor in the DOM (quoted article / new-DOM quote):
+  // mark pending with the outer permalink as placeholder; the
+  // TweetDetail response replaces it once comments load.
+  card.setAttribute('data-omx-quote-url', statusUrl);
+  card.setAttribute('data-omx-quote-pending', '1');
 }
 
 // Find X's "显示更多" / "Show more" control inside the article and

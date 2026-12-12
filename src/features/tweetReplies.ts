@@ -43,6 +43,12 @@ export interface ReplyTweet {
 export interface RepliesPage {
   replies: ReplyTweet[];
   nextCursor: string | null;
+  /**
+   * Permalink of the focal post's quoted post, when TweetDetail
+   * carries one. The popup uses it to repair quoted/article cards
+   * whose target is absent from the timeline DOM anchors.
+   */
+  quotedPermalink: string | null;
 }
 
 // Public X web-client bearer token, identical for all web clients.
@@ -369,6 +375,102 @@ function parseTweetResult(result: unknown): ReplyTweet | null {
   };
 }
 
+function normalizeStatusPermalink(value: unknown, focalTweetId: string): string | null {
+  if (typeof value !== 'string') return null;
+  const match = value.match(
+    /(?:https?:\/\/(?:www\.)?(?:x|twitter)\.com)?\/([A-Za-z0-9_]+)\/status\/(\d+)(?:[/?#]|$)/,
+  );
+  if (!match || match[2] === focalTweetId) return null;
+  return `https://x.com/${match[1]}/status/${match[2]}`;
+}
+
+function permalinkFromTweetResult(result: unknown, focalTweetId: string): string | null {
+  if (!result || typeof result !== 'object') return null;
+  const record = result as Record<string, unknown>;
+  const tw = (record.tweet as Record<string, unknown> | undefined) || record;
+  const restId = tw.rest_id;
+  if (typeof restId !== 'string' || !/^\d+$/.test(restId) || restId === focalTweetId) {
+    return null;
+  }
+  const userResult = (
+    tw.core as { user_results?: { result?: Record<string, unknown> } } | undefined
+  )?.user_results?.result;
+  const userCore = (userResult?.core as Record<string, unknown> | undefined) || {};
+  const userLegacy = (userResult?.legacy as Record<string, unknown> | undefined) || {};
+  const author = userCore.screen_name || userLegacy.screen_name;
+  if (typeof author === 'string' && /^[A-Za-z0-9_]+$/.test(author)) {
+    return `https://x.com/${author}/status/${restId}`;
+  }
+  // /i/status/<id> is X's canonical id-only permalink and redirects
+  // to the author permalink (rendering the article reader for an
+  // article post), so it is a safe fallback without a screen name.
+  return `https://x.com/i/status/${restId}`;
+}
+
+function quotedPermalinkFromFocal(
+  focal: Record<string, unknown>,
+  focalTweetId: string,
+): string | null {
+  const legacy = (focal.legacy as Record<string, unknown> | undefined) || {};
+  const legacyPermalink = legacy.quoted_status_permalink as
+    | Record<string, unknown>
+    | undefined;
+  for (const value of [legacyPermalink?.expanded, legacyPermalink?.url]) {
+    const url = normalizeStatusPermalink(value, focalTweetId);
+    if (url) return url;
+  }
+
+  const quotedResult =
+    (focal.quoted_status_result as { result?: unknown } | undefined)?.result ??
+    (focal.quoted_status as { result?: unknown } | undefined)?.result ??
+    focal.quoted_status;
+  const fromResult = permalinkFromTweetResult(quotedResult, focalTweetId);
+  if (fromResult) return fromResult;
+
+  const quotedId = legacy.quoted_status_id_str;
+  if (typeof quotedId === 'string' && /^\d+$/.test(quotedId) && quotedId !== focalTweetId) {
+    return `https://x.com/i/status/${quotedId}`;
+  }
+  return null;
+}
+
+/**
+ * Extract the focal post's quoted permalink from a TweetDetail
+ * response. Timeline DOM for a quoted X Article contains no anchor
+ * to the quoted post, but the response already fetched for comments
+ * carries quoted_status_result and/or legacy.quoted_status_permalink.
+ * Search is bounded and keyed to the focal rest_id so a reply that
+ * itself quotes another post cannot supply the wrong target.
+ */
+export function extractQuotedPermalink(data: unknown, focalTweetId: string): string | null {
+  const stack: unknown[] = [data];
+  const seen = new WeakSet<object>();
+  let visited = 0;
+  while (stack.length > 0 && visited < 20000) {
+    const value = stack.pop();
+    if (!value || typeof value !== 'object') continue;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    visited++;
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i--) stack.push(value[i]);
+      continue;
+    }
+    const record = value as Record<string, unknown>;
+    const focal =
+      (record.tweet as Record<string, unknown> | undefined) || record;
+    const restId = focal.rest_id;
+    const legacy = (focal.legacy as Record<string, unknown> | undefined) || {};
+    if (restId === focalTweetId || legacy.id_str === focalTweetId) {
+      const url = quotedPermalinkFromFocal(focal, focalTweetId);
+      if (url) return url;
+    }
+    const values = Object.values(record);
+    for (let i = values.length - 1; i >= 0; i--) stack.push(values[i]);
+  }
+  return null;
+}
+
 // Walk the TweetDetail response and collect reply tweets plus the
 // next-page cursor. Entries are ordered ancestors -> focal -> replies,
 // so only entries at or after the focal tweet count, and the focal
@@ -447,7 +549,11 @@ function extractReplies(data: unknown, focalTweetId: string): RepliesPage {
       }
     }
   }
-  return { replies, nextCursor };
+  return {
+    replies,
+    nextCursor,
+    quotedPermalink: extractQuotedPermalink(data, focalTweetId),
+  };
 }
 
 async function callTweetDetail(
@@ -549,6 +655,7 @@ export async function fetchTweetReplies(
     const merged: RepliesPage = {
       replies: [...prev.replies, ...page.replies],
       nextCursor: page.nextCursor,
+      quotedPermalink: prev.quotedPermalink ?? page.quotedPermalink,
     };
     repliesCache.set(tweetId, merged);
   }

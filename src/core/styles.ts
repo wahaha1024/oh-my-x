@@ -402,7 +402,8 @@ const BASE_CSS = `
 /* ...but links inside it (e.g. the views/analytics link) still
    open with the browser's default behaviour. */
 .omx-tp-body [role="group"] a { pointer-events: auto; }
-.omx-tp-body [data-omx-quote-url] { cursor: pointer; }
+.omx-tp-body [data-omx-quote-url],
+.omx-tp-body [data-omx-article-url] { cursor: pointer; }
 /* Comments (API, v0.9.11): replies fetched via TweetDetail and
    rendered by the script — no iframe, X refuses to be framed. */
 .omx-tp-comments { border-top: 1px solid rgba(128, 128, 128, .35); flex: none; }

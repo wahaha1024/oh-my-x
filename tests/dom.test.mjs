@@ -342,3 +342,179 @@ test('screenshot overall timeout fails with reason instead of hanging', async ()
   assert.ok(Date.now() - started < 4000, 'should fail within the timeout budget');
   assert.deepEqual(downloads, []);
 });
+
+function captureCardNavigation(window, popup) {
+  const navigations = [];
+  window.document.addEventListener(
+    'click',
+    (e) => {
+      const a = e.target.closest?.('a[href]');
+      if (a && !popup.contains(a)) {
+        navigations.push(a.href);
+        e.preventDefault(); // keep jsdom from attempting navigation
+      }
+    },
+    true,
+  );
+  return navigations;
+}
+
+test('popup standalone article card navigates to own permalink', async () => {
+  const dom = makeDom(`<main>
+    <article data-testid="tweet" role="article">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div data-testid="tweetText">main text</div>
+      <div class="article-card">
+        <div data-testid="article-cover-image" role="img" aria-label="文章"></div>
+        <div class="article-title">Article title</div>
+        <div>Article excerpt</div>
+      </div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 50));
+  const doc = window.document;
+  doc.querySelector('[data-testid="tweetText"]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup should open');
+  const title = popup.querySelector('.article-title');
+  assert.equal(
+    title.closest('[data-omx-article-url]')?.dataset.omxArticleUrl,
+    'https://x.com/alice/status/111',
+  );
+  const navigations = captureCardNavigation(window, popup);
+  title.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.deepEqual(navigations, ['https://x.com/alice/status/111']);
+});
+
+const quotedArticleFixture = `<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">main text</div>
+      <div role="link" tabindex="0" class="quote-card">
+        <div><span>Bob</span><span>@bob</span></div>
+        <div class="article-card">
+          <div aria-label="文章封面图片"></div>
+          <div class="article-title">Quoted article title</div>
+          <div>Quoted article excerpt</div>
+        </div>
+      </div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+        <a href="/alice/status/111/analytics">views</a>
+      </div>
+    </article></div>
+  </main>`;
+
+test('popup quoted article card resolves target from React props', async () => {
+  const dom = makeDom(quotedArticleFixture);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 50));
+  const doc = window.document;
+  // Native X wires the quote container through React; the link
+  // pathname lives in its props, not in any DOM anchor.
+  doc.querySelector('main .quote-card')['__reactProps$test'] = {
+    children: [{ props: { href: '/alice/status/111' } }],
+    link: { pathname: '/bob/status/222' },
+  };
+  doc.querySelector('main div[dir="auto"]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup should open');
+  const title = popup.querySelector('.article-title');
+  const card = title.closest('[data-omx-article-url]');
+  assert.equal(card?.dataset.omxArticleUrl, 'https://x.com/bob/status/222');
+  assert.equal(card?.dataset.omxQuoteUrl, 'https://x.com/bob/status/222');
+  assert.equal(card?.hasAttribute('data-omx-article-pending'), false);
+  const navigations = captureCardNavigation(window, popup);
+  title.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.deepEqual(navigations, ['https://x.com/bob/status/222']);
+});
+
+test('popup quoted article card falls back to TweetDetail quoted_status', async () => {
+  const dom = makeDom(quotedArticleFixture);
+  const { window } = dom;
+  const sample = {
+    data: {
+      threaded_conversation_with_injections_v2: {
+        instructions: [{
+          type: 'TimelineAddEntries',
+          entries: [
+            {
+              entryId: 'tweet-111',
+              content: { itemContent: { tweet_results: { result: {
+                rest_id: '111',
+                core: { user_results: { result: { core: { screen_name: 'alice' } } } },
+                legacy: {
+                  full_text: 'main text',
+                  quoted_status_permalink: {
+                    expanded: 'https://twitter.com/bob/status/222',
+                  },
+                },
+                quoted_status_result: { result: {
+                  rest_id: '222',
+                  core: { user_results: { result: { core: { screen_name: 'bob' } } } },
+                  legacy: { full_text: 'quoted article post' },
+                } },
+              } } } },
+            },
+            {
+              entryId: 'tweet-333',
+              content: { itemContent: { tweet_results: { result: {
+                rest_id: '333',
+                core: { user_results: { result: { core: { screen_name: 'carol' } } } },
+                legacy: { full_text: 'a reply' },
+              } } } },
+            },
+          ],
+        }],
+      },
+    },
+  };
+  window.document.cookie = 'ct0=test-token';
+  window.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/i/web/status/')) {
+      return { ok: false, status: 404, text: async () => '' };
+    }
+    if (u.includes('placeholder.json')) {
+      return { ok: true, json: async () => ({ TweetDetail: { queryId: 'qid123' } }) };
+    }
+    if (u.includes('/graphql/')) {
+      return {
+        ok: true,
+        json: async () => sample,
+        clone: () => ({ text: async () => JSON.stringify(sample) }),
+      };
+    }
+    throw new Error('unexpected fetch ' + u);
+  };
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 50));
+  const doc = window.document;
+  doc.querySelector('main div[dir="auto"]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup should open');
+  const title = popup.querySelector('.article-title');
+  const card = title.closest('[data-omx-article-url]');
+  // Before TweetDetail answers: pending, outer permalink placeholder
+  // (never a dead click).
+  assert.equal(card?.dataset.omxArticleUrl, 'https://x.com/alice/status/111');
+  assert.equal(card?.dataset.omxArticlePending, '1');
+
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(card?.dataset.omxArticleUrl, 'https://x.com/bob/status/222');
+  assert.equal(card?.dataset.omxQuoteUrl, 'https://x.com/bob/status/222');
+  assert.equal(card?.hasAttribute('data-omx-article-pending'), false);
+  assert.match(popup.textContent, /a reply/);
+  const navigations = captureCardNavigation(window, popup);
+  title.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.deepEqual(navigations, ['https://x.com/bob/status/222']);
+});

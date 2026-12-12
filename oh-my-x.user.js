@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.22
+// @version      0.9.23
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -5538,6 +5538,9 @@ ${handle}`.toLowerCase();
   // src/vendor/dom-to-image-more.ts
   var domtoimage = (function(global) {
     "use strict";
+    const ELEMENT_NODE = (typeof Node !== "undefined" ? Node.ELEMENT_NODE : void 0) || 1;
+    const getComputedStyle2 = (typeof global !== "undefined" ? global.getComputedStyle : void 0) || (typeof window !== "undefined" ? window.getComputedStyle : void 0) || globalThis.getComputedStyle;
+    const atob = (typeof global !== "undefined" ? global.atob : void 0) || (typeof window !== "undefined" ? window.atob : void 0) || globalThis.atob;
     const util = newUtil();
     const inliner = newInliner();
     const fontFaces = newFontFaces();
@@ -5579,9 +5582,6 @@ ${handle}`.toLowerCase();
       }
     };
     return domtoimage2;
-    const ELEMENT_NODE = (typeof Node !== "undefined" ? Node.ELEMENT_NODE : void 0) || 1;
-    const getComputedStyle2 = (typeof global !== "undefined" ? global.getComputedStyle : void 0) || (typeof window !== "undefined" ? window.getComputedStyle : void 0) || globalThis.getComputedStyle;
-    const atob = (typeof global !== "undefined" ? global.atob : void 0) || (typeof window !== "undefined" ? window.atob : void 0) || globalThis.atob;
     function toSvg(node, options) {
       const ownerWindow = domtoimage2.impl.util.getWindow(node);
       options = options || {};

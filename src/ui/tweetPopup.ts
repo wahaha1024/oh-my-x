@@ -738,6 +738,12 @@ function expandShowMore(article: Element): boolean {
     // new DOM the label sits inside a <button>; click the button
     // (React listens there), falling back to the leaf itself.
     if (el.children.length !== 0) continue;
+    // Only a real control: body text that happens to read
+    // 显示更多 must not be clicked (it navigates away), and a
+    // quoted post's control belongs to the quote.
+    const btn0 = el.closest<HTMLElement>('button, [role="button"]');
+    if (!btn0) continue;
+    if (el.closest(ARTICLE_SELECTOR) !== article) continue;
     const text = (el.textContent || '').trim();
     if (SHOW_MORE_LABELS.includes(text)) {
       try {
@@ -806,6 +812,11 @@ export function startTweetPopup(): void {
       if (target.closest('[role="group"]')) return;
       if (target.closest('a')) return;
       if (target.closest('button')) return;
+      // Quote/article cards and other interactive roles keep
+      // native behaviour; drag-selecting text must not pop up.
+      if (target.closest('[role="link"], [role="button"]')) return;
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && selection.toString().trim()) return;
       if (target.closest('[data-omx-skip-capture]')) return;
       event.preventDefault();
       event.stopPropagation();

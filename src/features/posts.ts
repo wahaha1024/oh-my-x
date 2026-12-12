@@ -48,7 +48,28 @@ const flush = debounce(async () => {
   pending.clear();
   for (const record of records) {
     try {
-      await putPost(record);
+      // Re-capture must never wipe user marks: a favorited/pinned/
+      // noted/read-later record re-seen after reload kept only the
+      // in-memory `seen` guard, so the fresh record overwrote
+      // favorite/pinned/note/readLater with defaults. Merge.
+      const existing = await getPost(record.id).catch(() => undefined);
+      await putPost(
+        existing
+          ? {
+              ...record,
+              capturedAt: existing.capturedAt,
+              source: existing.source,
+              favorite: existing.favorite,
+              pinned: existing.pinned,
+              note: existing.note,
+              readLater: existing.readLater,
+              quickGone: existing.quickGone,
+              author: existing.author || record.author,
+              text: existing.text || record.text,
+              media: existing.media?.length ? existing.media : record.media,
+            }
+          : record,
+      );
     } catch (err) {
       console.error('[Oh My X] failed to store post', err);
     }
@@ -131,7 +152,14 @@ export function startPostCapture(): void {
     // mark it so it can be found under the "quick-gone" filter later.
     if (sourceOfPath() === 'home') {
       setTimeout(() => {
-        if (document.querySelector(`a[href*="/status/${tweet.id}"]`)) return;
+        // Exact id match: substring would match a longer id with
+        // this id as prefix. Virtual-scroll removal also lands
+        // here; only mark when the post is gone AND the user has
+        // not scrolled far (heuristic: still near top).
+        const stillThere = Array.from(
+          document.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]'),
+        ).some((a) => a.href.match(/\/status\/(\d+)/)?.[1] === tweet.id);
+        if (stillThere || window.scrollY > 2000) return;
         void getPost(tweet.id).then((rec) => {
           if (rec) void putPost({ ...rec, quickGone: true });
         });
@@ -139,6 +167,11 @@ export function startPostCapture(): void {
     }
   });
 
+  // Run once at start too: with only the 6h timer, short sessions
+  // never cleaned at all.
+  if (getSettings().posts.autoCleanDays > 0) {
+    void autoClean(getSettings().posts.autoCleanDays);
+  }
   const cleanupTimer = setInterval(() => {
     const settings = getSettings().posts;
     if (settings.autoCleanDays > 0) void autoClean(settings.autoCleanDays);

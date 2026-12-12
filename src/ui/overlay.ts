@@ -123,6 +123,9 @@ export function toast(message: string, ms = 2200): void {
   const el = document.createElement('div');
   el.className = 'omx-toast';
   el.textContent = message;
+  // Stack above existing toasts instead of covering them.
+  const existing = (root || document.body).querySelectorAll('.omx-toast').length;
+  if (existing > 0) el.style.bottom = `${204 + existing * 52}px`;
   // Inside #omx-root so the glass/theme CSS variables resolve
   // (position:fixed keeps it viewport-anchored regardless).
   (root || document.body).appendChild(el);
@@ -142,8 +145,12 @@ function applyBadgePos(): void {
     root.style.right = '18px';
     root.style.bottom = '';
   } else {
-    root.style.left = `${b.left}px`;
-    root.style.top = `${b.top}px`;
+    // Clamp into the viewport: a badge dragged on a large screen
+    // must not be lost off-screen on a smaller window.
+    const left = Math.min(Math.max(0, b.left), Math.max(0, window.innerWidth - 56));
+    const top = Math.min(Math.max(0, b.top), Math.max(0, window.innerHeight - 56));
+    root.style.left = `${left}px`;
+    root.style.top = `${top}px`;
     root.style.right = '';
     root.style.bottom = '';
   }
@@ -155,6 +162,13 @@ function positionPanel(): void {
   const r = root.getBoundingClientRect();
   panel.dataset.side = r.left + r.width / 2 < window.innerWidth / 2 ? 'left' : 'right';
   panel.dataset.vert = r.top + r.height / 2 < window.innerHeight / 2 ? 'down' : 'up';
+  // Cap panel height to the space on the opening side, or a badge
+  // mid-screen pushes half the panel off-viewport.
+  const avail =
+    panel.dataset.vert === 'down'
+      ? window.innerHeight - r.bottom - 16
+      : r.top - 16;
+  panel.style.maxHeight = `${Math.max(240, Math.min(window.innerHeight * 0.74, 720, avail))}px`;
 }
 
 export function togglePanel(force?: boolean): void {
@@ -343,6 +357,7 @@ export function mountOverlay(): void {
 
   activeTab = loadTab();
   applyBadgePos();
+  window.addEventListener('resize', () => applyBadgePos());
   setTheme();
   renderTabs();
   // Settings forms update in place; only the theme needs re-applying here.

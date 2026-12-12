@@ -23,8 +23,12 @@ const PROMOTED_LABELS = [
 // "由 X 推广" / "Promoted by X" style attribution leaves.
 const PROMOTED_ATTRIBUTION_RE =
   /^(promoted|sponsored)\s+by\s+\S|由\s*\S+\s*(推广|推廣|赞助|贊助)$|^(广告|廣告|推广|推廣)\s*[·•|]/i;
-const FILTERED_IDS = new Set<string>();
-const HIDDEN_NODES = new WeakSet<HTMLElement>();
+const FILTERED_IDS = new Map<string, string>();
+// cell -> tweet id it was hidden for. X recycles DOM nodes in the
+// virtual timeline: a node hidden for post A can be reused for
+// post B, and a WeakSet-only record left B hidden forever with no
+// unhide path (toggling the filter off also never restored).
+const HIDDEN_CELLS = new Map<HTMLElement, string>();
 const hiddenStats: Record<string, number> = {};
 
 export function getHiddenStats(): Record<string, number> {
@@ -66,10 +70,15 @@ function parseCount(text: string): number {
   if (unit === 'k') n *= 1e3;
   else if (unit === 'm') n *= 1e6;
   else if (unit === '万') n *= 1e4;
-  else if (unit === '亿') n *= 1e8;
+  else if (unit === '亿' || unit === '億') n *= 1e8;
   return Math.round(n);
 }
 
+/** Engagement excluding views; -1 when unparseable (unknown is
+ *  not zero — hiding on unknown killed posts whose counts had
+ *  not rendered yet). Views excluded: thresholds are <=100 and
+ *  a 0-like post with 5000 views is exactly the low-engagement
+ *  case the filter exists for. */
 function engagementOf(article: Element): number {
   // Old DOM: one transition container per count.
   let total = 0;
@@ -87,21 +96,20 @@ function engagementOf(article: Element): number {
   const bar = actionBarOf(article);
   const label = bar?.getAttribute('aria-label') || '';
   const parsed = engagementFromLabel(label);
-  if (parsed.labelled) return parsed.total;
+  if (parsed.labelled) return parsed.total - parsed.views;
   // Unknown locale: no label matched, but the sum of every number
   // in the label is still the total regardless of omitted zeros.
-  const numbers = label.match(/[\d][\d,.]*\s*[KkMm万億亿]?/g) || [];
-  if (numbers.length >= 2) {
-    return numbers.reduce((sum, n) => sum + parseCount(n), 0);
-  }
   // Fallback: parse each engagement button's own aria-label
   // ("97 次点赞。点赞") by label as well.
+  let labelled = false;
   if (bar) {
     for (const btn of bar.querySelectorAll<HTMLElement>('.x-engagement-button, button')) {
-      total += engagementFromLabel(btn.getAttribute('aria-label') || '').total;
+      const p = engagementFromLabel(btn.getAttribute('aria-label') || '');
+      if (p.labelled) labelled = true;
+      total += p.total - p.views;
     }
   }
-  return total;
+  return labelled ? total : -1;
 }
 
 function cellOf(article: Element): HTMLElement | null {
@@ -113,18 +121,37 @@ function cellOf(article: Element): HTMLElement | null {
   // holds just this post, so no empty row remains either.
   const post = article.closest<HTMLElement>(ARTICLE_SELECTOR) || (article as HTMLElement);
   const li = post.parentElement;
-  if (li && li.tagName === 'LI' && li.querySelectorAll(ARTICLE_SELECTOR).length === 1) {
-    return li;
+  if (li && li.tagName === 'LI') {
+    // Count only outermost posts: a quoted post nests a second
+    // [role="article"] inside the same <li>, and counting it made
+    // cellOf return the inner post div, leaving an empty <li>
+    // shell (padding + border) behind when the post was hidden
+    // (verified in the comprehensive fixture, quoteTweets=hide).
+    const outermost = Array.from(li.querySelectorAll<HTMLElement>(ARTICLE_SELECTOR)).filter((el) => {
+      for (let p = el.parentElement; p && p !== li; p = p.parentElement) {
+        if (p.matches(ARTICLE_SELECTOR)) return false;
+      }
+      return true;
+    });
+    if (outermost.length === 1) return li;
   }
   return post;
 }
 
-function hideCell(cell: HTMLElement, reason: string): void {
-  if (HIDDEN_NODES.has(cell)) return;
-  HIDDEN_NODES.add(cell);
+function hideCell(cell: HTMLElement, reason: string, id = ''): void {
+  const prev = HIDDEN_CELLS.get(cell);
+  if (prev !== undefined && prev === id) return;
+  HIDDEN_CELLS.set(cell, id);
   cell.setAttribute(HIDDEN_ATTR, reason);
   cell.style.setProperty('display', 'none', 'important');
-  hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
+  if (prev === undefined) hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
+}
+
+function unhideCell(cell: HTMLElement): void {
+  if (!HIDDEN_CELLS.has(cell)) return;
+  HIDDEN_CELLS.delete(cell);
+  cell.removeAttribute(HIDDEN_ATTR);
+  cell.style.removeProperty('display');
 }
 
 export function tweetIdOf(article: Element): string {
@@ -227,6 +254,11 @@ function isPromotedCell(article: Element): boolean {
     if (el.children.length !== 0) continue;
     if (inVideoRegion(el)) continue;
     if (mainBody && mainBody.contains(el)) continue;
+    // Author nickname leaf exactly "广告"/"Promoted" is a name,
+    // not a promoted marker.
+    if (el.closest('[data-testid="User-Name"]')) continue;
+    const head = article.querySelector(':scope > article')?.firstElementChild;
+    if (head && head.contains(el) && el.closest('a[href^="/"]:not([href*="/status/"])')) continue;
     if (inQuoted(el)) continue;
     if (actionBar && actionBar.contains(el)) continue;
     // Link-card titles/domains are leaves too; an exact label
@@ -249,8 +281,10 @@ function isPromotedCell(article: Element): boolean {
   return false;
 }
 
-const DOM_ADULT_RE = /(onlyfans|fansly|fanvue|nsfw|porn|18\+|成人|约炮|裸聊|福利姬|门槛|电报|telegram|加我|私信|包养|外围|楼凤|空降|看片|黄片|主页看|点我主页|看我简介)/i;
-const DOM_CONTACT_RE = /(t\.me\/|https?:\/\/|vx|微信|扫码|二维码|telegram)/i;
+// telegram only as contact signal, not adult signal: mentioning
+// Telegram alone must not hide a post. vx needs word boundaries.
+const DOM_ADULT_RE = /(onlyfans|fansly|fanvue|nsfw|porn|18\+|成人|约炮|裸聊|福利姬|门槛|电报|加我|私信|包养|外围|楼凤|空降|看片|黄片|主页看|点我主页|看我简介)/i;
+const DOM_CONTACT_RE = /(t\.me\/|https?:\/\/|\bvx\b|微信|扫码|二维码|telegram)/i;
 
 /** DOM-only fallback: no account stats are available here, so require a contact signal. */
 function domAdultSpam(text: string, handle: string): boolean {
@@ -266,7 +300,10 @@ function shouldHide(article: Element): string {
   const settings = getSettings();
   if (!settings.enabled) return '';
   const id = tweetIdOf(article);
-  if (id && FILTERED_IDS.has(id)) return 'network-adult-spam';
+  const networkReason = id ? FILTERED_IDS.get(id) : undefined;
+  if (networkReason === 'ad' && settings.filter.ads) return 'ad';
+  if (networkReason === 'adult-spam' && settings.filter.adultSpam) return 'adult-spam';
+  if (networkReason === 'custom-word') return 'custom-word';
   const text = articleText(article);
   const handle = handleOf(article);
 
@@ -274,7 +311,10 @@ function shouldHide(article: Element): string {
   if (settings.filter.hideGrokTweets && article.querySelector('a[href^="/i/grok/share/"]')) return 'grok';
   if (settings.filter.retweets === 'hide' && isRetweet(article)) return 'retweet';
   if (settings.filter.quoteTweets === 'hide' && hasQuote(article)) return 'quote';
-  if (settings.filter.minEngagement > 0 && engagementOf(article) < settings.filter.minEngagement) return 'low-engagement';
+  if (settings.filter.minEngagement > 0) {
+    const engagement = engagementOf(article);
+    if (engagement >= 0 && engagement < settings.filter.minEngagement) return 'low-engagement';
+  }
   if (matchesCustomBlock(text, handle)) return 'custom-word';
 
   if (settings.filter.adultSpam && domAdultSpam(text, handle)) return 'adult-spam';
@@ -284,10 +324,20 @@ function shouldHide(article: Element): string {
 function scan(root: ParentNode): void {
   const articles = postElements(root);
   for (const article of articles) {
-    const reason = shouldHide(article);
-    if (!reason) continue;
     const cell = cellOf(article);
-    if (cell) hideCell(cell, reason);
+    if (!cell) continue;
+    const reason = shouldHide(article);
+    if (reason) {
+      hideCell(cell, reason, tweetIdOf(article));
+    } else if (HIDDEN_CELLS.has(cell)) {
+      // Filter turned off / threshold lowered / node recycled for
+      // a different post: restore instead of staying hidden.
+      unhideCell(cell);
+    }
+  }
+  // Prune cells no longer in the document so the map stays bounded.
+  for (const cell of Array.from(HIDDEN_CELLS.keys())) {
+    if (!cell.isConnected) HIDDEN_CELLS.delete(cell);
   }
 }
 
@@ -311,34 +361,39 @@ export function startFiltering(): void {
     const settings = getSettings();
     if (!settings.enabled) return;
     if (tweet.isPromoted && settings.filter.ads) {
-      FILTERED_IDS.add(tweet.id);
+      FILTERED_IDS.set(tweet.id, 'ad');
       hideById(tweet.id, 'ad');
       return;
     }
     if (tweet.isAdultSpam && settings.filter.adultSpam) {
-      FILTERED_IDS.add(tweet.id);
+      FILTERED_IDS.set(tweet.id, 'adult-spam');
       hideById(tweet.id, 'adult-spam');
       return;
     }
     if (matchesCustomBlock(tweet.text, tweet.handle)) {
-      FILTERED_IDS.add(tweet.id);
+      FILTERED_IDS.set(tweet.id, 'custom-word');
       hideById(tweet.id, 'custom-word');
     }
   });
 
   onSettingsChange(() => {
-    // Re-scan with current settings; previously hidden nodes stay hidden.
+    // Re-scan with current settings; scan() unhides cells that no
+    // longer match, so toggling a filter off restores posts.
     run();
   });
 }
 
 function hideById(id: string, reason: string): void {
-  const links = document.querySelectorAll<HTMLAnchorElement>(`a[href*="/status/${id}"]`);
+  const links = document.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]');
   for (const link of links) {
+    // Exact id (substring matched longer ids with this prefix) and
+    // only the post's OWN link: a quoted post's link inside an
+    // outer post must not hide the outer post.
+    if (link.href.match(/\/status\/(\d+)/)?.[1] !== id) continue;
     const article = link.closest<HTMLElement>(ARTICLE_SELECTOR);
-    if (!article) continue;
+    if (!article || tweetIdOf(article) !== id) continue;
     const cell = cellOf(article);
-    if (cell) hideCell(cell, reason);
+    if (cell) hideCell(cell, reason, id);
   }
 }
 

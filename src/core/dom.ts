@@ -187,6 +187,9 @@ export function isVideoTarget(target: Element): boolean {
   const img = target.closest('img');
   if (img && isVideoPoster(img)) return true;
   // Overlay/badge inside a frame that holds a player or poster.
+  // But a photo sharing a carousel frame with a video is still a
+  // photo click, not a video click.
+  if (img && isPostImage(img)) return false;
   const frame = target.closest('.omx-media-frame, .omx-media-shell');
   if (frame && frame.querySelector('video')) return true;
   return false;

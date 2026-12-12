@@ -51,7 +51,7 @@ export async function captureArticle(article: Element): Promise<void> {
   const baseOptions = {
     width: width * scale,
     height: (article as HTMLElement).offsetHeight * scale,
-    bgcolor: getComputedStyle(document.body).backgroundColor || '#ffffff',
+    bgcolor: opaqueBackground(),
     imagePlaceholder,
     // Per-resource fetch budget (vendor default is 30s, and font
     // rules inline their URLs sequentially, so a few hanging
@@ -96,7 +96,27 @@ export async function captureArticle(article: Element): Promise<void> {
   ]).finally(() => clearTimeout(timer))) as Blob;
   if (!blob) throw new Error('截图生成失败（空结果）');
   const ext = options.format === 'jpeg' ? 'jpg' : 'png';
-  blobToSave(blob, `${base}.${ext}`);
+  // toJpeg resolves a data URL string, toBlob a Blob (vendor
+  // dom-to-image-more); createObjectURL(string) throws, which made
+  // every JPEG capture fail. Normalize both to a Blob.
+  const out =
+    typeof blob === 'string' ? await (await fetch(blob)).blob() : (blob as Blob);
+  blobToSave(out, `${base}.${ext}`);
+}
+
+function opaqueBackground(): string {
+  const bg = getComputedStyle(document.body).backgroundColor;
+  // rgba(0, 0, 0, 0) is a truthy string; JPEG has no alpha and
+  // would render black, PNG transparent. Fall back to the html
+  // background, then white.
+  if (bg && !/rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)/.test(bg) && bg !== 'transparent') {
+    return bg;
+  }
+  const htmlBg = getComputedStyle(document.documentElement).backgroundColor;
+  if (htmlBg && !/rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)/.test(htmlBg) && htmlBg !== 'transparent') {
+    return htmlBg;
+  }
+  return '#ffffff';
 }
 
 // Test hooks: let the jsdom suite shrink the budgets instead of

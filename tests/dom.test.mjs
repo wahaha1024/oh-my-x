@@ -1296,7 +1296,7 @@ test('focus mode, quote dim, sticky bar and banner CSS present', async () => {
   assert.equal(doc.documentElement.getAttribute('data-omx-focus'), '1');
   assert.equal(doc.documentElement.getAttribute('data-omx-quote'), 'dim');
   const css = doc.getElementById('omx-tweaks-style')?.textContent || '';
-  assert.match(css, /data-omx-focus="1"\] main \{[^}]*max-width: min\(900px/);
+  assert.match(css, /data-omx-focus="1"\] body main,[^}]*max-width: min\(900px/);
   assert.match(css, /data-omx-focus="1"\] header\[role="banner"\] \{ display: none/);
   assert.match(css, /data-omx-quote="dim"\][^{]*\{[^}]*opacity: \.55/);
   assert.match(css, /\[role="tablist"\][^{]*\{[^}]*--omx-x-bg/);
@@ -1362,4 +1362,215 @@ test('detail focal post nested in thread container gets inline buttons', async (
     assert.equal(bar.querySelectorAll('[data-omx-save]').length, 1, 'each bar injected once');
     assert.equal(bar.querySelectorAll('[data-omx-shot]').length, 1);
   }
+});
+
+test('malformed stored settings cannot brick the script', async () => {
+  const dom = makeDom(postFixture(), {
+    layout: 'x',
+    filter: { whitelist: 'x', ads: 'yes' },
+    download: { filenameTemplate: 123 },
+    reading: { fontSize: 'big', theme: 'bogus' },
+  });
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(60);
+  const doc = window.document;
+  assert.ok(doc.getElementById('omx-root'), 'panel mounts despite malformed settings');
+  assert.ok(doc.querySelector('[data-omx-save]'), 'inline buttons injected');
+  const stored = window.__gmStore.get('ohmyx.settings.v1');
+  assert.equal(typeof stored, 'object');
+});
+
+test('filter toggle off unhides posts, recycled node restored', async () => {
+  const dom = makeDom(`<main><ul><li><div role="article"><article role="none">
+    <div><a href="/ibkr"><span>IBKR</span></a><a href="/ibkr/status/301"><time>2h</time></a><span>广告</span></div>
+    <div dir="auto" class="text-body font-normal">trade now</div>
+    <div role="group" aria-label="1 回复"><button class="x-engagement-button">like</button></div>
+  </article></div></li></ul></main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(250);
+  const doc = window.document;
+  const li = doc.querySelector('li');
+  assert.equal(li.style.display, 'none', 'promoted hidden first');
+  // Simulate X recycling the node for a normal post.
+  li.querySelector('span:last-child')?.remove();
+  li.querySelector('a[href="/ibkr/status/301"]').setAttribute('href', '/alice/status/999');
+  const label = [...li.querySelectorAll('span')].find((s) => s.textContent === '广告');
+  label?.remove();
+  li.appendChild(doc.createElement('div'));
+  await wait(400);
+  assert.notEqual(li.style.display, 'none', 'recycled normal post visible again');
+});
+
+test('jpeg screenshot downloads instead of throwing on data URL', async () => {
+  const dom = makeDom(shotFixture(), { screenshot: { format: 'jpeg' } });
+  const { window } = dom;
+  const downloads = [];
+  setupCaptureMocks(window, downloads);
+  // toJpeg resolves a data URL; captureArticle fetches it to a Blob.
+  window.fetch = async () => ({ blob: async () => new window.Blob(['jpg']) });
+  window.eval(bundle);
+  await wait(60);
+  window.document.querySelector('[data-omx-shot]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  const toastText = await waitForToastOrDownload(window, downloads, 5000);
+  assert.doesNotMatch(toastText, /截图失败/);
+  assert.deepEqual(downloads, ['x_alice_111.jpg']);
+});
+
+test('link-card image click is not hijacked by lightbox', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">card post</div>
+      <a class="link-card" href="https://example.com/story">
+        <img src="https://pbs.twimg.com/media/card.jpg">
+        <div>Story title</div>
+      </a>
+      <div role="group" aria-label="1 回复"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(60);
+  const doc = window.document;
+  const ev = new window.MouseEvent('click', { bubbles: true, cancelable: true });
+  doc.querySelector('.link-card img').dispatchEvent(ev);
+  assert.equal(ev.defaultPrevented, false, 'card link click passes through');
+  const lightbox = doc.querySelector('.omx-lightbox');
+  assert.ok(!lightbox || lightbox.hidden, 'lightbox stays closed');
+});
+
+test('filter: telegram mention and nickname 广告 stay, low-engagement ignores views', async () => {
+  const post = (id, head, body, label) => `
+    <li><div role="article"><article role="none">
+      <div>${head}</div>
+      <div dir="auto" class="text-body font-normal">${body}</div>
+      <div role="group" aria-label="${label}">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div></li>`;
+  const dom = makeDom(`<main><ul>
+    ${post(401, '<a href="/alice"><span>Alice</span></a><a href="/alice/status/401"><time>1h</time></a>',
+      '我们用 Telegram 沟通工作', '5 回复、9 点赞、100 次观看')}
+    ${post(402, '<a href="/adman"><span>广告</span></a><a href="/adman/status/402"><time>1h</time></a>',
+      'normal post', '5 回复、9 点赞、100 次观看')}
+    ${post(403, '<a href="/bob"><span>Bob</span></a><a href="/bob/status/403"><time>1h</time></a>',
+      'nobody engaged', '0 回复、0 点赞、5000 次观看')}
+  </ul></main>`, { filter: { minEngagement: 5 } });
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(300);
+  const items = [...window.document.querySelectorAll('li')];
+  assert.notEqual(items[0].style.display, 'none', 'telegram mention stays');
+  assert.notEqual(items[1].style.display, 'none', 'nickname 广告 stays');
+  assert.equal(items[2].style.display, 'none', '0 engagement + 5000 views is low');
+});
+
+test('popup does not swallow quote role=link clicks', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">outer text</div>
+      <div role="link"><div dir="auto" class="text-body font-normal">quoted text</div></div>
+      <div role="group" aria-label="1 回复"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(60);
+  const doc = window.document;
+  const ev = new window.MouseEvent('click', { bubbles: true, cancelable: true });
+  doc.querySelector('[role="link"] div').dispatchEvent(ev);
+  assert.equal(ev.defaultPrevented, false, 'quote click passes through');
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(!popup || popup.hidden, 'popup stays closed');
+});
+
+test('quote hide removes the whole li shell, nested quoted article included', async () => {
+  const dom = makeDom(`<main><ul>
+    <li><div role="article"><article role="none">
+      <div><a href="/erin"><span>Erin</span></a>
+      <a href="/erin/status/401"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">quoting post</div>
+      <div role="link"><div role="article"><article role="none">
+        <div><a href="/frank"><span>Frank</span></a>
+        <a href="/frank/status/402"><time>2h</time></a></div>
+        <div dir="auto" class="text-body font-normal">quoted inner</div>
+      </article></div></div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div></li>
+    <li><div role="article"><article role="none">
+      <div><a href="/amy"><span>Amy</span></a>
+      <a href="/amy/status/403"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">plain post</div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div></li>
+  </ul></main>`, { filter: { quoteTweets: 'hide' } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 250));
+  const items = [...window.document.querySelectorAll('li')];
+  assert.equal(items[0].style.display, 'none',
+    'quoting post li shell must hide, not just the inner post div');
+  assert.notEqual(items[1].style.display, 'none', 'plain post stays visible');
+});
+
+test('filter false positives: nickname, telegram, quoted promoted stay visible', async () => {
+  const post = (head, body, extra = '') => `
+    <li><div role="article"><article role="none">
+      <div>${head}</div>
+      <div dir="auto" class="text-body font-normal">${body}</div>
+      ${extra}
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div></li>`;
+  const dom = makeDom(`<main><ul>
+    ${post('<a href="/adnick"><div dir="auto" class="text-body font-semibold truncate">广告</div><span>@adnick</span></a><a href="/adnick/status/501"><time>1h</time></a>', 'nickname post')}
+    ${post('<a href="/omar"><span>Omar</span></a><a href="/omar/status/502"><time>1h</time></a>', '我在 Telegram 上分享日常')}
+    ${post('<a href="/erin"><span>Erin</span></a><a href="/erin/status/503"><time>1h</time></a>', 'quoting promoted',
+      `<div role="link"><div role="article"><article role="none">
+        <div><span>Shop</span><span>广告</span><a href="/shop/status/504"><time>2h</time></a></div>
+        <div dir="auto" class="text-body font-normal">quoted promoted inner</div>
+      </article></div></div>`)}
+  </ul></main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 250));
+  const items = [...window.document.querySelectorAll('li')];
+  for (const [i, li] of items.entries()) {
+    assert.notEqual(li.style.display, 'none', `post ${i} must stay visible`);
+  }
+});
+
+test('minEngagement excludes views and leaves unparseable posts visible', async () => {
+  const post = (id, label) => `
+    <li><div role="article"><article role="none">
+      <div><a href="/u${id}"><span>U${id}</span></a>
+      <a href="/u${id}/status/${id}"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">post ${id}</div>
+      <div role="group" aria-label="${label}">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div></li>`;
+  const dom = makeDom(`<main><ul>
+    ${post(601, '5000 次观看')}
+    ${post(602, '互动数据')}
+    ${post(603, '5 回复、97 点赞、6061 次观看')}
+  </ul></main>`, { filter: { minEngagement: 20 } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 250));
+  const items = [...window.document.querySelectorAll('li')];
+  assert.equal(items[0].style.display, 'none', '0 engagement + 5000 views hides (views excluded)');
+  assert.notEqual(items[1].style.display, 'none', 'unparseable metrics stay visible');
+  assert.notEqual(items[2].style.display, 'none', 'high engagement stays visible');
 });

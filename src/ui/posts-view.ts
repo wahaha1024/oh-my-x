@@ -1,7 +1,7 @@
 import { getSettings } from '../core/config';
 import { t } from '../core/i18n';
 import { getHiddenStats } from '../features/filter';
-import { deletePost, exportAll, getAllPosts, importAll, putPost } from '../core/store';
+import { clearPosts, deletePost, exportAll, getAllPosts, getPost, importAll, putPost } from '../core/store';
 import { escapeHtml, formatRelativeTime } from '../core/utils';
 import type { PostRecord } from '../core/types';
 import { toast } from './overlay';
@@ -27,12 +27,8 @@ function matches(post: PostRecord): boolean {
   if (filter === 'readLater' && !post.readLater) return false;
   if (!query) return true;
   const q = query.toLowerCase();
-  return (
-    post.text.toLowerCase().includes(q) ||
-    post.author.toLowerCase().includes(q) ||
-    post.handle.toLowerCase().includes(q) ||
-    post.note.toLowerCase().includes(q)
-  );
+  const has = (v: unknown) => typeof v === 'string' && v.toLowerCase().includes(q);
+  return has(post.text) || has(post.author) || has(post.handle) || has(post.note);
 }
 
 function sortPosts(posts: PostRecord[]): PostRecord[] {
@@ -49,15 +45,24 @@ function escapeRegExp(value: string): string {
 
 /** 在记录视图里高亮关键词（不改 X 页面 DOM）。 */
 function highlightText(text: string): string {
-  let html = escapeHtml(text);
-  const words = getSettings().filter.highlightWords;
-  for (const word of words) {
-    const w = word.trim();
-    if (!w) continue;
-    const re = new RegExp(escapeRegExp(escapeHtml(w)), 'gi');
-    html = html.replace(re, (m) => `<mark class="omx-mark">${m}</mark>`);
+  // Single pass over the RAW text, escaping each segment: replacing
+  // word-by-word on escaped HTML matched inside &amp; and inside
+  // previously inserted <mark> tags, corrupting the markup.
+  const words = getSettings()
+    .filter.highlightWords.map((w) => w.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  if (words.length === 0) return escapeHtml(text);
+  const re = new RegExp(words.map(escapeRegExp).join('|'), 'gi');
+  let out = '';
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    out += escapeHtml(text.slice(last, m.index));
+    out += `<mark class="omx-mark">${escapeHtml(m[0])}</mark>`;
+    last = m.index + m[0].length;
   }
-  return html;
+  out += escapeHtml(text.slice(last));
+  return out;
 }
 
 function itemElement(post: PostRecord, refresh: () => void): HTMLElement {
@@ -76,6 +81,7 @@ function itemElement(post: PostRecord, refresh: () => void): HTMLElement {
     <div class="omx-item-actions">
       <button class="omx-icon-btn" data-act="favorite" data-active="${post.favorite}" title="${t(post.favorite ? 'posts.unfavorite' : 'posts.favorite')}">${post.favorite ? '★' : '☆'}</button>
       <button class="omx-icon-btn" data-act="pin" data-active="${post.pinned}" title="${t(post.pinned ? 'posts.unpin' : 'posts.pin')}">${post.pinned ? '▲' : '△'}</button>
+      <button class="omx-icon-btn" data-act="readLater" data-active="${!!post.readLater}" title="${t('posts.filter.readLater')}">⏱</button>
       <button class="omx-icon-btn" data-act="note" title="${t('posts.note')}">✎</button>
       <button class="omx-icon-btn" data-act="open" title="${t('posts.open')}">↗</button>
       <button class="omx-icon-btn" data-act="delete" title="${t('posts.delete')}" aria-label="${t('posts.delete')}">🗑</button>
@@ -87,24 +93,35 @@ function itemElement(post: PostRecord, refresh: () => void): HTMLElement {
       event.preventDefault();
       event.stopPropagation();
       const act = btn.dataset.act;
-      if (act === 'favorite') {
-        await putPost({ ...post, favorite: !post.favorite });
-        refresh();
-      } else if (act === 'pin') {
-        await putPost({ ...post, pinned: !post.pinned });
-        refresh();
-      } else if (act === 'note') {
-        const note = window.prompt(t('posts.note.placeholder'), post.note);
-        if (note !== null) {
-          await putPost({ ...post, note });
+      try {
+        // Read fresh: the closure's copy goes stale after the
+        // first toggle, and a second click would overwrite it.
+        const fresh = (await getPost(post.id).catch(() => undefined)) || post;
+        if (act === 'favorite') {
+          await putPost({ ...fresh, favorite: !fresh.favorite });
+          refresh();
+        } else if (act === 'pin') {
+          await putPost({ ...fresh, pinned: !fresh.pinned });
+          refresh();
+        } else if (act === 'readLater') {
+          await putPost({ ...fresh, readLater: !fresh.readLater });
+          refresh();
+        } else if (act === 'note') {
+          const note = window.prompt(t('posts.note.placeholder'), fresh.note);
+          if (note !== null) {
+            await putPost({ ...fresh, note });
+            refresh();
+          }
+        } else if (act === 'open') {
+          if (/^https?:\/\//.test(fresh.url)) window.open(fresh.url, '_blank', 'noopener');
+        } else if (act === 'delete') {
+          await deletePost(post.id);
+          toast(t('posts.deleted'));
           refresh();
         }
-      } else if (act === 'open') {
-        window.open(post.url, '_blank', 'noopener');
-      } else if (act === 'delete') {
-        await deletePost(post.id);
-        toast(t('posts.deleted'));
-        refresh();
+      } catch (err) {
+        console.error('[Oh My X] record action failed', err);
+        toast(t('toast.failed'));
       }
     });
   });
@@ -202,10 +219,15 @@ export async function renderPostsView(): Promise<HTMLElement> {
     input.addEventListener('change', async () => {
       const file = input.files?.[0];
       if (!file) return;
-      const n = await importAll(await file.text());
-      toast(`${t('toast.saved')} (${n})`);
-      cachedAll = null;
-      void refresh(true);
+      try {
+        const n = await importAll(await file.text());
+        toast(`${t('toast.saved')} (${n})`);
+        cachedAll = null;
+        void refresh(true);
+      } catch (err) {
+        console.error('[Oh My X] import failed', err);
+        toast(t('toast.failed'));
+      }
     });
     input.click();
   });
@@ -217,8 +239,7 @@ export async function renderPostsView(): Promise<HTMLElement> {
   clearBtn.textContent = t('posts.clear');
   clearBtn.addEventListener('click', async () => {
     if (!window.confirm(t('posts.clear'))) return;
-    const all = await getAllPosts();
-    for (const p of all) await deletePost(p.id);
+    await clearPosts();
     toast(t('posts.cleared'));
     cachedAll = null;
     void refresh(true);
@@ -230,12 +251,17 @@ export async function renderPostsView(): Promise<HTMLElement> {
   // cache, only the visible page is rendered to DOM.
   let cachedAll: PostRecord[] | null = null;
   let visibleCount = POSTS_PAGE_SIZE;
+  let refreshSeq = 0;
 
   async function refresh(resetPage = false): Promise<void> {
     if (resetPage) visibleCount = POSTS_PAGE_SIZE;
+    const seq = ++refreshSeq;
     list.innerHTML = '';
     try {
       if (!cachedAll) cachedAll = await getAllPosts();
+      // A newer refresh started while we awaited: it owns the list.
+      if (seq !== refreshSeq) return;
+      list.innerHTML = '';
       const shown = sortPosts(cachedAll.filter(matches));
       const page = shown.slice(0, visibleCount);
       count.textContent =

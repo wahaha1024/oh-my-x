@@ -159,7 +159,31 @@ let cachedOp: OperationRecord | null = null;
 let ssrOpCache: OperationRecord | null = null;
 let placeholderOpCache: OperationRecord | null = null;
 // In-memory cache so reopening the same tweet does not re-fetch.
-const repliesCache = new Map<string, RepliesPage>();
+// TTL + size cap: a permanent cache meant new replies never
+// appeared until page reload and the Map grew without bound.
+const REPLIES_CACHE_TTL_MS = 5 * 60 * 1000;
+const REPLIES_CACHE_MAX = 50;
+const repliesCache = new Map<string, { page: RepliesPage; at: number }>();
+const inflight = new Map<string, Promise<RepliesPage>>();
+
+/** fetch with a hard timeout: a hung SSR/GraphQL request used to
+ *  leave the popup on 加载中 forever and stall the retry chain. */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  ms = 15000,
+): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } catch (err) {
+    if (ctrl.signal.aborted) throw new TweetDetailError(`请求超时（${ms / 1000} 秒）`, true);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function getCt0(): string | null {
   const m = document.cookie
@@ -270,9 +294,16 @@ async function discoverTweetDetail(
 ): Promise<OperationRecord | null> {
   if (cachedOp && !excludeQueryIds.has(cachedOp.queryId)) return cachedOp;
   // Primary: SSR document of the status page.
+  // If the cached SSR op is the excluded (failed) one, refetch the
+  // document: queryIds rotate in long sessions and a permanent
+  // per-source cache could never self-heal without a page reload.
+  if (ssrOpCache && excludeQueryIds.has(ssrOpCache.queryId)) ssrOpCache = null;
+  if (placeholderOpCache && excludeQueryIds.has(placeholderOpCache.queryId)) {
+    placeholderOpCache = null;
+  }
   if (!ssrOpCache) {
     try {
-      const res = await fetch(`https://x.com/i/web/status/${tweetId}`, {
+      const res = await fetchWithTimeout(`https://x.com/i/web/status/${tweetId}`, {
         credentials: 'include',
       });
       if (res.ok) {
@@ -290,7 +321,7 @@ async function discoverTweetDetail(
   // Secondary: community queryId registry (public GitHub raw file).
   if (!placeholderOpCache) {
     try {
-      const res = await fetch(PLACEHOLDER_URL);
+      const res = await fetchWithTimeout(PLACEHOLDER_URL);
       const json = (await res.json()) as {
         TweetDetail?: { queryId?: string };
       };
@@ -808,7 +839,7 @@ async function callTweetDetail(
     encodeURIComponent(JSON.stringify(FEATURES)) +
     '&fieldToggles=' +
     encodeURIComponent(JSON.stringify(FIELD_TOGGLES));
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     headers: {
       Authorization: 'Bearer ' + BEARER,
       'X-Csrf-Token': ct0,
@@ -820,7 +851,7 @@ async function callTweetDetail(
   // GET -> POST fallback (gobird): on 404, retry once with the
   // parameters in a JSON body.
   if (res.status === 404) {
-    const post = await fetch(
+    const post = await fetchWithTimeout(
       'https://x.com/i/api/graphql/' + op.queryId + '/TweetDetail',
       {
         method: 'POST',
@@ -878,8 +909,23 @@ export async function fetchTweetReplies(
 ): Promise<RepliesPage> {
   if (!cursor) {
     const cached = repliesCache.get(tweetId);
-    if (cached) return cached;
+    if (cached && Date.now() - cached.at < REPLIES_CACHE_TTL_MS) return cached.page;
+    if (cached) repliesCache.delete(tweetId);
+    const pending = inflight.get(tweetId);
+    if (pending) return pending;
+    const promise = fetchTweetRepliesUncached(tweetId).finally(() => {
+      inflight.delete(tweetId);
+    });
+    inflight.set(tweetId, promise);
+    return promise;
   }
+  return fetchTweetRepliesUncached(tweetId, cursor);
+}
+
+async function fetchTweetRepliesUncached(
+  tweetId: string,
+  cursor?: string,
+): Promise<RepliesPage> {
   const triedQueryIds = new Set<string>();
   let lastError: unknown = null;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -891,15 +937,24 @@ export async function fetchTweetReplies(
       const page = parseTweetDetailPayload(payload, tweetId, !cursor);
       cachedOp = op;
       if (!cursor) {
-        repliesCache.set(tweetId, page);
+        repliesCache.set(tweetId, { page, at: Date.now() });
+        while (repliesCache.size > REPLIES_CACHE_MAX) {
+          const oldest = repliesCache.keys().next().value;
+          if (oldest === undefined) break;
+          repliesCache.delete(oldest);
+        }
       } else if (repliesCache.has(tweetId)) {
-        const prev = repliesCache.get(tweetId) as RepliesPage;
+        const prev = (repliesCache.get(tweetId) as { page: RepliesPage }).page;
+        const seenIds = new Set(prev.replies.map((r) => r.id));
         const merged: RepliesPage = {
-          replies: [...prev.replies, ...page.replies],
+          replies: [
+            ...prev.replies,
+            ...page.replies.filter((r) => !seenIds.has(r.id)),
+          ],
           nextCursor: page.nextCursor,
           quotedPermalink: prev.quotedPermalink ?? page.quotedPermalink,
         };
-        repliesCache.set(tweetId, merged);
+        repliesCache.set(tweetId, { page: merged, at: Date.now() });
       }
       return page;
     } catch (err) {

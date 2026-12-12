@@ -17,9 +17,17 @@ export function compareVersions(a: string, b: string): number {
  * update / the user can update by hand. Same version: just report.
  * Shared by the GM menu command and the About tab button.
  */
+let checking = false;
+
 export function checkForUpdate(notify: (message: string) => void): void {
+  if (checking) return;
+  checking = true;
+  const done = () => {
+    checking = false;
+  };
   const current = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '0.1.0';
   if (typeof GM_xmlhttpRequest !== 'function') {
+    done();
     window.open(UPDATE_URL, '_blank');
     return;
   }
@@ -28,6 +36,14 @@ export function checkForUpdate(notify: (message: string) => void): void {
     url: UPDATE_URL,
     timeout: 10000,
     onload: (res) => {
+      done();
+      // A 404/rate-limit body can still contain an old @version;
+      // without the status check that read as 已是最新.
+      if (res.status < 200 || res.status >= 300) {
+        notify('检查更新失败，已打开更新页');
+        window.open(UPDATE_URL, '_blank');
+        return;
+      }
       const m = String(res.responseText || '').match(/@version\s+([0-9][0-9A-Za-z.+-]*)/);
       if (!m) {
         notify('检查更新失败，已打开更新页');
@@ -43,10 +59,12 @@ export function checkForUpdate(notify: (message: string) => void): void {
       }
     },
     onerror: () => {
+      done();
       notify('检查更新失败，已打开更新页');
       window.open(UPDATE_URL, '_blank');
     },
     ontimeout: () => {
+      done();
       notify('检查更新超时，已打开更新页');
       window.open(UPDATE_URL, '_blank');
     },

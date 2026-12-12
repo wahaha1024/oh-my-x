@@ -23,13 +23,13 @@ function applyPreset(name: 'reading' | 'minimal' | 'default'): void {
   if (name === 'reading') {
     saveSettings({
       ...cur,
-      reading: { ...cur.reading, fontSize: 16, lineHeight: 1.75, fontFamily: 'system', contentWidth: 620 },
+      reading: { ...cur.reading, fontSize: 16, lineHeight: 1.75, fontFamily: 'system', contentWidth: 620, contentFollowCenter: false },
       layout: { ...cur.layout, enabled: true, hideSidebar: true, hideMetrics: true },
     });
   } else {
     saveSettings({
       ...cur,
-      reading: { ...cur.reading, fontSize: 15, lineHeight: 1.6, fontFamily: 'system', contentWidth: 600 },
+      reading: { ...cur.reading, fontSize: 15, lineHeight: 1.6, fontFamily: 'system', contentWidth: 600, contentFollowCenter: false },
       layout: { ...cur.layout, enabled: true, hideSidebar: true, hideLeft: true, hideMetrics: true },
       filter: {
         ...cur.filter,
@@ -433,7 +433,11 @@ export function renderSettingsView(): HTMLElement {
       patchSection('eyeCare', { opacities: { ...cur.opacities, [cur.mode]: v } });
     },
   );
-  onSettingsChange((settings) => {
+  const offEye = onSettingsChange((settings) => {
+    if (!eyeOpacityRow.isConnected) {
+      offEye();
+      return;
+    }
     eyeOpacityRow.syncValue(settings.eyeCare.opacities?.[settings.eyeCare.mode] ?? 0.3);
   });
   const eyeHint = document.createElement('div');
@@ -680,7 +684,11 @@ export function renderSettingsView(): HTMLElement {
     if (document.activeElement !== maxHeightNum) maxHeightNum.value = String(Math.round(v));
   };
   maxHeightRow.append(maxHeightNum);
-  onSettingsChange((settings) => {
+  const offLayout = onSettingsChange((settings) => {
+    if (!leftRow.isConnected) {
+      offLayout();
+      return;
+    }
     leftRow.syncValue(settings.layout.leftPct);
     // While center fill is on, the slider shows the width the middle
     // column actually takes (100% minus both side columns).

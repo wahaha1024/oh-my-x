@@ -208,6 +208,7 @@ const ZH: Dict = {
   'settings.layout.undo': '撤销修改',
   'toast.filtered': '已过滤 {n} 条内容',
   'toast.saved': '已保存',
+  'toast.failed': '操作失败',
 };
 
 const EN: Dict = {
@@ -415,6 +416,7 @@ const EN: Dict = {
   'settings.layout.undo': 'Undo changes',
   'toast.filtered': 'Filtered {n} items',
   'toast.saved': 'Saved',
+  'toast.failed': 'Operation failed',
 };
 
 const DICTS: Record<Language, Dict> = { 'zh-CN': ZH, en: EN };

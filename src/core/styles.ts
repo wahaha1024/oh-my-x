@@ -833,6 +833,35 @@ export function applyLayout(layout: LayoutSettings): void {
   // (percentages of the container, so columns sum to 100 with no
   // side blanks) because they depend on the hide/fill flags:
   const pct = (n: number): string => `${Number(n.toFixed(4))}%`;
+  // A malformed stored scale (NaN, string, percent) would make
+  // calc(var(--omx-image-scale) * 100%) invalid at computed time:
+  // max-width silently becomes none while margin-inline:auto still
+  // applies, and a frame whose content is all absolutely-positioned
+  // layers collapses to width 0 (live 2026-12-12, all media 0x0).
+  // Sanitize to a plain number so the calc is always valid.
+  const imageScale =
+    Number.isFinite(layout.imageScale) && layout.imageScale > 0
+      ? Math.min(1.6, Math.max(0.1, layout.imageScale))
+      : 0.5;
+  const imageMaxHeight =
+    Number.isFinite(layout.imageMaxHeight) && layout.imageMaxHeight > 0
+      ? layout.imageMaxHeight
+      : 50;
+  // Sanitize column percentages like imageScale: malformed stored
+  // values (negative, NaN, string) produced invalid grid tracks
+  // and a half-native shell. Stale centerPct from centerFill
+  // dragging can also sum >100; shares below normalize that.
+  const sanePct = (v: number, fallback: number) =>
+    Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : fallback;
+  layout = {
+    ...layout,
+    leftPct: sanePct(layout.leftPct, 16),
+    centerPct: sanePct(layout.centerPct, 68),
+    rightPct: sanePct(layout.rightPct, 16),
+    rightGap: Number.isFinite(layout.rightGap)
+      ? Math.min(200, Math.max(0, layout.rightGap))
+      : 16,
+  };
   const centerRight = layout.centerPct + layout.rightPct;
   const innerCenterShare = centerRight > 0 ? (layout.centerPct / centerRight) * 100 : 100;
   const innerRightShare = centerRight > 0 ? (layout.rightPct / centerRight) * 100 : 0;
@@ -871,8 +900,12 @@ export function applyLayout(layout: LayoutSettings): void {
     // matches the fill-on geometry; when they sum to less, the
     // slack is placed by align instead of stretching the centre.
     const innerWidth = 100 - layout.leftPct;
-    const centerShare = innerWidth > 0 ? (layout.centerPct / innerWidth) * 100 : 100;
-    const rightShare = innerWidth > 0 ? (layout.rightPct / innerWidth) * 100 : 0;
+    // Normalize when stale centerPct makes tracks sum past the
+    // inner width (fill-mode drags don't update centerPct):
+    // 85%+20% tracks pushed the aside out of the viewport.
+    const denom = Math.max(innerWidth, layout.centerPct + layout.rightPct);
+    const centerShare = denom > 0 ? (layout.centerPct / denom) * 100 : 100;
+    const rightShare = denom > 0 ? (layout.rightPct / denom) * 100 : 0;
     gridInnerColumns = `${pct(centerShare)} ${pct(rightShare)}`;
     if (layout.centerPct + layout.rightPct < innerWidth - 0.001) {
       gridInnerJustify =
@@ -889,8 +922,8 @@ export function applyLayout(layout: LayoutSettings): void {
       --omx-right-width: ${layout.rightPct}vw;
       --omx-center-width: ${layout.centerPct}vw;
       --omx-right-gap: ${layout.rightGap}px;
-      --omx-image-scale: ${layout.imageScale};
-      --omx-image-max-height: ${layout.imageMaxHeight}vh;
+      --omx-image-scale: ${imageScale};
+      --omx-image-max-height: ${imageMaxHeight}vh;
     }
 
     /* FLEX layout (inner:has(> header); verified live 2026-12-11):
@@ -1194,7 +1227,10 @@ export function applyLayout(layout: LayoutSettings): void {
        outer aspect shells above the first overflow-hidden layer are
        .omx-media-shell (the outermost shell is the frame). */
     html[data-omx-full-media="1"] .omx-media-frame,
-    html[data-omx-full-media="1"] .omx-media-shell { max-width: 100% !important; }
+    html[data-omx-full-media="1"] .omx-media-shell {
+      width: 100% !important;
+      max-width: 100% !important;
+    }
 
     /* Media size: the photo block takes a share of the post column
        (--omx-image-scale, default 0.5) instead of the full width, so
@@ -1211,28 +1247,47 @@ export function applyLayout(layout: LayoutSettings): void {
        spacer-owning frame shrinks width and height together.
        Multi-photo frames are excluded (JS tags them .omx-multi-photo):
        narrowing a grid/carousel frame breaks its fixed-size cells.
-       The cap is a max-width, not a width (v0.9.13): a percentage width
-       on this frame resolves against its containing block, which for a
-       portrait photo on a status page is a shrink-to-fit <a> whose own
-       width is decided by this frame — a circular dependency whose only
-       fixed point is 0, so the photo collapsed to width 0 and left a
-       blank 458px-tall gap (2026-12-09, Karl_13jh tweet). A max-width
-       only shrinks frames wider than the cap and leaves X's natural
-       width alone when it is already smaller, so it cannot collapse. */
+       The frame needs an explicit width, not only a max-width
+       (2026-12-12 regression, all media 0x0): frame content is
+       absolutely-positioned layers with no intrinsic width, so with
+       width:auto the auto inline margins absorb all free space in a
+       flex/grid parent and shrink the frame to 0 (height via the
+       padding-bottom spacer collapses with it). An explicit
+       percentage width gives the frame its scaled box and the auto
+       margins only centre it. The v0.9.13 shrink-to-fit <a> concern
+       (percentage width against an indefinite containing block) is
+       covered by the min(...,100%) cap plus the max-width below:
+       against an indefinite width the percentage resolves as auto
+       and X's natural sizing stands. */
     :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo),
     .omx-media-frame:not(.omx-multi-photo) {
-      max-width: min(calc(var(--omx-image-scale) * 100%), 100%) !important;
+      width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%) !important;
+      max-width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%) !important;
       margin-inline: auto !important;
     }
+    /* Multi-photo frames stay full column width (narrowing breaks
+       fixed cells) but must not exceed it: an explicit width +
+       max-width + overflow clip keeps carousel tracks / grid cells
+       inside the centre column instead of spilling under the right
+       column (live: second photo overflowed, shell 941x800). */
+    .omx-media-frame.omx-multi-photo,
+    .omx-media-shell.omx-multi-photo {
+      width: 100% !important;
+      max-width: 100% !important;
+      overflow: hidden !important;
+    }
     /* The width scale applies once, at the outermost frame. A frame
-       nested inside a shell (carousel slide, grid cell, popup clone
-       of an already-tagged post) must fill its shell instead of
+       nested inside a shell or another frame (carousel slide, grid
+       cell, popup clone of an already-tagged post) must fill its
+       container instead of
        compounding the percentage a second time. Shells themselves
        only get the height cap below: capping every shell's width
        would compound the same way. With imageScale >= 1 the frame
        rule above is max-width:100%, i.e. uncapped media is left at
        its natural full-column size. */
-    .omx-media-shell .omx-media-frame {
+    .omx-media-shell .omx-media-frame,
+    .omx-media-frame .omx-media-frame {
+      width: 100% !important;
       max-width: 100% !important;
     }
     /* The direct parent of the photo no longer sets the width (it used

@@ -88,8 +88,16 @@ export function mediaFromArticle(article: Element): MediaItem[] {
   const videos = article.querySelectorAll<HTMLVideoElement>('video');
   videos.forEach((video) => {
     const src = video.src || video.querySelector('source')?.src || '';
-    if (src) {
-      out.push({ kind: 'video', url: absolute(src), ext: extOf(src, 'mp4') });
+    // MSE playback exposes a blob: src — not downloadable; the
+    // poster fallback below is the only artifact then. GIFs are
+    // mp4s whose poster lives under tweet_video_thumb.
+    const isGif = /tweet_video_thumb/.test(video.poster || '');
+    if (src && !src.startsWith('blob:')) {
+      out.push({
+        kind: isGif ? 'gif' : 'video',
+        url: absolute(src),
+        ext: extOf(src, 'mp4'),
+      });
     } else if (video.poster) {
       // Stream URL not exposed (blob/MSE): the poster is the only
       // downloadable artifact; better than reporting no media.
@@ -114,6 +122,7 @@ function buildJobs(article: Element, items: MediaItem[]): DownloadJob[] {
   const allowed = items.filter((m) =>
     m.kind === 'image' ? settings.images : m.kind === 'video' ? settings.videos : settings.gifs,
   );
+  const usedNames = new Set<string>();
   return allowed.map((item, index) => {
     const base = renderFilename(settings.filenameTemplate, {
       author,
@@ -122,7 +131,15 @@ function buildJobs(article: Element, items: MediaItem[]): DownloadJob[] {
       kind: item.kind,
       date: new Date().toISOString().slice(0, 10),
     });
-    return { url: item.url, name: safeFilename(`${base}.${item.ext}`) };
+    let name = safeFilename(`${base}.${item.ext}`);
+    // Template without {index} (or truncation) would collide in
+    // the zip map and silently drop files; disambiguate.
+    if (usedNames.has(name)) {
+      const dot = name.lastIndexOf('.');
+      name = dot > 0 ? `${name.slice(0, dot)}_${index + 1}${name.slice(dot)}` : `${name}_${index + 1}`;
+    }
+    usedNames.add(name);
+    return { url: item.url, name };
   });
 }
 
@@ -157,12 +174,19 @@ function saveUrl(job: DownloadJob): Promise<SaveOutcome> {
         clearTimeout(timer);
         resolve(outcome);
       };
-      const timer = setTimeout(
-        () => settle({ ok: false, reason: `下载超时（${GM_DOWNLOAD_TIMEOUT_MS / 1000} 秒）` }),
-        GM_DOWNLOAD_TIMEOUT_MS,
-      );
+      let handle: { abort?: () => void } | void;
+      const timer = setTimeout(() => {
+        // Abort the underlying download too, or it may land after
+        // we already reported failure + opened a fallback tab.
+        try {
+          handle?.abort?.();
+        } catch {
+          /* ignore */
+        }
+        settle({ ok: false, reason: `下载超时（${GM_DOWNLOAD_TIMEOUT_MS / 1000} 秒）` });
+      }, GM_DOWNLOAD_TIMEOUT_MS);
       try {
-        GM_download({
+        handle = GM_download({
           url: job.url,
           name: job.name,
           timeout: GM_DOWNLOAD_TIMEOUT_MS,

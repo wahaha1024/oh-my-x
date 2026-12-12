@@ -86,8 +86,13 @@ function ensure(): void {
       else if (event.key === 'r' || event.key === 'R') {
         rot = (rot + 90) % 360;
         applyTransform();
-      } else if (event.key === 'ArrowLeft') step(-1);
-      else if (event.key === 'ArrowRight') step(1);
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        step(-1);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        step(1);
+      }
     },
     true,
   );
@@ -120,6 +125,7 @@ export function startLightbox(): void {
     'click',
     (event) => {
       if (!getSettings().download.lightbox) return;
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       const target = event.target as Element;
       // Video player / poster / play button: never claim the click.
       if (isVideoTarget(target)) return;
@@ -142,6 +148,15 @@ export function startLightbox(): void {
           ) as HTMLImageElement | undefined) ?? null;
       }
       if (!img || !isPostImage(img) || isVideoPoster(img)) return;
+      // A photo inside a link (link card / article card anchor)
+      // belongs to the link, not the lightbox — claiming it made
+      // card clicks open the image instead of the article/site.
+      // X photo anchors point at /photo/ or the status page.
+      const anchor = img.closest('a[href]');
+      if (anchor) {
+        const href = anchor.getAttribute('href') || '';
+        if (!/\/photo\/|\/status\//.test(href)) return;
+      }
       const article = img.closest(ARTICLE_SELECTOR);
       if (!article) return;
       const list = imagesOf(article);

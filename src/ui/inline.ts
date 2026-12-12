@@ -148,12 +148,15 @@ function inject(article: HTMLElement): void {
   } else if (!hasMedia && existingDownload) {
     existingDownload.remove();
   }
-  if (settings.screenshot.enabled && !bar.querySelector(`[${SHOT_ATTR}]`)) {
+  const existingShot = bar.querySelector(`[${SHOT_ATTR}]`);
+  if (!settings.screenshot.enabled && existingShot) existingShot.remove();
+  if (settings.screenshot.enabled && !existingShot) {
     bar.appendChild(
       makeButton(SHOT_ATTR, '⎙', t('action.screenshot'), async () => {
         toast(t('action.capturing'));
         try {
           await captureArticle(article);
+          toast(t('toast.saved'));
         } catch (err) {
           console.error('[Oh My X] screenshot failed', err);
           const reason = err instanceof Error ? err.message : String(err);
@@ -179,14 +182,22 @@ export function startHotkeys(): void {
     'keydown',
     (event) => {
       if (!getSettings().hotkeys) return;
+      if (event.repeat) return;
       if (event.altKey || event.ctrlKey || event.metaKey || isTypingTarget(event.target)) return;
-      if (!last) return;
+      if (!last || !last.isConnected) return;
+      if (document.querySelector('.omx-tweet-popup:not([hidden]), .omx-lightbox:not([hidden])')) return;
       if (event.key === 'd') {
         event.preventDefault();
         void downloadWithToast(last);
       } else if (event.key === 's') {
         event.preventDefault();
-        void captureArticle(last);
+        toast(t('action.capturing'));
+        captureArticle(last)
+          .then(() => toast(t('toast.saved')))
+          .catch((err) => {
+            const reason = err instanceof Error ? err.message : String(err);
+            toast(`${t('action.captureFailed')}: ${reason.slice(0, 120)}`);
+          });
       }
     },
     true,
@@ -205,6 +216,8 @@ export function startLongPress(): void {
   document.addEventListener(
     'pointerdown',
     (event) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      clear();
       const s = getSettings().download;
       if (!s.longPressSelect || s.lightbox) return;
       if (isVideoTarget(event.target as Element)) return;
@@ -223,6 +236,9 @@ export function startLongPress(): void {
   );
   document.addEventListener('pointerup', clear, true);
   document.addEventListener('pointercancel', clear, true);
+  // Scrolling while holding must not trigger the download.
+  document.addEventListener('pointermove', clear, true);
+  document.addEventListener('wheel', clear, true);
 }
 
 export function startInlineButtons(): void {

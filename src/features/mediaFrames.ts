@@ -165,7 +165,16 @@ function capChainOf(
   const shells: HTMLElement[] = [];
   if (media instanceof HTMLElement) chain.push(media);
   let frame: HTMLElement | null = null;
-  let reachedBoundary = false;
+  // An article-cover marker IS the overflow-hidden cover box, so the
+  // boundary is already reached: ancestors above it (the card
+  // container, itself overflow-hidden for its rounded corners) must
+  // pass the media-shell test like any outer shell. Without this the
+  // card was tagged as a second frame around the cover frame the
+  // card_img chain had already found, and the width scale compounded
+  // (cover rendered at scale^2 of the column, title squeezed into
+  // the narrowed card — premortem fixture 2026-12-13).
+  let reachedBoundary =
+    media instanceof HTMLElement && isOverflowHidden(media);
   let el = media.parentElement;
   while (el && el !== postRoot && el !== document.body) {
     if (isFlexCol(el)) break;
@@ -199,8 +208,11 @@ function capChainOf(
     // Never fall back to the flex-col media column / card container:
     // capping that would shrink the whole card (title included).
     // The media element itself (e.g. an article cover div sitting
-    // directly in the card column) is the safe frame then.
+    // directly in the card column) is the safe frame then — and when
+    // the media element is itself the overflow-hidden cover box it
+    // is the frame outright, never its card parent.
     frame =
+      (media instanceof HTMLElement && isOverflowHidden(media) ? media : null) ||
       link ||
       (parent && parent !== postRoot && !isFlexCol(parent)
         ? parent

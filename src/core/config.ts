@@ -94,6 +94,7 @@ export const DEFAULT_SETTINGS: Settings = {
     hideMetrics: false,
     align: 'left',
     fullWidthMedia: false,
+    defaultsMigrated: false,
   },
   popup: {
     enabled: true,
@@ -116,13 +117,90 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 /** Deep-merge stored values onto defaults so new keys always have a value. */
 function merge<T>(base: T, patch: unknown): T {
-  if (!isObject(base) || !isObject(patch)) return (patch === undefined ? base : (patch as T));
+  // Type-validating merge: stored/imported settings are untrusted.
+  // A wrong-typed value (settings:"x", filter:"x", whitelist:"x",
+  // filenameTemplate:123) used to flow straight into cache and
+  // crash every load / settings page / download. Mismatches fall
+  // back to the default for that key.
+  if (Array.isArray(base)) {
+    if (!Array.isArray(patch)) return base;
+    // All array settings are string lists (whitelist, block words…).
+    return patch.filter((v) => typeof v === 'string') as T;
+  }
+  if (!isObject(base)) {
+    if (patch === undefined) return base;
+    if (typeof base === 'number') {
+      return (typeof patch === 'number' && Number.isFinite(patch) ? patch : base) as T;
+    }
+    if (typeof patch !== typeof base) return base;
+    return patch as T;
+  }
+  if (!isObject(patch)) return base;
   const out: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(patch)) {
     if (!(key in out)) continue;
-    out[key] = isObject(out[key]) ? merge(out[key], value) : value;
+    out[key] = merge(out[key], value);
   }
   return out as T;
+}
+
+function cloneDefaults(): Settings {
+  return JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as Settings;
+}
+
+const ENUMS: Record<string, string[]> = {
+  theme: ['auto', 'dark', 'light', 'follow', 'paper', 'oled'],
+  language: ['zh-CN', 'en'],
+  adultSpamLevel: ['conservative', 'standard', 'aggressive'],
+  retweets: ['show', 'hide'],
+  quoteTweets: ['show', 'dim', 'hide'],
+  navDensity: ['default', 'comfortable', 'compact'],
+  align: ['left', 'center'],
+  fontFamily: ['system', 'pingfang', 'yahei', 'noto', 'serif'],
+  density: ['comfortable', 'compact'],
+  avatar: ['circle', 'rounded'],
+  format: ['png', 'jpeg'],
+  mode: ['green', 'yellow', 'dark'],
+};
+
+/** Clamp ranges + validate enums after merge (import safety). */
+function sanitize(s: Settings): Settings {
+  const clamp = (v: number, lo: number, hi: number, fallback: number) =>
+    Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback;
+  const walk = (obj: Record<string, unknown>) => {
+    for (const [key, value] of Object.entries(obj)) {
+      if (isObject(value)) walk(value);
+      else if (typeof value === 'string' && ENUMS[key] && !ENUMS[key].includes(value)) {
+        obj[key] = ENUMS[key][0] === 'auto' || key === 'theme' ? 'auto' : ENUMS[key][0];
+        if (key === 'language') obj[key] = 'zh-CN';
+        if (key === 'adultSpamLevel') obj[key] = 'standard';
+        if (key === 'fontFamily') obj[key] = 'system';
+        if (key === 'density') obj[key] = 'comfortable';
+        if (key === 'format') obj[key] = 'png';
+      }
+    }
+  };
+  walk(s as unknown as Record<string, unknown>);
+  s.reading.fontSize = clamp(s.reading.fontSize, 10, 32, 15);
+  s.reading.lineHeight = clamp(s.reading.lineHeight, 1, 2.5, 1.6);
+  s.reading.contentWidth = clamp(s.reading.contentWidth, 320, 2000, 655);
+  s.layout.leftPct = clamp(s.layout.leftPct, 0, 80, 16);
+  s.layout.centerPct = clamp(s.layout.centerPct, 10, 100, 68);
+  s.layout.rightPct = clamp(s.layout.rightPct, 0, 80, 16);
+  s.layout.imageScale = clamp(s.layout.imageScale, 0.1, 1.6, 0.5);
+  s.layout.imageMaxHeight = clamp(s.layout.imageMaxHeight, 10, 100, 50);
+  s.layout.rightGap = clamp(s.layout.rightGap, 0, 200, 16);
+  s.screenshot.quality = clamp(s.screenshot.quality, 0.1, 1, 0.92);
+  s.screenshot.scale = clamp(s.screenshot.scale, 1, 4, 2);
+  s.posts.maxRecords = Math.round(clamp(s.posts.maxRecords, 100, 50000, 5000));
+  s.posts.autoCleanDays = clamp(s.posts.autoCleanDays, 0, 3650, 30);
+  s.filter.minEngagement = Math.max(0, s.filter.minEngagement || 0);
+  s.appearance.radius = clamp(s.appearance.radius, 0, 40, 16);
+  if (!/^#[0-9a-fA-F]{3,8}$/.test(s.appearance.accent)) s.appearance.accent = '#1d9bf0';
+  for (const mode of ['green', 'yellow', 'dark'] as const) {
+    s.eyeCare.opacities[mode] = clamp(s.eyeCare.opacities[mode], 0, 1, 0.3);
+  }
+  return s;
 }
 
 export function getSettings(): Settings {
@@ -130,10 +208,16 @@ export function getSettings(): Settings {
   let stored: unknown;
   try {
     stored = typeof GM_getValue === 'function' ? GM_getValue(STORAGE_KEY, undefined) : undefined;
+    if (stored === undefined) {
+      // saveSettings falls back to localStorage without GM; read
+      // it back too or settings never persist in that environment.
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) stored = JSON.parse(raw);
+    }
   } catch {
     stored = undefined;
   }
-  cache = merge(DEFAULT_SETTINGS, stored);
+  cache = sanitize(merge(cloneDefaults(), stored));
   // v0.9.16: column widths are viewport percentages summing to 100,
   // not px. Stored px widths convert by proportion; the old px fields
   // are dropped by merge (they are no longer in the defaults). This
@@ -163,6 +247,7 @@ export function getSettings(): Settings {
   // applyReading), so it migrates too.
   const l = cache.layout;
   if (
+    !l.defaultsMigrated &&
     l.leftPct === OLD_LAYOUT_PCTS.leftPct &&
     l.centerPct === OLD_LAYOUT_PCTS.centerPct &&
     l.rightPct === OLD_LAYOUT_PCTS.rightPct &&
@@ -178,8 +263,21 @@ export function getSettings(): Settings {
   // Untouched installs that still hold a Muse-set default (1, 0.85
   // or 0.7) get the new one. Anyone who moved the "图片缩放" slider
   // keeps their value.
-  if (l.imageScale === 1 || l.imageScale === 0.85 || l.imageScale === 0.7) {
+  if (
+    !cache.layout.defaultsMigrated &&
+    (l.imageScale === 1 || l.imageScale === 0.85 || l.imageScale === 0.7)
+  ) {
     cache.layout = { ...cache.layout, imageScale: 0.5 };
+  }
+  if (!cache.layout.defaultsMigrated) {
+    cache.layout = { ...cache.layout, defaultsMigrated: true };
+    // Persist the marker now, or a user who later sets imageScale
+    // back to 0.7 (or the old ratio) gets re-migrated every load.
+    try {
+      if (typeof GM_setValue === 'function') GM_setValue(STORAGE_KEY, cache);
+    } catch {
+      /* marker persists on next save instead */
+    }
   }
   // v0.8.6 briefly made fullWidth (both side columns hidden) the
   // default. v0.8.7 restores the three-column view by default: if the
@@ -221,7 +319,7 @@ export function saveSettings(next: Settings): void {
 }
 
 export function updateSettings(patch: Partial<Settings>): Settings {
-  const next = merge(getSettings(), patch);
+  const next = sanitize(merge(getSettings(), patch));
   saveSettings(next);
   return next;
 }
@@ -243,7 +341,7 @@ export function onSettingsChange(fn: Listener): () => void {
 }
 
 export function resetSettings(): Settings {
-  saveSettings(structuredClone(DEFAULT_SETTINGS));
+  saveSettings(cloneDefaults());
   return getSettings();
 }
 
@@ -253,7 +351,7 @@ export function exportSettings(): string {
 
 export function importSettings(json: string): Settings {
   const parsed = JSON.parse(json) as { settings?: unknown };
-  const next = merge(DEFAULT_SETTINGS, parsed.settings);
+  const next = sanitize(merge(cloneDefaults(), parsed.settings));
   saveSettings(next);
   return next;
 }

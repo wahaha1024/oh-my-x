@@ -25,7 +25,7 @@ await esbuild.build({
 
 const child = spawn(
   process.execPath,
-  ['--test', '--test-force-exit', 'tests/core.test.mjs', 'tests/spam.test.mjs', 'tests/dom.test.mjs'],
+  ['--test', '--test-force-exit', 'tests/core.test.mjs', 'tests/spam.test.mjs', 'tests/dom.test.mjs', 'tests/geometry.test.mjs'],
   {
     cwd: root,
     stdio: 'inherit',

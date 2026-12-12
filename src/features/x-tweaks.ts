@@ -96,7 +96,14 @@ const CSS = `
   }
 
   html[data-omx-hide-suggested="1"] [data-testid="primaryColumn"] aside[role="complementary"],
-  html[data-omx-hide-suggested="1"] main aside[role="complementary"] {
+  html[data-omx-hide-suggested="1"] main aside[role="complementary"],
+  html[data-omx-hide-suggested="1"] [data-omx-layout-inner]:has(> aside) > aside {
+    display: none !important;
+  }
+  /* Flex shell: collapse the sidebar column too, or hiding the
+     aside leaves a blank rightPct-wide column. */
+  html[data-omx-hide-suggested="1"]
+    [data-omx-layout-inner]:has(> header) > main > div > div > div > div:last-child:not(:first-child):has(aside) {
     display: none !important;
   }
 
@@ -110,6 +117,13 @@ const CSS = `
   html[data-omx-focus="1"] aside { display: none !important; }
   /* Flex shell: left rail is header[role=banner]. */
   html[data-omx-focus="1"] header[role="banner"] { display: none !important; }
+  /* Flex shell: collapse the sidebar column wrapper too, or hiding
+     the aside leaves a blank rightPct-wide column inside the
+     centred reading column (comprehensive fixture, 2026-12-13). */
+  html[data-omx-focus="1"]
+    [data-omx-layout-inner]:has(> header) > main > div > div > div > div:last-child:not(:first-child):has(aside) {
+    display: none !important;
+  }
   /* Grid shell: left rail is the root grid's first child. */
   html[data-omx-focus="1"] [data-omx-layout-root]:has(> [data-omx-layout-inner] > aside) {
     grid-template-columns: minmax(0, 1fr) !important;
@@ -122,7 +136,8 @@ const CSS = `
     grid-column: 1 !important;
   }
   /* Centre column: centred reading width in both shells. */
-  html[data-omx-focus="1"] main {
+  html[data-omx-focus="1"] body main,
+  html[data-omx-focus="1"] [data-omx-layout-inner]:has(> aside) > main {
     max-width: min(900px, 100%) !important;
     margin-left: auto !important;
     margin-right: auto !important;

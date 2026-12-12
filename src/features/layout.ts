@@ -89,7 +89,9 @@ export function startLayout(): void {
 
   // X re-renders the shell on navigation; keep the marker on the current root.
   const refresh = throttle(() => {
-    if (getSettings().layout.enabled) markLayoutRoot();
+    // Focus mode's grid rules also key off the layout markers;
+    // maintain them even when layout tuning itself is off.
+    if (getSettings().layout.enabled || getSettings().reading.focusMode) markLayoutRoot();
     classifyMediaFrames();
   }, 400);
   const observer = new MutationObserver(refresh);
@@ -97,6 +99,6 @@ export function startLayout(): void {
 
   onSettingsChange((settings) => {
     applyLayout(settings.layout);
-    if (settings.layout.enabled) markLayoutRoot();
+    if (settings.layout.enabled || settings.reading.focusMode) markLayoutRoot();
   });
 }

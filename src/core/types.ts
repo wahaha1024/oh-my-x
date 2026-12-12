@@ -117,6 +117,11 @@ export interface LayoutSettings {
   hideMetrics: boolean;
   align: LayoutAlign;
   fullWidthMedia: boolean;
+  /** One-time default-migration marker (imageScale / column ratio):
+   *  once true, user-chosen values that happen to equal an old
+   *  default (0.7, 22/49/29) are respected instead of re-migrated
+   *  on every load. */
+  defaultsMigrated?: boolean;
 }
 
 export interface Settings {

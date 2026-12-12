@@ -296,7 +296,10 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
     };
     if (showRight) {
       const sum = (showLeft ? l : 0) + c + r || 1;
-      const scale = W / sum;
+      // Two 14px dividers also occupy the stage; lane bases must
+      // leave room or the right lane (and its hide button) is
+      // cropped by overflow:hidden.
+      const scale = Math.max(0, W - (showLeft ? 28 : 14)) / sum;
       if (showLeft) left.el.style.flex = `0 0 ${(l * scale).toFixed(2)}px`;
       center.el.style.flex = `0 0 ${(c * scale).toFixed(2)}px`;
       right.el.style.flex = `0 0 ${(r * scale).toFixed(2)}px`;
@@ -502,7 +505,11 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   stage.addEventListener('pointerup', endDrag);
   stage.addEventListener('pointercancel', endDrag);
 
-  onSettingsChange(() => {
+  const offEditor = onSettingsChange(() => {
+    if (!wrap.isConnected) {
+      offEditor();
+      return;
+    }
     if (!drag) render();
   });
 

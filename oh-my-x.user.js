@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.25
+// @version      0.9.26
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -858,7 +858,8 @@ ${handle}`.toLowerCase();
 /* ...but links inside it (e.g. the views/analytics link) still
    open with the browser's default behaviour. */
 .omx-tp-body [role="group"] a { pointer-events: auto; }
-.omx-tp-body [data-omx-quote-url] { cursor: pointer; }
+.omx-tp-body [data-omx-quote-url],
+.omx-tp-body [data-omx-article-url] { cursor: pointer; }
 /* Comments (API, v0.9.11): replies fetched via TweetDetail and
    rendered by the script — no iframe, X refuses to be framed. */
 .omx-tp-comments { border-top: 1px solid rgba(128, 128, 128, .35); flex: none; }
@@ -7342,6 +7343,74 @@ ${handle}`.toLowerCase();
       inReplyTo: replyTo?.rest_id || legacy.in_reply_to_status_id_str || null
     };
   }
+  function normalizeStatusPermalink(value, focalTweetId) {
+    if (typeof value !== "string") return null;
+    const match = value.match(
+      /(?:https?:\/\/(?:www\.)?(?:x|twitter)\.com)?\/([A-Za-z0-9_]+)\/status\/(\d+)(?:[/?#]|$)/
+    );
+    if (!match || match[2] === focalTweetId) return null;
+    return `https://x.com/${match[1]}/status/${match[2]}`;
+  }
+  function permalinkFromTweetResult(result, focalTweetId) {
+    if (!result || typeof result !== "object") return null;
+    const record = result;
+    const tw = record.tweet || record;
+    const restId = tw.rest_id;
+    if (typeof restId !== "string" || !/^\d+$/.test(restId) || restId === focalTweetId) {
+      return null;
+    }
+    const userResult = tw.core?.user_results?.result;
+    const userCore = userResult?.core || {};
+    const userLegacy = userResult?.legacy || {};
+    const author = userCore.screen_name || userLegacy.screen_name;
+    if (typeof author === "string" && /^[A-Za-z0-9_]+$/.test(author)) {
+      return `https://x.com/${author}/status/${restId}`;
+    }
+    return `https://x.com/i/status/${restId}`;
+  }
+  function quotedPermalinkFromFocal(focal, focalTweetId) {
+    const legacy = focal.legacy || {};
+    const legacyPermalink = legacy.quoted_status_permalink;
+    for (const value of [legacyPermalink?.expanded, legacyPermalink?.url]) {
+      const url = normalizeStatusPermalink(value, focalTweetId);
+      if (url) return url;
+    }
+    const quotedResult = focal.quoted_status_result?.result ?? focal.quoted_status?.result ?? focal.quoted_status;
+    const fromResult = permalinkFromTweetResult(quotedResult, focalTweetId);
+    if (fromResult) return fromResult;
+    const quotedId = legacy.quoted_status_id_str;
+    if (typeof quotedId === "string" && /^\d+$/.test(quotedId) && quotedId !== focalTweetId) {
+      return `https://x.com/i/status/${quotedId}`;
+    }
+    return null;
+  }
+  function extractQuotedPermalink(data, focalTweetId) {
+    const stack = [data];
+    const seen2 = /* @__PURE__ */ new WeakSet();
+    let visited = 0;
+    while (stack.length > 0 && visited < 2e4) {
+      const value = stack.pop();
+      if (!value || typeof value !== "object") continue;
+      if (seen2.has(value)) continue;
+      seen2.add(value);
+      visited++;
+      if (Array.isArray(value)) {
+        for (let i2 = value.length - 1; i2 >= 0; i2--) stack.push(value[i2]);
+        continue;
+      }
+      const record = value;
+      const focal = record.tweet || record;
+      const restId = focal.rest_id;
+      const legacy = focal.legacy || {};
+      if (restId === focalTweetId || legacy.id_str === focalTweetId) {
+        const url = quotedPermalinkFromFocal(focal, focalTweetId);
+        if (url) return url;
+      }
+      const values = Object.values(record);
+      for (let i2 = values.length - 1; i2 >= 0; i2--) stack.push(values[i2]);
+    }
+    return null;
+  }
   function extractReplies(data, focalTweetId) {
     const replies = [];
     let nextCursor = null;
@@ -7400,7 +7469,11 @@ ${handle}`.toLowerCase();
         }
       }
     }
-    return { replies, nextCursor };
+    return {
+      replies,
+      nextCursor,
+      quotedPermalink: extractQuotedPermalink(data, focalTweetId)
+    };
   }
   async function callTweetDetail(op, tweetId, cursor) {
     const ct0 = getCt0();
@@ -7476,7 +7549,8 @@ ${handle}`.toLowerCase();
       const prev = repliesCache.get(tweetId);
       const merged = {
         replies: [...prev.replies, ...page.replies],
-        nextCursor: page.nextCursor
+        nextCursor: page.nextCursor,
+        quotedPermalink: prev.quotedPermalink ?? page.quotedPermalink
       };
       repliesCache.set(tweetId, merged);
     }
@@ -7540,10 +7614,11 @@ ${handle}`.toLowerCase();
           event.stopPropagation();
           return;
         }
-        const card = target.closest("[data-omx-quote-url]");
+        const articleCard = target.closest("[data-omx-article-url]");
+        const card = articleCard || target.closest("[data-omx-quote-url]");
         if (!card) return;
         if (target.closest('button, video, img, [role="group"]')) return;
-        const url = card.dataset.omxQuoteUrl;
+        const url = articleCard ? card.dataset.omxArticleUrl : card.dataset.omxQuoteUrl;
         if (!url) return;
         event.preventDefault();
         event.stopPropagation();
@@ -7593,8 +7668,8 @@ ${handle}`.toLowerCase();
     tpBody.replaceChildren();
     const show2 = () => {
       if (!tpBody || !tpOverlay) return;
-      cloneArticleIntoPopup(article, tpBody);
-      attachComments(article, tpBody);
+      const clone = cloneArticleIntoPopup(article, tpBody, statusUrl);
+      attachComments(article, tpBody, clone);
       tpOverlay.hidden = false;
     };
     if (expandShowMore(article)) {
@@ -7603,7 +7678,7 @@ ${handle}`.toLowerCase();
       show2();
     }
   }
-  function attachComments(article, body2) {
+  function attachComments(article, body2, clone) {
     const id = tweetIdOf(article);
     const comments = document.createElement("div");
     comments.className = "omx-tp-comments";
@@ -7652,6 +7727,7 @@ ${handle}`.toLowerCase();
       });
     });
     fetchTweetReplies(id).then((page) => {
+      updatePendingCardUrls(clone, page.quotedPermalink);
       note.remove();
       cursor = page.nextCursor;
       if (page.replies.length === 0) {
@@ -7727,41 +7803,253 @@ ${handle}`.toLowerCase();
     if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
     return String(n);
   }
-  function cloneArticleIntoPopup(article, body2) {
+  function cloneArticleIntoPopup(article, body2, statusUrl) {
     const clone = article.cloneNode(true);
     clone.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
     clone.querySelectorAll("[data-omx-skip-capture]").forEach((el) => el.remove());
-    markQuotedCard(clone, tweetIdOf(article));
+    const mainId = tweetIdOf(article);
+    markArticleCards(article, clone, mainId, statusUrl);
+    markQuotedCard(clone, mainId, statusUrl);
     body2.replaceChildren(clone);
+    return clone;
   }
-  function markQuotedCard(clone, mainId) {
+  var ARTICLE_LABELS = [
+    "文章",
+    "Article",
+    "記事",
+    "기사",
+    "Artículo",
+    "Artigo",
+    "Artikel",
+    "Articolo",
+    "Статья",
+    "مقال",
+    "Makale",
+    "लेख"
+  ];
+  var ARTICLE_COVER_LABELS = [
+    "文章封面图片",
+    "文章封面圖片",
+    "Article cover image",
+    "記事のカバー画像",
+    "기사 표지 이미지",
+    "Imagen de portada del artículo",
+    "Imagem de capa do artigo",
+    "Image de couverture de l’article",
+    "Artikel-Titelbild",
+    "Immagine di copertina dell’articolo",
+    "Обложка статьи",
+    "صورة غلاف المقال",
+    "Makale kapak resmi",
+    "लेख कवर छवि"
+  ];
+  var ARTICLE_CARD_MARKER_SELECTOR = [
+    '[data-testid="article-cover-image"]',
+    ...ARTICLE_LABELS.map((label) => `[role="img"][aria-label="${label}"]`),
+    ...ARTICLE_COVER_LABELS.map((label) => `[aria-label="${label}"]`)
+  ].join(", ");
+  function containsActionBar(node) {
+    return !!node.querySelector(
+      '.x-engagement-button, [data-testid="reply"], [data-testid="like"], [data-testid="retweet"]'
+    );
+  }
+  function articleCardContainer(marker, clone) {
+    let card = marker;
+    let node = marker.parentElement;
+    while (node && node !== clone) {
+      if (containsActionBar(node)) break;
+      if (node.querySelector('[data-testid="User-Name"], time')) break;
+      card = node;
+      node = node.parentElement;
+    }
+    return card;
+  }
+  function statusUrlFromString(value, mainId) {
+    const match = value.match(
+      /(?:https?:\/\/(?:www\.)?(?:x|twitter)\.com)?\/([A-Za-z0-9_]+)\/status\/(\d+)(?:[/?#]|$)/
+    );
+    if (!match || match[2] === mainId) return null;
+    if (value.includes(`/status/${match[2]}/analytics`)) return null;
+    return `https://x.com/${match[1]}/status/${match[2]}`;
+  }
+  function findStatusUrlInReactValue(root2, mainId) {
+    const stack = [{ value: root2, depth: 0 }];
+    const seen2 = /* @__PURE__ */ new WeakSet();
+    let visited = 0;
+    while (stack.length > 0 && visited < 4e3) {
+      const { value, depth } = stack.pop();
+      if (typeof value === "string") {
+        const url = statusUrlFromString(value, mainId);
+        if (url) return url;
+        continue;
+      }
+      if (!value || typeof value !== "object" || depth > 9) continue;
+      if (seen2.has(value)) continue;
+      seen2.add(value);
+      visited++;
+      if (value.nodeType !== void 0) continue;
+      if (Array.isArray(value)) {
+        for (let i2 = value.length - 1; i2 >= 0; i2--) {
+          stack.push({ value: value[i2], depth: depth + 1 });
+        }
+        continue;
+      }
+      const skip = /* @__PURE__ */ new Set([
+        "return",
+        "child",
+        "sibling",
+        "alternate",
+        "stateNode",
+        "_owner",
+        "ref"
+      ]);
+      const score = (key) => {
+        if (/link|href|pathname|permalink|status|^to$|url/i.test(key)) return 0;
+        if (/memoizedProps|pendingProps|props/.test(key)) return 1;
+        if (key === "children") return 2;
+        return 3;
+      };
+      const entries = Object.entries(value).filter(([key, v]) => !skip.has(key) && typeof v !== "function").sort((a, b) => score(a[0]) - score(b[0]));
+      for (let i2 = entries.length - 1; i2 >= 0; i2--) {
+        stack.push({ value: entries[i2][1], depth: depth + 1 });
+      }
+    }
+    return null;
+  }
+  function reactStatusUrlFromElement(start2, boundary, mainId) {
+    let node = start2;
+    while (node) {
+      try {
+        for (const key of Object.keys(node)) {
+          if (!/^__react(Props|Fiber|Container)\$/.test(key)) continue;
+          const url = findStatusUrlInReactValue(
+            node[key],
+            mainId
+          );
+          if (url) return url;
+        }
+      } catch {
+      }
+      if (node === boundary) break;
+      node = node.parentElement;
+    }
+    return null;
+  }
+  function pageArticleCounterpart(article, mainId) {
+    try {
+      if (typeof unsafeWindow === "undefined") return null;
+      const pageDoc = unsafeWindow.document;
+      if (!pageDoc || pageDoc === document) return null;
+      const matches2 = Array.from(pageDoc.querySelectorAll(ARTICLE_SELECTOR)).filter(
+        (el) => tweetIdOf(el) === mainId
+      );
+      if (matches2.length === 1) return matches2[0];
+      const localMatches = Array.from(document.querySelectorAll(ARTICLE_SELECTOR)).filter(
+        (el) => tweetIdOf(el) === mainId
+      );
+      const index2 = localMatches.indexOf(article);
+      return index2 >= 0 ? matches2[index2] ?? null : null;
+    } catch {
+      return null;
+    }
+  }
+  function quotedUrlFromReact(originalArticle, originalMarker, markerIndex, mainId) {
+    const direct = reactStatusUrlFromElement(originalMarker, originalArticle, mainId);
+    if (direct) return direct;
+    const pageArticle = pageArticleCounterpart(originalArticle, mainId);
+    if (!pageArticle) return null;
+    const pageMarker = pageArticle.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR)[markerIndex] ?? null;
+    return reactStatusUrlFromElement(pageMarker, pageArticle, mainId);
+  }
+  function markArticleCards(original, clone, mainId, statusUrl) {
+    const cloneMarkers = Array.from(clone.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR));
+    if (cloneMarkers.length === 0) return;
+    const originalMarkers = Array.from(original.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR));
+    const quotedCard = findQuotedCard(clone);
+    const texts = clone.querySelectorAll(POST_TEXT_SELECTOR);
+    const mainText = texts[0] ?? null;
+    const handled = /* @__PURE__ */ new Set();
+    cloneMarkers.forEach((marker, index2) => {
+      const roleLink = marker.closest('[role="link"]');
+      const roleLinkInClone = roleLink && roleLink !== clone && clone.contains(roleLink) ? roleLink : null;
+      const inQuotedCard = !!quotedCard?.contains(marker);
+      const roleLinkLooksQuoted = !!roleLinkInClone && (!!mainText && !roleLinkInClone.contains(mainText) || !!roleLinkInClone.querySelector('[data-testid="User-Name"], time'));
+      const isQuoted = inQuotedCard || roleLinkLooksQuoted;
+      let card;
+      if (inQuotedCard && quotedCard) card = quotedCard;
+      else if (isQuoted && roleLinkInClone) card = roleLinkInClone;
+      else card = articleCardContainer(marker, clone);
+      if (card === clone || handled.has(card)) return;
+      handled.add(card);
+      let url = statusUrl;
+      let pending2 = false;
+      if (isQuoted) {
+        const fromReact = quotedUrlFromReact(
+          original,
+          originalMarkers[index2] ?? null,
+          index2,
+          mainId
+        );
+        if (fromReact) url = fromReact;
+        else pending2 = true;
+      }
+      card.setAttribute("data-omx-article-url", url);
+      if (pending2) card.setAttribute("data-omx-article-pending", "1");
+      if (isQuoted) {
+        card.setAttribute("data-omx-quote-url", url);
+        if (pending2) card.setAttribute("data-omx-quote-pending", "1");
+      }
+    });
+  }
+  function updatePendingCardUrls(clone, quotedPermalink) {
+    if (!quotedPermalink) return;
+    clone.querySelectorAll("[data-omx-article-pending], [data-omx-quote-pending]").forEach((el) => {
+      if (el.hasAttribute("data-omx-article-url")) {
+        el.setAttribute("data-omx-article-url", quotedPermalink);
+      }
+      if (el.hasAttribute("data-omx-quote-url")) {
+        el.setAttribute("data-omx-quote-url", quotedPermalink);
+      }
+      el.removeAttribute("data-omx-article-pending");
+      el.removeAttribute("data-omx-quote-pending");
+    });
+  }
+  function findQuotedCard(clone) {
+    const nested = clone.querySelector(ARTICLE_SELECTOR);
+    if (nested && nested !== clone) return nested;
     const texts = clone.querySelectorAll(POST_TEXT_SELECTOR);
     const mainText = texts[0] ?? null;
     const quotedText = texts.length > 1 ? texts[1] : null;
-    let card = null;
-    const nested = clone.querySelector(ARTICLE_SELECTOR);
-    if (nested && nested !== clone) {
-      card = nested;
-    } else if (quotedText) {
-      let node = quotedText.parentElement;
-      while (node && node !== clone) {
-        if (mainText && node.contains(mainText)) break;
-        if (node.querySelector('[role="group"] .x-engagement-button')) break;
-        card = node;
-        node = node.parentElement;
-      }
+    if (!quotedText) return null;
+    const roleLink = quotedText.closest('[role="link"]');
+    if (roleLink && roleLink !== clone && clone.contains(roleLink) && !(mainText && roleLink.contains(mainText)) && !containsActionBar(roleLink)) {
+      return roleLink;
     }
+    let card = null;
+    let node = quotedText.parentElement;
+    while (node && node !== clone) {
+      if (mainText && node.contains(mainText)) break;
+      if (containsActionBar(node)) break;
+      card = node;
+      node = node.parentElement;
+    }
+    return card;
+  }
+  function markQuotedCard(clone, mainId, statusUrl) {
+    const card = findQuotedCard(clone);
     if (!card || card === clone) return;
+    if (card.hasAttribute("data-omx-article-url")) return;
     const scopes = [card, clone];
     for (const scope of scopes) {
       for (const link of scope.querySelectorAll('a[href*="/status/"]')) {
-        if (/\/analytics\/?$/.test(new URL(link.href).pathname)) continue;
-        const match = link.href.match(/^(https?:\/\/[^/]+\/[A-Za-z0-9_]+\/status\/(\d+))/);
-        if (!match || match[2] === mainId) continue;
-        card.setAttribute("data-omx-quote-url", match[1]);
+        const url = statusUrlFromString(link.href, mainId);
+        if (!url) continue;
+        card.setAttribute("data-omx-quote-url", url);
         return;
       }
     }
+    card.setAttribute("data-omx-quote-url", statusUrl);
+    card.setAttribute("data-omx-quote-pending", "1");
   }
   var SHOW_MORE_LABELS = ["显示更多", "顯示更多", "Show more", "もっと見る", "더 보기"];
   function expandShowMore(article) {

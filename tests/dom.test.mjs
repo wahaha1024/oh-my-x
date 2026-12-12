@@ -1133,9 +1133,10 @@ test('translate renders in place, no external tab', async () => {
     return { abort() {} };
   };
   window.eval(bundle);
-  await wait(60);
   const doc = window.document;
+  for (let i = 0; i < 50 && !doc.querySelector('[data-omx-translate]'); i++) await wait(40);
   doc.querySelector('[data-omx-translate]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  for (let i = 0; i < 50 && !request; i++) await wait(40);
   await wait(80);
   assert.equal(opened, 0, 'must not open an external tab');
   assert.equal(request.method, 'POST');

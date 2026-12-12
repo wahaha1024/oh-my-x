@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.21
+// @version      0.9.22
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -855,6 +855,10 @@ ${handle}`.toLowerCase();
    wires them up inside the popup, so make them inert rather than
    letting users click dead buttons. */
 .omx-tp-body [role="group"] { pointer-events: none; }
+/* ...but links inside it (e.g. the views/analytics link) still
+   open with the browser's default behaviour. */
+.omx-tp-body [role="group"] a { pointer-events: auto; }
+.omx-tp-body [data-omx-quote-url] { cursor: pointer; }
 /* Comments (API, v0.9.11): replies fetched via TweetDetail and
    rendered by the script — no iframe, X refuses to be framed. */
 .omx-tp-comments { border-top: 1px solid rgba(128, 128, 128, .35); flex: none; }
@@ -1301,6 +1305,11 @@ ${handle}`.toLowerCase();
     [data-omx-layout-inner]:has(> header) > main > div,
     [data-omx-layout-inner]:has(> header) > main > div > div,
     [data-omx-layout-inner]:has(> header) > main > div > div > div {
+      /* width:100% clears X's native fixed container width (1050px
+         on some flex rollouts, verified macOS 2026-12-12: without it
+         the row stays 1050px left-aligned and the slack piles up as
+         a right-side blank inside main). */
+      width: 100% !important;
       max-width: none !important;
     }
     /* The timeline/sidebar row: native justify-content:space-between
@@ -7400,6 +7409,34 @@ ${handle}`.toLowerCase();
     tpOverlay.addEventListener("click", (event) => {
       if (event.target === tpOverlay) closeTweetPopup();
     });
+    tpOverlay.addEventListener(
+      "click",
+      (event) => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (target.closest("a[href]")) {
+          event.stopPropagation();
+          return;
+        }
+        const card = target.closest("[data-omx-quote-url]");
+        if (!card) return;
+        if (target.closest('button, video, img, [role="group"]')) return;
+        const url = card.dataset.omxQuoteUrl;
+        if (!url) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const link = document.createElement("a");
+        link.href = url;
+        if (event.metaKey || event.ctrlKey) {
+          link.target = "_blank";
+          link.rel = "noopener";
+        }
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      },
+      true
+    );
     document.addEventListener(
       "keydown",
       (event) => {
@@ -7572,7 +7609,37 @@ ${handle}`.toLowerCase();
     const clone = article.cloneNode(true);
     clone.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
     clone.querySelectorAll("[data-omx-skip-capture]").forEach((el) => el.remove());
+    markQuotedCard(clone, tweetIdOf(article));
     body2.replaceChildren(clone);
+  }
+  function markQuotedCard(clone, mainId) {
+    const texts = clone.querySelectorAll(POST_TEXT_SELECTOR);
+    const mainText = texts[0] ?? null;
+    const quotedText = texts.length > 1 ? texts[1] : null;
+    let card = null;
+    const nested = clone.querySelector(ARTICLE_SELECTOR);
+    if (nested && nested !== clone) {
+      card = nested;
+    } else if (quotedText) {
+      let node = quotedText.parentElement;
+      while (node && node !== clone) {
+        if (mainText && node.contains(mainText)) break;
+        if (node.querySelector('[role="group"] .x-engagement-button')) break;
+        card = node;
+        node = node.parentElement;
+      }
+    }
+    if (!card || card === clone) return;
+    const scopes = [card, clone];
+    for (const scope of scopes) {
+      for (const link of scope.querySelectorAll('a[href*="/status/"]')) {
+        if (/\/analytics\/?$/.test(new URL(link.href).pathname)) continue;
+        const match = link.href.match(/^(https?:\/\/[^/]+\/[A-Za-z0-9_]+\/status\/(\d+))/);
+        if (!match || match[2] === mainId) continue;
+        card.setAttribute("data-omx-quote-url", match[1]);
+        return;
+      }
+    }
   }
   var SHOW_MORE_LABELS = ["显示更多", "顯示更多", "Show more", "もっと見る", "더 보기"];
   function expandShowMore(article) {

@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.29
+// @version      0.9.30
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -10,6 +10,7 @@
 // @match        https://m.x.com/*
 // @match        https://twitter.com/*
 // @grant        GM_addStyle
+// @grant        GM_addValueChangeListener
 // @grant        GM_deleteValue
 // @grant        GM_download
 // @grant        GM_getValue
@@ -212,6 +213,7 @@
     return s;
   }
   function getSettings() {
+    registerSettingsSync();
     if (cache) return cache;
     let stored;
     try {
@@ -256,6 +258,38 @@
     }
     return cache;
   }
+  var syncRegistered = false;
+  function registerSettingsSync() {
+    if (syncRegistered) return;
+    syncRegistered = true;
+    try {
+      if (typeof GM_addValueChangeListener === "function") {
+        GM_addValueChangeListener(STORAGE_KEY, (_k, _old, newValue, remote) => {
+          if (!remote || !isObject(newValue)) return;
+          const next = sanitize(merge(cloneDefaults(), newValue));
+          if (cache && JSON.stringify(cache) === JSON.stringify(next)) return;
+          cache = next;
+          for (const fn of listeners) {
+            try {
+              fn(next);
+            } catch {
+            }
+          }
+        });
+      }
+    } catch {
+    }
+  }
+  function syncCacheFromStorage() {
+    registerSettingsSync();
+    try {
+      const stored = typeof GM_getValue === "function" ? GM_getValue(STORAGE_KEY, void 0) : void 0;
+      if (!isObject(stored) || !cache) return;
+      const next = sanitize(merge(cloneDefaults(), stored));
+      if (JSON.stringify(cache) !== JSON.stringify(next)) cache = next;
+    } catch {
+    }
+  }
   function saveSettings(next) {
     cache = next;
     try {
@@ -273,11 +307,13 @@
     }
   }
   function updateSettings(patch) {
+    syncCacheFromStorage();
     const next = sanitize(merge(getSettings(), patch));
     saveSettings(next);
     return next;
   }
   function patchSection(key, patch) {
+    syncCacheFromStorage();
     const current = getSettings();
     const next = {
       ...current,
@@ -299,7 +335,13 @@
   }
   function importSettings(json) {
     const parsed = JSON.parse(json);
-    const next = sanitize(merge(cloneDefaults(), parsed.settings));
+    if (!isObject(parsed) || !isObject(parsed.settings)) {
+      throw new Error("not an Oh My X settings file");
+    }
+    if (typeof parsed.version === "number" && parsed.version > 1) {
+      throw new Error("settings file from a newer version");
+    }
+    const next = sanitize(merge(getSettings(), parsed.settings));
     saveSettings(next);
     return next;
   }
@@ -939,7 +981,9 @@ ${handle}`.toLowerCase();
 .omx-tp-modal {
   width: 50vw;
   max-width: 92vw;
-  height: 75vh;
+  /* Height follows content up to 75vh: a fixed 75vh left a huge
+     dead blank under short posts / while comments load. */
+  height: auto;
   max-height: 75vh;
   display: flex;
   flex-direction: column;
@@ -994,6 +1038,17 @@ ${handle}`.toLowerCase();
 }
 .omx-tp-close:hover { opacity: 1; }
 .omx-tp-body { overflow-y: auto; flex: 1; min-height: 0; }
+/* The cloned post must size to its content: X's article carries
+   height:100% of its virtual-list cell, and in the popup that
+   resolves against the body height, stretching the thread
+   connector and pushing the action bar + comments below the fold
+   behind a blank slab (live 2026-12-13). */
+.omx-tp-body > [role="article"],
+.omx-tp-body > article,
+.omx-tp-body > [role="article"] > article {
+  height: auto !important;
+  min-height: 0 !important;
+}
 /* The cloned action bar is a copy of X's own buttons; React never
    wires them up inside the popup, so make them inert rather than
    letting users click dead buttons. */
@@ -1715,6 +1770,28 @@ ${handle}`.toLowerCase();
       width: 100% !important;
       max-width: none !important;
       min-width: 0 !important;
+    }
+
+    /* Virtual-list cells keep the height X measured for them —
+       at the native 600px column, before our widening rewrapped
+       the text shorter and the media cap shrank the photo. The
+       article is height:100% flex with the action bar pinned to
+       the bottom (margin-top:auto) and the thread connector
+       stretching, so the stale cell height shows as a huge blank
+       between text and action bar (live 2026-12-13, Mac flex,
+       long text post). Let cells and posts size to content; in
+       flow layout the cell collapses with the post, and in the
+       absolute virtual list X remeasures the shrunken cell. */
+    main li:has(> [role="article"]),
+    [data-testid="cellInnerDiv"] {
+      height: auto !important;
+      min-height: 0 !important;
+    }
+    [role="article"],
+    [role="article"] > article,
+    article[data-testid="tweet"] {
+      height: auto !important;
+      min-height: 0 !important;
     }
 
     /* Full-width media: photos fill the (possibly wide) post column. */
@@ -2586,6 +2663,7 @@ ${handle}`.toLowerCase();
     const seen2 = /* @__PURE__ */ new Set();
     const out = [];
     for (const img of article.querySelectorAll(POST_IMAGE_SELECTOR)) {
+      if (img.closest(ARTICLE_SELECTOR) !== article) continue;
       const src = img.src || img.getAttribute("src") || "";
       if (!src || seen2.has(src)) continue;
       seen2.add(src);
@@ -2860,7 +2938,7 @@ ${handle}`.toLowerCase();
   }
   function hideCell(cell, reason, id = "") {
     const prev = HIDDEN_CELLS.get(cell);
-    if (prev !== void 0 && prev === id) return;
+    if (prev !== void 0 && prev === id && cell.style.getPropertyValue("display") === "none") return;
     HIDDEN_CELLS.set(cell, id);
     cell.setAttribute(HIDDEN_ATTR, reason);
     cell.style.setProperty("display", "none", "important");
@@ -3012,13 +3090,13 @@ ${handle}`.toLowerCase();
     if (observer) observer.disconnect();
     observer = new MutationObserver((mutations) => {
       for (const m of mutations) {
-        if (m.addedNodes.length) {
+        if (m.addedNodes.length || m.type === "attributes") {
           run();
           return;
         }
       }
     });
-    observer.observe(document.documentElement, { childList: true, subtree: true });
+    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["href"] });
     onTweet((tweet) => {
       const settings = getSettings();
       if (!settings.enabled) return;
@@ -3199,7 +3277,7 @@ ${handle}`.toLowerCase();
           pinned: existing.pinned || p.pinned,
           note: existing.note || p.note,
           readLater: existing.readLater || p.readLater
-        } : p
+        } : { ...p, capturedAt: Date.now() }
       );
       n += 1;
     }
@@ -4859,6 +4937,8 @@ ${handle}`.toLowerCase();
         getSettings,
         updateSettings,
         patchSection,
+        importSettings,
+        exportSettings,
         applyLayout: () => applyLayout(getSettings().layout),
         applyReading: () => applyReading(getSettings().reading, getSettings().layout),
         toast
@@ -5343,13 +5423,14 @@ ${handle}`.toLowerCase();
         }, 3200);
       }
     });
-    if (getSettings().posts.autoCleanDays > 0) {
-      void autoClean(getSettings().posts.autoCleanDays);
-    }
-    const cleanupTimer = setInterval(() => {
-      const settings = getSettings().posts;
-      if (settings.autoCleanDays > 0) void autoClean(settings.autoCleanDays);
-    }, 6 * 60 * 60 * 1e3);
+    const runAutoClean = () => {
+      const s = getSettings();
+      if (s.enabled && s.posts.enabled && s.posts.autoCleanDays > 0) {
+        void autoClean(s.posts.autoCleanDays);
+      }
+    };
+    runAutoClean();
+    const cleanupTimer = setInterval(runAutoClean, 6 * 60 * 60 * 1e3);
     void cleanupTimer;
   }
 

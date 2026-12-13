@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.30
+// @version      0.9.31
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -509,7 +509,9 @@
   }
   function isPromoted(result) {
     const obj = result;
-    return Boolean(obj?.promoted_metadata || obj?.legacy?.promoted_metadata);
+    return Boolean(
+      obj?.promoted_metadata || obj?.promotedMetadata || obj?.legacy?.promoted_metadata || obj?.legacy?.promotedMetadata
+    );
   }
   function adultSpamReason(result, text, handle) {
     const settings = getSettings().filter;
@@ -547,18 +549,19 @@ ${handle}`.toLowerCase();
     }
     return false;
   }
-  function walkTweets(node, out) {
+  function walkTweets(node, out, promotedCtx = false) {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) {
-      for (const item of node) walkTweets(item, out);
+      for (const item of node) walkTweets(item, out, promotedCtx);
       return;
     }
     const obj = node;
-    if (obj.__typename === "Tweet" && obj.legacy) {
-      out.push(obj);
+    const ctx = promotedCtx || typeof obj.entryId === "string" && /^promoted/i.test(obj.entryId) || Boolean(obj.promotedMetadata || obj.promoted_metadata);
+    if (obj.__typename === "Tweet" && (obj.legacy || obj.rest_id)) {
+      out.push(ctx && !isPromoted(obj) ? { ...obj, promotedMetadata: true } : obj);
       return;
     }
-    for (const value of Object.values(obj)) walkTweets(value, out);
+    for (const value of Object.values(obj)) walkTweets(value, out, ctx);
   }
   function harvestPayload(payload) {
     if (!getSettings().enabled) return;
@@ -1846,6 +1849,16 @@ ${handle}`.toLowerCase();
        max-width + overflow clip keeps carousel tracks / grid cells
        inside the centre column instead of spilling under the right
        column (live: second photo overflowed, shell 941x800). */
+    /* Inline-px frames (narrow/portrait, shrink-to-fit wrapper):
+       scale the definite inline width, never a column percentage
+       (indefinite containing block -> 0 width blank). Height from
+       the inline aspect ratio; max-height cap still applies. */
+    .omx-media-frame.omx-inline-frame:not(.omx-multi-photo) {
+      width: min(calc(var(--omx-image-scale, 0.5) * var(--omx-frame-w)), var(--omx-frame-w)) !important;
+      max-width: none !important;
+      height: auto !important;
+      aspect-ratio: var(--omx-frame-ratio, auto) !important;
+    }
     .omx-media-frame.omx-multi-photo,
     .omx-media-shell.omx-multi-photo {
       width: 100% !important;
@@ -2672,7 +2685,8 @@ ${handle}`.toLowerCase();
     return out;
   }
   var VIDEO_POSTER_ALT_RE = /嵌入式视频|嵌入式影片|embedded video|埋め込み動画|삽입된 동영상|video insertado|vídeo incorporado|vidéo intégrée|eingebettetes video|video incorporato|встроенное видео|فيديو مضمّن|gömülü video/i;
-  var PLAY_LABEL_RE = /播放此视频|播放视频|播放影片|play video|動画を再生|동영상 재생|reproducir video|reproduzir vídeo|lire la vidéo|video abspielen|riproduci video|воспроизвести видео|تشغيل الفيديو|videoyu oynat/i;
+  var PLAY_LABEL_RE = /播放此视频|播放视频|播放影片|play video|動画を再生|동영상 재생|reproducir video|reproduzir vídeo|lire la vidéo|video abspielen|riproduci video|воспроизвести видео|تشغيل الفيديو|videoyu oynat|^\s*(播放|play)\s*$/i;
+  var DURATION_RE = /^\d{1,2}:\d{2}(:\d{2})?$/;
   function isVideoPoster(img) {
     const src = img.src || img.getAttribute("src") || "";
     if (/pbs\.twimg\.com\/(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(src)) {
@@ -2680,14 +2694,40 @@ ${handle}`.toLowerCase();
     }
     return VIDEO_POSTER_ALT_RE.test(img.getAttribute("alt") || "");
   }
+  function isLikelyVideoPoster(img) {
+    if (isVideoPoster(img)) return true;
+    const article = img.closest(ARTICLE_SELECTOR);
+    for (let el = img.parentElement; el && el !== article; el = el.parentElement) {
+      if (el.querySelector(POST_TEXT_SELECTOR) || el.querySelector(".x-engagement-button")) break;
+      const imgs = Array.from(el.querySelectorAll("img")).filter(isPostImage);
+      if (imgs.length > 1) break;
+      if (el.querySelector("video")) return true;
+      for (const n of el.querySelectorAll("[aria-label]")) {
+        if (PLAY_LABEL_RE.test(n.getAttribute("aria-label") || "")) return true;
+      }
+      for (const n of el.querySelectorAll("span, div")) {
+        if (n.children.length === 0 && DURATION_RE.test((n.textContent || "").trim())) return true;
+      }
+    }
+    return false;
+  }
   function isVideoTarget(target) {
     if (target.closest("video")) return true;
     const labelled = target.closest("[aria-label]");
     if (labelled && PLAY_LABEL_RE.test(labelled.getAttribute("aria-label") || "")) return true;
     const img = target.closest("img");
-    if (img && isVideoPoster(img)) return true;
-    if (img && isPostImage(img)) return false;
+    if (img && isLikelyVideoPoster(img)) return true;
     const frame = target.closest(".omx-media-frame, .omx-media-shell");
+    if (frame && !frame.classList.contains("omx-multi-photo")) {
+      if (frame.querySelector("video")) return true;
+      for (const el of frame.querySelectorAll("[aria-label]")) {
+        if (PLAY_LABEL_RE.test(el.getAttribute("aria-label") || "")) return true;
+      }
+      for (const el of frame.querySelectorAll("img")) {
+        if (isVideoPoster(el)) return true;
+      }
+    }
+    if (img && isPostImage(img)) return false;
     if (frame && frame.querySelector("video")) return true;
     return false;
   }
@@ -2861,7 +2901,8 @@ ${handle}`.toLowerCase();
     "إعلان",
     "Sponsorlu"
   ];
-  var PROMOTED_ATTRIBUTION_RE = /^(promoted|sponsored)\s+by\s+\S|由\s*\S+\s*(推广|推廣|赞助|贊助)$|^(广告|廣告|推广|推廣)\s*[·•|]/i;
+  var PROMOTED_ATTRIBUTION_RE = /^(promoted|sponsored)\s+by\s+\S|由\s*.{1,40}?\s*(推广|推廣|赞助|贊助)$/i;
+  var normLabel = (s) => s.replace(/[​-‍﻿]/g, "").replace(/\s+/g, " ").replace(/^[·•|]\s*|\s*[·•|]$/g, "").trim();
   var FILTERED_IDS = /* @__PURE__ */ new Map();
   var HIDDEN_CELLS = /* @__PURE__ */ new Map();
   var hiddenStats = {};
@@ -2980,7 +3021,7 @@ ${handle}`.toLowerCase();
     const social = article.querySelector('[data-testid="socialContext"]');
     if (social) {
       const socialText = (social.innerText || social.textContent || "").trim();
-      if (PROMOTED_LABELS.includes(socialText) || PROMOTED_ATTRIBUTION_RE.test(socialText)) {
+      if (PROMOTED_LABELS.includes(normLabel(socialText)) || PROMOTED_ATTRIBUTION_RE.test(socialText)) {
         return true;
       }
     }
@@ -2994,7 +3035,7 @@ ${handle}`.toLowerCase();
     for (const el of article.querySelectorAll("[aria-label]")) {
       if (inVideoRegion(el)) continue;
       const label = (el.getAttribute("aria-label") || "").trim();
-      if (PROMOTED_LABELS.includes(label)) return true;
+      if (PROMOTED_LABELS.includes(normLabel(label))) return true;
       if (el === article && PROMOTED_ATTRIBUTION_RE.test(label)) return true;
     }
     const bodyTexts = Array.from(article.querySelectorAll(POST_TEXT_SELECTOR));
@@ -3012,7 +3053,7 @@ ${handle}`.toLowerCase();
     const actionBar = actionBarOf(article);
     const candidates = article.querySelectorAll("span, div, a");
     for (const el of candidates) {
-      if (el.children.length !== 0) continue;
+      if (el.children.length !== 0 && ![...el.children].every((c) => c.tagName === "svg" || c.tagName === "SVG")) continue;
       if (inVideoRegion(el)) continue;
       if (mainBody && mainBody.contains(el)) continue;
       if (el.closest('[data-testid="User-Name"]')) continue;
@@ -3030,7 +3071,7 @@ ${handle}`.toLowerCase();
       }
       const text = (el.innerText || el.textContent || "").trim();
       if (!text || text.length > 40) continue;
-      if (PROMOTED_LABELS.includes(text)) return true;
+      if (PROMOTED_LABELS.includes(normLabel(text))) return true;
       if (PROMOTED_ATTRIBUTION_RE.test(text)) return true;
     }
     return false;
@@ -5052,6 +5093,7 @@ ${handle}`.toLowerCase();
   var MULTI_CLASS = "omx-multi-photo";
   var CAP_CLASS = "omx-media-cap";
   var SHELL_CLASS = "omx-media-shell";
+  var INLINE_CLASS = "omx-inline-frame";
   var CARD_IMAGE_SELECTOR = 'img[src*="pbs.twimg.com/card_img/"]';
   var ARTICLE_COVER_SELECTOR = [
     '[data-testid="article-cover-image"]',
@@ -5198,7 +5240,7 @@ ${handle}`.toLowerCase();
         }
       }
       for (const el of document.querySelectorAll(
-        `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}`
+        `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}`
       )) {
         try {
           if (el.closest(".omx-tweet-popup")) continue;
@@ -5208,12 +5250,32 @@ ${handle}`.toLowerCase();
           }
           if (!caps.has(el)) el.classList.remove(CAP_CLASS);
           if (!shells.has(el)) el.classList.remove(SHELL_CLASS);
+          if (!frames.has(el)) {
+            el.classList.remove(INLINE_CLASS);
+            el.style.removeProperty("--omx-frame-w");
+            el.style.removeProperty("--omx-frame-ratio");
+          }
         } catch {
         }
       }
       for (const [frame, isMulti] of frames) {
         try {
           if (!frame.classList.contains(FRAME_CLASS)) frame.classList.add(FRAME_CLASS);
+          const iw = parseFloat(frame.style.width);
+          const ih = parseFloat(frame.style.height);
+          if (!isMulti && frame.style.width.endsWith("px") && iw > 0) {
+            frame.classList.add(INLINE_CLASS);
+            if (frame.style.getPropertyValue("--omx-frame-w") !== `${iw}px`) frame.style.setProperty("--omx-frame-w", `${iw}px`);
+            if (frame.style.height.endsWith("px") && ih > 0) {
+              if (frame.style.getPropertyValue("--omx-frame-ratio") !== `${iw} / ${ih}`) frame.style.setProperty("--omx-frame-ratio", `${iw} / ${ih}`);
+            } else {
+              frame.style.removeProperty("--omx-frame-ratio");
+            }
+          } else {
+            frame.classList.remove(INLINE_CLASS);
+            frame.style.removeProperty("--omx-frame-w");
+            frame.style.removeProperty("--omx-frame-ratio");
+          }
           if (isMulti && !frame.classList.contains(MULTI_CLASS)) {
             frame.classList.add(MULTI_CLASS);
           } else if (!isMulti && frame.classList.contains(MULTI_CLASS)) {
@@ -5277,7 +5339,12 @@ ${handle}`.toLowerCase();
       classifyMediaFrames();
     }, 400);
     const observer2 = new MutationObserver(refresh);
-    observer2.observe(document.documentElement, { childList: true, subtree: true });
+    observer2.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["style", "src"]
+    });
     onSettingsChange((settings) => {
       applyLayout(settings.layout);
       if (settings.layout.enabled || settings.reading.focusMode) markLayoutRoot();
@@ -8520,6 +8587,50 @@ ${handle}`.toLowerCase();
     }
     return null;
   }
+  async function fetchPlaceholderQueryId() {
+    if (typeof GM_xmlhttpRequest === "function") {
+      return new Promise((resolve) => {
+        let settled = false;
+        const settle = (v) => {
+          if (!settled) {
+            settled = true;
+            resolve(v);
+          }
+        };
+        const timer = setTimeout(() => settle(null), 8e3);
+        try {
+          GM_xmlhttpRequest({
+            method: "GET",
+            url: PLACEHOLDER_URL,
+            timeout: 8e3,
+            onload: (res) => {
+              clearTimeout(timer);
+              try {
+                if (res.status < 200 || res.status >= 300) return settle(null);
+                const json = JSON.parse(res.responseText || "");
+                const qid = json?.TweetDetail?.queryId || "";
+                settle(/^[A-Za-z0-9_-]{8,}$/.test(qid) ? qid : null);
+              } catch {
+                settle(null);
+              }
+            },
+            onerror: () => {
+              clearTimeout(timer);
+              settle(null);
+            },
+            ontimeout: () => {
+              clearTimeout(timer);
+              settle(null);
+            }
+          });
+        } catch {
+          clearTimeout(timer);
+          settle(null);
+        }
+      });
+    }
+    return null;
+  }
   async function discoverTweetDetail(tweetId, excludeQueryIds = /* @__PURE__ */ new Set()) {
     if (cachedOp && !excludeQueryIds.has(cachedOp.queryId)) return cachedOp;
     if (ssrOpCache && excludeQueryIds.has(ssrOpCache.queryId)) ssrOpCache = null;
@@ -8544,9 +8655,7 @@ ${handle}`.toLowerCase();
     }
     if (!placeholderOpCache) {
       try {
-        const res = await fetchWithTimeout(PLACEHOLDER_URL);
-        const json = await res.json();
-        const qid = json?.TweetDetail?.queryId;
+        const qid = await fetchPlaceholderQueryId();
         if (qid) {
           placeholderOpCache = {
             queryId: qid,

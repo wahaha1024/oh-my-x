@@ -105,6 +105,14 @@ ${post(305, `<div class="flex flex-col">
     <div>Article excerpt text below the title.</div>
   </div>
 </div>`)}
+${post(307, `<div style="display:flex;flex-direction:column">
+  <div style="align-self:flex-start;max-width:501px">
+    <div class="portrait-frame relative overflow-hidden" style="width:501px;height:510px;border:1px solid #333">
+      <img class="portrait-img absolute inset-0 w-full h-full" alt=""
+        src="https://pbs.twimg.com/media/portrait.jpg">
+    </div>
+  </div>
+</div>`)}
 <ul style="margin:0;padding:0">
 <li class="tall-cell" style="list-style:none;height:1100px">
   <div role="article" style="height:100%"><article role="none" style="display:flex;gap:12px;height:100%">
@@ -175,6 +183,7 @@ ${post(305, `<div class="flex flex-col">
       articleFrames: document.querySelectorAll('.article-card .omx-media-frame').length,
       cardIsFrame: document.querySelector('.article-card').classList.contains('omx-media-frame'),
       mainRight: Math.round(document.querySelector('main').getBoundingClientRect().right),
+      portraitFrame: frameOf('.portrait-img'), portraitImg: box('.portrait-img'),
       tallCellH: Math.round(document.querySelector('.tall-cell').getBoundingClientRect().height),
       tallGap: Math.round(document.querySelector('.tall-bar').getBoundingClientRect().top -
         document.querySelector('.tall-text').getBoundingClientRect().bottom),
@@ -244,6 +253,13 @@ test('media geometry: frames render at scaled width, shells height-capped', asyn
   assert.equal(r.articleFrames, 1, 'exactly one frame inside article card');
   assert.ok(Math.abs(r.articleCover.w - 470) <= 3, `article cover width ~470, got ${r.articleCover.w}`);
   assert.ok(r.articleCard.w >= 935, `article card stays full width, got ${r.articleCard.w}`);
+
+  // Portrait inline-px frame in shrink-to-fit wrapper: % width
+  // resolved 0 (0x456 blank live Mac). Scaled px: 501*0.5=250.
+  assert.ok(r.portraitFrame.w > 200, `portrait frame non-zero, got ${r.portraitFrame.w}`);
+  assert.ok(Math.abs(r.portraitFrame.w - 250) <= 3, `portrait frame ~250, got ${r.portraitFrame.w}`);
+  assert.ok(r.portraitFrame.h > 100, `portrait frame height, got ${r.portraitFrame.h}`);
+  assert.ok(r.portraitImg.w > 100 && r.portraitImg.h > 100, 'portrait img renders');
 
   // Stale virtual-list cell height (1100px) must not stretch the
   // post: text-to-action-bar gap stays small, cell collapses to

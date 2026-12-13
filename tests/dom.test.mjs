@@ -32,6 +32,13 @@ function makeDom(bodyHtml, seedSettings) {
     return style;
   };
   window.GM_registerMenuCommand = () => {};
+  // placeholder.json must go via GM (page fetch is CSP-blocked on X)
+  window.GM_xmlhttpRequest = (d) => {
+    if (String(d.url).includes('placeholder.json')) {
+      d.onload?.({ status: 200, responseText: JSON.stringify({ TweetDetail: { queryId: 'qid12345' } }) });
+    } else d.onerror?.(new Error('unexpected GM ' + d.url));
+    return { abort() {} };
+  };
   window.GM_info = { script: { version: '0.1.0' } };
   window.unsafeWindow = window;
   window.matchMedia = () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} });
@@ -486,9 +493,7 @@ test('popup quoted article card falls back to TweetDetail quoted_status', async 
     if (u.includes('/i/web/status/')) {
       return { ok: false, status: 404, text: async () => '' };
     }
-    if (u.includes('placeholder.json')) {
-      return { ok: true, json: async () => ({ TweetDetail: { queryId: 'qid123' } }) };
-    }
+    if (u.includes('placeholder.json')) throw new Error('CSP blocked placeholder fetch');
     if (u.includes('/graphql/')) {
       return {
         ok: true,
@@ -653,9 +658,7 @@ async function openPopupWithFetch(graphqlHandler) {
   window.fetch = async (url) => {
     const u = String(url);
     if (u.includes('/i/web/status/')) return { ok: false, status: 404, text: async () => '' };
-    if (u.includes('placeholder.json')) {
-      return { ok: true, json: async () => ({ TweetDetail: { queryId: 'qid123' } }) };
-    }
+    if (u.includes('placeholder.json')) throw new Error('CSP blocked placeholder fetch');
     if (u.includes('/graphql/')) {
       graphqlUrls.push(u);
       const payload = graphqlHandler(u, graphqlUrls.length);
@@ -736,7 +739,7 @@ test('comments: GraphQL error retries next queryId source, not empty', async () 
     tweetEntry('333', tweetResult('333', 'carol', 'recovered reply')),
   ]);
   const { popup, graphqlUrls } = await openPopupWithFetch((url) =>
-    url.includes('/qid123/')
+    url.includes('/qid12345/')
       ? { errors: [{ message: 'stale query' }], data: null }
       : good,
   );
@@ -952,6 +955,10 @@ test('promoted: label with timestamp and deep label hide, body mention stays', a
       <a href="/grok/status/302"><time>3h</time></a>`, 'ask anything')}
     ${post(303, `<a href="/alice"><span>Alice</span></a>
       <a href="/alice/status/303"><time>1h</time></a>`, '这条不是广告，只是聊聊广告行业')}
+    ${post(304, `<a href="/xbusiness"><span>X Business</span></a>
+      <a href="/xbusiness/status/304"><time>1h</time></a><span>· 广告</span>`, 'grow your business')}
+    ${post(305, `<a href="/xbusiness"><span>X Business</span></a>
+      <a href="/xbusiness/status/305"><time>1h</time></a><span><svg></svg>广告</span>`, 'grow more')}
   </ul></main>`);
   const { window } = dom;
   // Deep label: pad the Grok post with many leaves before the label
@@ -972,6 +979,8 @@ test('promoted: label with timestamp and deep label hide, body mention stays', a
   assert.equal(items[0].style.display, 'none', 'promoted with timestamp should hide');
   assert.equal(items[1].style.display, 'none', 'promoted with deep label should hide');
   assert.notEqual(items[2].style.display, 'none', 'body mention must stay visible');
+  assert.equal(items[3].style.display, 'none', 'separator-prefixed label should hide');
+  assert.equal(items[4].style.display, 'none', 'icon+label leaf should hide');
 });
 
 test('image click opens lightbox only, not popup', async () => {
@@ -1013,7 +1022,7 @@ test('video play click passes through and post survives poster->video swap', asy
       <div class="flex flex-col">
         <div class="video-shell group relative w-full overflow-hidden rounded-md">
           <div class="relative overflow-hidden w-full">
-            <img class="poster" alt="嵌入式视频" src="https://pbs.twimg.com/media/poster401.jpg">
+            <img class="poster" alt="" src="https://pbs.twimg.com/media/poster401.jpg">
             <button class="play" aria-label="播放此视频"><svg></svg></button>
             <span class="duration">0:42</span>
           </div>

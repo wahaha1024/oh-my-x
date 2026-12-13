@@ -164,7 +164,8 @@ export function postImagesOf(article: Element): HTMLImageElement[] {
 const VIDEO_POSTER_ALT_RE =
   /嵌入式视频|嵌入式影片|embedded video|埋め込み動画|삽입된 동영상|video insertado|vídeo incorporado|vidéo intégrée|eingebettetes video|video incorporato|встроенное видео|فيديو مضمّن|gömülü video/i;
 const PLAY_LABEL_RE =
-  /播放此视频|播放视频|播放影片|play video|動画を再生|동영상 재생|reproducir video|reproduzir vídeo|lire la vidéo|video abspielen|riproduci video|воспроизвести видео|تشغيل الفيديو|videoyu oynat/i;
+  /播放此视频|播放视频|播放影片|play video|動画を再生|동영상 재생|reproducir video|reproduzir vídeo|lire la vidéo|video abspielen|riproduci video|воспроизвести видео|تشغيل الفيديو|videoyu oynat|^\s*(播放|play)\s*$/i;
+const DURATION_RE = /^\d{1,2}:\d{2}(:\d{2})?$/;
 
 /** Lazy video poster <img> (no <video> exists until play is clicked). */
 export function isVideoPoster(img: Element): boolean {
@@ -183,17 +184,50 @@ export function isVideoPoster(img: Element): boolean {
  * (live 2026-12-12: clicking play made the whole post vanish, no
  * player, no lightbox, no popup).
  */
+/** Contextual poster: sole post-image in a container holding a
+ *  player / play control / duration badge (ad posters are plain
+ *  /media/ imgs). Stops at >1 post-images: carousel photo stays photo. */
+export function isLikelyVideoPoster(img: Element): boolean {
+  if (isVideoPoster(img)) return true;
+  const article = img.closest(ARTICLE_SELECTOR);
+  for (let el = img.parentElement; el && el !== article; el = el.parentElement) {
+    if (el.querySelector(POST_TEXT_SELECTOR) || el.querySelector('.x-engagement-button')) break;
+    const imgs = Array.from(el.querySelectorAll('img')).filter(isPostImage);
+    if (imgs.length > 1) break;
+    if (el.querySelector('video')) return true;
+    for (const n of el.querySelectorAll('[aria-label]')) {
+      if (PLAY_LABEL_RE.test(n.getAttribute('aria-label') || '')) return true;
+    }
+    for (const n of el.querySelectorAll('span, div')) {
+      if (n.children.length === 0 && DURATION_RE.test((n.textContent || '').trim())) return true;
+    }
+  }
+  return false;
+}
+
 export function isVideoTarget(target: Element): boolean {
   if (target.closest('video')) return true;
   const labelled = target.closest('[aria-label]');
   if (labelled && PLAY_LABEL_RE.test(labelled.getAttribute('aria-label') || '')) return true;
   const img = target.closest('img');
-  if (img && isVideoPoster(img)) return true;
-  // Overlay/badge inside a frame that holds a player or poster.
-  // But a photo sharing a carousel frame with a video is still a
-  // photo click, not a video click.
-  if (img && isPostImage(img)) return false;
+  if (img && isLikelyVideoPoster(img)) return true;
   const frame = target.closest('.omx-media-frame, .omx-media-shell');
+  // Ad/lazy posters can be plain /media/ images with no poster alt
+  // and no <video> yet (real-X 2026-12-13: click opened lightbox
+  // with the cover, video never played). A play-labelled control
+  // or poster inside the same frame marks it as video. Multi-photo
+  // frames excluded: a photo slide sharing a carousel with a video
+  // slide is still a photo click.
+  if (frame && !frame.classList.contains('omx-multi-photo')) {
+    if (frame.querySelector('video')) return true;
+    for (const el of frame.querySelectorAll('[aria-label]')) {
+      if (PLAY_LABEL_RE.test(el.getAttribute('aria-label') || '')) return true;
+    }
+    for (const el of frame.querySelectorAll('img')) {
+      if (isVideoPoster(el)) return true;
+    }
+  }
+  if (img && isPostImage(img)) return false;
   if (frame && frame.querySelector('video')) return true;
   return false;
 }

@@ -95,7 +95,15 @@ export function startLayout(): void {
     classifyMediaFrames();
   }, 400);
   const observer = new MutationObserver(refresh);
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  // Virtual-list recycling often reuses a cell changing only
+  // style/src attributes (no childList mutation): without these,
+  // a recycled frame keeps stale tags/inline vars and can render
+  // zero-size after scroll (real-X 2026-12-13). class excluded:
+  // our own tagging would retrigger the observer forever.
+  observer.observe(document.documentElement, {
+    childList: true, subtree: true, attributes: true,
+    attributeFilter: ['style', 'src'],
+  });
 
   onSettingsChange((settings) => {
     applyLayout(settings.layout);

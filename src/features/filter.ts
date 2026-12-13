@@ -22,7 +22,10 @@ const PROMOTED_LABELS = [
 ];
 // "由 X 推广" / "Promoted by X" style attribution leaves.
 const PROMOTED_ATTRIBUTION_RE =
-  /^(promoted|sponsored)\s+by\s+\S|由\s*\S+\s*(推广|推廣|赞助|贊助)$|^(广告|廣告|推广|推廣)\s*[·•|]/i;
+  /^(promoted|sponsored)\s+by\s+\S|由\s*.{1,40}?\s*(推广|推廣|赞助|贊助)$/i;
+const normLabel = (s: string): string =>
+  s.replace(/[​-‍﻿]/g, '').replace(/\s+/g, ' ')
+    .replace(/^[·•|]\s*|\s*[·•|]$/g, '').trim();
 const FILTERED_IDS = new Map<string, string>();
 // cell -> tweet id it was hidden for. X recycles DOM nodes in the
 // virtual timeline: a node hidden for post A can be reused for
@@ -216,7 +219,7 @@ function isPromotedCell(article: Element): boolean {
   const social = article.querySelector<HTMLElement>('[data-testid="socialContext"]');
   if (social) {
     const socialText = (social.innerText || social.textContent || '').trim();
-    if (PROMOTED_LABELS.includes(socialText) || PROMOTED_ATTRIBUTION_RE.test(socialText)) {
+    if (PROMOTED_LABELS.includes(normLabel(socialText)) || PROMOTED_ATTRIBUTION_RE.test(socialText)) {
       return true;
     }
   }
@@ -231,7 +234,7 @@ function isPromotedCell(article: Element): boolean {
   for (const el of article.querySelectorAll<HTMLElement>('[aria-label]')) {
     if (inVideoRegion(el)) continue;
     const label = (el.getAttribute('aria-label') || '').trim();
-    if (PROMOTED_LABELS.includes(label)) return true;
+    if (PROMOTED_LABELS.includes(normLabel(label))) return true;
     if (el === article && PROMOTED_ATTRIBUTION_RE.test(label)) return true;
   }
   const bodyTexts = Array.from(article.querySelectorAll(POST_TEXT_SELECTOR));
@@ -253,7 +256,8 @@ function isPromotedCell(article: Element): boolean {
 
   const candidates = article.querySelectorAll<HTMLElement>('span, div, a');
   for (const el of candidates) {
-    if (el.children.length !== 0) continue;
+    // Label leaf may carry an icon/svg child beside the text.
+    if (el.children.length !== 0 && ![...el.children].every((c) => c.tagName === 'svg' || c.tagName === 'SVG')) continue;
     if (inVideoRegion(el)) continue;
     if (mainBody && mainBody.contains(el)) continue;
     // Author nickname leaf exactly "广告"/"Promoted" is a name,
@@ -277,7 +281,7 @@ function isPromotedCell(article: Element): boolean {
     }
     const text = (el.innerText || el.textContent || '').trim();
     if (!text || text.length > 40) continue;
-    if (PROMOTED_LABELS.includes(text)) return true;
+    if (PROMOTED_LABELS.includes(normLabel(text))) return true;
     if (PROMOTED_ATTRIBUTION_RE.test(text)) return true;
   }
   return false;

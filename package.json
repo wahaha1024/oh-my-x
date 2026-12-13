@@ -1,9 +1,9 @@
 {
   "name": "oh-my-x",
-  "version": "0.9.30",
+  "version": "0.9.31",
   "private": true,
   "type": "module",
-  "description": "Oh My X — a personal X (Twitter) userscript: local post history, filtering, media download, screenshots, and layout tuning.",
+  "description": "Oh My X \u2014 a personal X (Twitter) userscript: local post history, filtering, media download, screenshots, and layout tuning.",
   "scripts": {
     "build": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",

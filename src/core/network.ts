@@ -111,8 +111,14 @@ function userCreatedAtOf(result: unknown): number {
 }
 
 function isPromoted(result: unknown): boolean {
-  const obj = result as { promoted_metadata?: unknown; legacy?: { promoted_metadata?: unknown } };
-  return Boolean(obj?.promoted_metadata || obj?.legacy?.promoted_metadata);
+  const obj = result as {
+    promoted_metadata?: unknown; promotedMetadata?: unknown;
+    legacy?: { promoted_metadata?: unknown; promotedMetadata?: unknown };
+  };
+  return Boolean(
+    obj?.promoted_metadata || obj?.promotedMetadata ||
+    obj?.legacy?.promoted_metadata || obj?.legacy?.promotedMetadata,
+  );
 }
 
 /** Score an adult-spam candidate. Returns a reason string when it should be hidden. */
@@ -158,18 +164,25 @@ export function matchesCustomBlock(text: string, handle: string): boolean {
 }
 
 /** Recursively walk an X GraphQL payload and collect tweet result objects. */
-function walkTweets(node: unknown, out: unknown[]): void {
+function walkTweets(node: unknown, out: unknown[], promotedCtx = false): void {
   if (!node || typeof node !== 'object') return;
   if (Array.isArray(node)) {
-    for (const item of node) walkTweets(item, out);
+    for (const item of node) walkTweets(item, out, promotedCtx);
     return;
   }
   const obj = node as Record<string, unknown>;
-  if (obj.__typename === 'Tweet' && obj.legacy) {
-    out.push(obj);
+  // Entry/wrapper-level promoted markers (entryId promoted-…,
+  // promotedMetadata) apply to the tweet inside; quoted inners
+  // don't inherit because collection stops at the outer tweet.
+  const ctx =
+    promotedCtx ||
+    (typeof obj.entryId === 'string' && /^promoted/i.test(obj.entryId)) ||
+    Boolean(obj.promotedMetadata || obj.promoted_metadata);
+  if (obj.__typename === 'Tweet' && (obj.legacy || obj.rest_id)) {
+    out.push(ctx && !isPromoted(obj) ? { ...obj, promotedMetadata: true } : obj);
     return;
   }
-  for (const value of Object.values(obj)) walkTweets(value, out);
+  for (const value of Object.values(obj)) walkTweets(value, out, ctx);
 }
 
 function harvestPayload(payload: unknown): void {

@@ -1305,6 +1305,16 @@ export function applyLayout(layout: LayoutSettings): void {
        max-width + overflow clip keeps carousel tracks / grid cells
        inside the centre column instead of spilling under the right
        column (live: second photo overflowed, shell 941x800). */
+    /* Inline-px frames (narrow/portrait, shrink-to-fit wrapper):
+       scale the definite inline width, never a column percentage
+       (indefinite containing block -> 0 width blank). Height from
+       the inline aspect ratio; max-height cap still applies. */
+    .omx-media-frame.omx-inline-frame:not(.omx-multi-photo) {
+      width: min(calc(var(--omx-image-scale, 0.5) * var(--omx-frame-w)), var(--omx-frame-w)) !important;
+      max-width: none !important;
+      height: auto !important;
+      aspect-ratio: var(--omx-frame-ratio, auto) !important;
+    }
     .omx-media-frame.omx-multi-photo,
     .omx-media-shell.omx-multi-photo {
       width: 100% !important;

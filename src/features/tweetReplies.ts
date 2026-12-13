@@ -288,6 +288,38 @@ function extractOperationFromHtml(html: string): OperationRecord | null {
   return null;
 }
 
+// X's CSP blocks page fetch() to raw.githubusercontent.com (real-X
+// 2026-12-13), so the placeholder registry must go through
+// GM_xmlhttpRequest (grant + @connect already declared), which is
+// not subject to page CSP. Plain fetch only as no-GM fallback.
+async function fetchPlaceholderQueryId(): Promise<string | null> {
+  if (typeof GM_xmlhttpRequest === 'function') {
+    return new Promise((resolve) => {
+      let settled = false;
+      const settle = (v: string | null) => { if (!settled) { settled = true; resolve(v); } };
+      const timer = setTimeout(() => settle(null), 8000);
+      try {
+        GM_xmlhttpRequest({
+          method: 'GET', url: PLACEHOLDER_URL, timeout: 8000,
+          onload: (res) => {
+            clearTimeout(timer);
+            try {
+              if (res.status < 200 || res.status >= 300) return settle(null);
+              const json = JSON.parse(res.responseText || '') as { TweetDetail?: { queryId?: string } };
+              const qid = json?.TweetDetail?.queryId || '';
+              settle(/^[A-Za-z0-9_-]{8,}$/.test(qid) ? qid : null);
+            } catch { settle(null); }
+          },
+          onerror: () => { clearTimeout(timer); settle(null); },
+          ontimeout: () => { clearTimeout(timer); settle(null); },
+        });
+      } catch { clearTimeout(timer); settle(null); }
+    });
+  }
+  // No GM: plain fetch would only re-hit X's CSP; skip to hardcoded.
+  return null;
+}
+
 async function discoverTweetDetail(
   tweetId: string,
   excludeQueryIds: ReadonlySet<string> = new Set(),
@@ -321,11 +353,7 @@ async function discoverTweetDetail(
   // Secondary: community queryId registry (public GitHub raw file).
   if (!placeholderOpCache) {
     try {
-      const res = await fetchWithTimeout(PLACEHOLDER_URL);
-      const json = (await res.json()) as {
-        TweetDetail?: { queryId?: string };
-      };
-      const qid = json?.TweetDetail?.queryId;
+      const qid = await fetchPlaceholderQueryId();
       if (qid) {
         placeholderOpCache = {
           queryId: qid,

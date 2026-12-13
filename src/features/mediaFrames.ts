@@ -56,6 +56,7 @@ const FRAME_CLASS = 'omx-media-frame';
 const MULTI_CLASS = 'omx-multi-photo';
 const CAP_CLASS = 'omx-media-cap';
 const SHELL_CLASS = 'omx-media-shell';
+const INLINE_CLASS = 'omx-inline-frame';
 
 // Link-card thumbnails and article covers are not post photos
 // (card_img, not /media/), so postImagesOf misses them; their
@@ -335,7 +336,7 @@ export function classifyMediaFrames(): void {
     // Drop stale tags outside the popup clone (whose copied tags
     // are intentional and not part of this classification pass).
     for (const el of document.querySelectorAll<HTMLElement>(
-      `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}`,
+      `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}`,
     )) {
       try {
         if (el.closest('.omx-tweet-popup')) continue;
@@ -345,6 +346,11 @@ export function classifyMediaFrames(): void {
         }
         if (!caps.has(el)) el.classList.remove(CAP_CLASS);
         if (!shells.has(el)) el.classList.remove(SHELL_CLASS);
+        if (!frames.has(el)) {
+          el.classList.remove(INLINE_CLASS);
+          el.style.removeProperty('--omx-frame-w');
+          el.style.removeProperty('--omx-frame-ratio');
+        }
       } catch {
         /* best effort per element */
       }
@@ -352,6 +358,27 @@ export function classifyMediaFrames(): void {
     for (const [frame, isMulti] of frames) {
       try {
         if (!frame.classList.contains(FRAME_CLASS)) frame.classList.add(FRAME_CLASS);
+        // X sometimes sizes a narrow/portrait frame with inline px
+        // width/height inside a shrink-to-fit wrapper (align-self:
+        // flow-start + inline max-width, live Mac 2026-12-13). A
+        // percentage width against that indefinite containing block
+        // resolves to 0 -> 0x456 blank. Tag it and let CSS scale
+        // the definite px width instead of the column percentage.
+        const iw = parseFloat(frame.style.width);
+        const ih = parseFloat(frame.style.height);
+        if (!isMulti && frame.style.width.endsWith('px') && iw > 0) {
+          frame.classList.add(INLINE_CLASS);
+          if (frame.style.getPropertyValue('--omx-frame-w') !== `${iw}px`) frame.style.setProperty('--omx-frame-w', `${iw}px`);
+          if (frame.style.height.endsWith('px') && ih > 0) {
+            if (frame.style.getPropertyValue('--omx-frame-ratio') !== `${iw} / ${ih}`) frame.style.setProperty('--omx-frame-ratio', `${iw} / ${ih}`);
+          } else {
+            frame.style.removeProperty('--omx-frame-ratio');
+          }
+        } else {
+          frame.classList.remove(INLINE_CLASS);
+          frame.style.removeProperty('--omx-frame-w');
+          frame.style.removeProperty('--omx-frame-ratio');
+        }
         if (isMulti && !frame.classList.contains(MULTI_CLASS)) {
           frame.classList.add(MULTI_CLASS);
         } else if (!isMulti && frame.classList.contains(MULTI_CLASS)) {

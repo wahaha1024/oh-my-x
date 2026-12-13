@@ -1,4 +1,4 @@
-import { getSettings, patchSection, updateSettings } from '../core/config';
+import { exportSettings, getSettings, importSettings, patchSection, updateSettings } from '../core/config';
 import { t } from '../core/i18n';
 import { applyLayout, applyReading } from '../core/styles';
 import { toast } from '../ui/overlay';
@@ -8,6 +8,8 @@ export interface OmxDebugHandle {
   getSettings: typeof getSettings;
   updateSettings: typeof updateSettings;
   patchSection: typeof patchSection;
+  importSettings: typeof importSettings;
+  exportSettings: typeof exportSettings;
   applyLayout: () => void;
   applyReading: () => void;
   toast: typeof toast;
@@ -37,6 +39,8 @@ function exposeDebugHandle(): void {
       getSettings,
       updateSettings,
       patchSection,
+      importSettings,
+      exportSettings,
       applyLayout: () => applyLayout(getSettings().layout),
       applyReading: () => applyReading(getSettings().reading, getSettings().layout),
       toast,

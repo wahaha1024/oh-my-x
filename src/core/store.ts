@@ -188,7 +188,7 @@ export async function importAll(json: string): Promise<number> {
             note: existing.note || p.note,
             readLater: existing.readLater || p.readLater,
           }
-        : p,
+        : { ...p, capturedAt: Date.now() },
     );
     n += 1;
   }

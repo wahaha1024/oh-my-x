@@ -1,3 +1,4 @@
+declare const GM_addValueChangeListener: ((key: string, fn: (key: string, oldValue: unknown, newValue: unknown, remote: boolean) => void) => number) | undefined;
 declare const GM_addStyle: ((css: string) => HTMLStyleElement) | undefined;
 declare const GM_deleteValue: ((key: string) => void) | undefined;
 declare const GM_download:

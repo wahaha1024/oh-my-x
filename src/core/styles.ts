@@ -343,7 +343,9 @@ const BASE_CSS = `
 .omx-tp-modal {
   width: 50vw;
   max-width: 92vw;
-  height: 75vh;
+  /* Height follows content up to 75vh: a fixed 75vh left a huge
+     dead blank under short posts / while comments load. */
+  height: auto;
   max-height: 75vh;
   display: flex;
   flex-direction: column;
@@ -398,6 +400,17 @@ const BASE_CSS = `
 }
 .omx-tp-close:hover { opacity: 1; }
 .omx-tp-body { overflow-y: auto; flex: 1; min-height: 0; }
+/* The cloned post must size to its content: X's article carries
+   height:100% of its virtual-list cell, and in the popup that
+   resolves against the body height, stretching the thread
+   connector and pushing the action bar + comments below the fold
+   behind a blank slab (live 2026-12-13). */
+.omx-tp-body > [role="article"],
+.omx-tp-body > article,
+.omx-tp-body > [role="article"] > article {
+  height: auto !important;
+  min-height: 0 !important;
+}
 /* The cloned action bar is a copy of X's own buttons; React never
    wires them up inside the popup, so make them inert rather than
    letting users click dead buttons. */
@@ -1216,6 +1229,28 @@ export function applyLayout(layout: LayoutSettings): void {
       width: 100% !important;
       max-width: none !important;
       min-width: 0 !important;
+    }
+
+    /* Virtual-list cells keep the height X measured for them —
+       at the native 600px column, before our widening rewrapped
+       the text shorter and the media cap shrank the photo. The
+       article is height:100% flex with the action bar pinned to
+       the bottom (margin-top:auto) and the thread connector
+       stretching, so the stale cell height shows as a huge blank
+       between text and action bar (live 2026-12-13, Mac flex,
+       long text post). Let cells and posts size to content; in
+       flow layout the cell collapses with the post, and in the
+       absolute virtual list X remeasures the shrunken cell. */
+    main li:has(> [role="article"]),
+    [data-testid="cellInnerDiv"] {
+      height: auto !important;
+      min-height: 0 !important;
+    }
+    [role="article"],
+    [role="article"] > article,
+    article[data-testid="tweet"] {
+      height: auto !important;
+      min-height: 0 !important;
     }
 
     /* Full-width media: photos fill the (possibly wide) post column. */

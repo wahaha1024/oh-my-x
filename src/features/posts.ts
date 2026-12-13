@@ -169,12 +169,15 @@ export function startPostCapture(): void {
 
   // Run once at start too: with only the 6h timer, short sessions
   // never cleaned at all.
-  if (getSettings().posts.autoCleanDays > 0) {
-    void autoClean(getSettings().posts.autoCleanDays);
-  }
-  const cleanupTimer = setInterval(() => {
-    const settings = getSettings().posts;
-    if (settings.autoCleanDays > 0) void autoClean(settings.autoCleanDays);
-  }, 6 * 60 * 60 * 1000);
+  // Auto-clean only while recording is on: running it with the
+  // switch off ate imported archives (old capturedAt) on load.
+  const runAutoClean = () => {
+    const s = getSettings();
+    if (s.enabled && s.posts.enabled && s.posts.autoCleanDays > 0) {
+      void autoClean(s.posts.autoCleanDays);
+    }
+  };
+  runAutoClean();
+  const cleanupTimer = setInterval(runAutoClean, 6 * 60 * 60 * 1000);
   void cleanupTimer;
 }

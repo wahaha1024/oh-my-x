@@ -150,6 +150,9 @@ export function postImagesOf(article: Element): HTMLImageElement[] {
   const seen = new Set<string>();
   const out: HTMLImageElement[] = [];
   for (const img of article.querySelectorAll<HTMLImageElement>(POST_IMAGE_SELECTOR)) {
+    // Own post only: a quoted post's photo must not make the
+    // outer single photo count as multi (full-column, unscaled).
+    if (img.closest(ARTICLE_SELECTOR) !== article) continue;
     const src = img.src || img.getAttribute('src') || '';
     if (!src || seen.has(src)) continue;
     seen.add(src);

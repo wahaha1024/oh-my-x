@@ -140,7 +140,9 @@ function cellOf(article: Element): HTMLElement | null {
 
 function hideCell(cell: HTMLElement, reason: string, id = ''): void {
   const prev = HIDDEN_CELLS.get(cell);
-  if (prev !== undefined && prev === id) return;
+  // React re-render can wipe our display:none; trusting the Map
+  // alone meant the ad resurfaced and was never re-hidden.
+  if (prev !== undefined && prev === id && cell.style.getPropertyValue('display') === 'none') return;
   HIDDEN_CELLS.set(cell, id);
   cell.setAttribute(HIDDEN_ATTR, reason);
   cell.style.setProperty('display', 'none', 'important');
@@ -349,13 +351,13 @@ export function startFiltering(): void {
   if (observer) observer.disconnect();
   observer = new MutationObserver((mutations) => {
     for (const m of mutations) {
-      if (m.addedNodes.length) {
+      if (m.addedNodes.length || m.type === 'attributes') {
         run();
         return;
       }
     }
   });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
 
   onTweet((tweet: HarvestedTweet) => {
     const settings = getSettings();

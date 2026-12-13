@@ -105,6 +105,23 @@ ${post(305, `<div class="flex flex-col">
     <div>Article excerpt text below the title.</div>
   </div>
 </div>`)}
+<ul style="margin:0;padding:0">
+<li class="tall-cell" style="list-style:none;height:1100px">
+  <div role="article" style="height:100%"><article role="none" style="display:flex;gap:12px;height:100%">
+    <div style="display:flex;flex-direction:column;align-items:center;width:40px">
+      <div style="width:40px;height:40px"></div>
+      <div class="tall-connector" style="flex:1;width:2px;background:#999"></div>
+    </div>
+    <div style="flex:1;display:flex;flex-direction:column">
+      <div><a href="/alice/status/306"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal tall-text">long text post</div>
+      <div role="group" class="tall-bar" aria-label="5 回复" style="margin-top:auto">
+        <button class="x-engagement-button">reply</button>
+      </div>
+    </div>
+  </article></div>
+</li>
+</ul>
 </main>
 <div id="result">pending</div>
 <script>
@@ -158,6 +175,9 @@ ${post(305, `<div class="flex flex-col">
       articleFrames: document.querySelectorAll('.article-card .omx-media-frame').length,
       cardIsFrame: document.querySelector('.article-card').classList.contains('omx-media-frame'),
       mainRight: Math.round(document.querySelector('main').getBoundingClientRect().right),
+      tallCellH: Math.round(document.querySelector('.tall-cell').getBoundingClientRect().height),
+      tallGap: Math.round(document.querySelector('.tall-bar').getBoundingClientRect().top -
+        document.querySelector('.tall-text').getBoundingClientRect().bottom),
     });
   }, 400);
 </script>
@@ -224,6 +244,12 @@ test('media geometry: frames render at scaled width, shells height-capped', asyn
   assert.equal(r.articleFrames, 1, 'exactly one frame inside article card');
   assert.ok(Math.abs(r.articleCover.w - 470) <= 3, `article cover width ~470, got ${r.articleCover.w}`);
   assert.ok(r.articleCard.w >= 935, `article card stays full width, got ${r.articleCard.w}`);
+
+  // Stale virtual-list cell height (1100px) must not stretch the
+  // post: text-to-action-bar gap stays small, cell collapses to
+  // content (live 2026-12-13: huge blank + thread connector).
+  assert.ok(r.tallGap < 40, `tall cell gap < 40, got ${r.tallGap}`);
+  assert.ok(r.tallCellH < 300, `tall cell collapses, got ${r.tallCellH}`);
 });
 
 // Layout-variant geometry: grid shell variants must fill the

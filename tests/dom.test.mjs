@@ -1574,3 +1574,103 @@ test('minEngagement excludes views and leaves unparseable posts visible', async 
   assert.notEqual(items[1].style.display, 'none', 'unparseable metrics stay visible');
   assert.notEqual(items[2].style.display, 'none', 'high engagement stays visible');
 });
+
+test('big5: settings import rejects wrong file, partial import keeps current', async () => {
+  const dom = makeDom(undefined, { layout: { imageScale: 0.9 } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.throws(() => window.__omx.importSettings(JSON.stringify({ version: 1, posts: [] })));
+  assert.equal(window.__omx.getSettings().layout.imageScale, 0.9, 'wrong file must not wipe');
+  window.__omx.importSettings(JSON.stringify({ version: 1, settings: { theme: 'dark' } }));
+  assert.equal(window.__omx.getSettings().theme, 'dark');
+  assert.equal(window.__omx.getSettings().layout.imageScale, 0.9, 'partial import keeps current');
+});
+
+test('big5: stale tab patch does not resurrect other tab settings', async () => {
+  const shared = new Map();
+  const mk = () => {
+    const dom = makeDom();
+    dom.window.GM_getValue = (k, f) => (shared.has(k) ? structuredClone(shared.get(k)) : f);
+    dom.window.GM_setValue = (k, v) => shared.set(k, structuredClone(v));
+    dom.window.eval(bundle);
+    return dom.window;
+  };
+  const a = mk(); const b = mk();
+  await new Promise((r) => setTimeout(r, 100));
+  b.__omx.patchSection('filter', { ads: false });
+  a.__omx.updateSettings({ hotkeys: true });
+  assert.equal(shared.get('ohmyx.settings.v1').filter.ads, false, 'ads-off survives stale tab save');
+  assert.equal(shared.get('ohmyx.settings.v1').hotkeys, true);
+});
+
+test('big5: filter re-hides after React wipes display:none', async () => {
+  const dom = makeDom(`<main><ul><li id="adcell"><div role="article"><article role="none">
+    <div><span>Author</span><a href="/a/status/7001"><time>1h</time></a><span>广告</span></div>
+    <div dir="auto" class="text-body font-normal">buy stuff</div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li></ul></main>`, { filter: { ads: true } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 400));
+  const cell = window.document.getElementById('adcell');
+  assert.equal(cell.style.display, 'none');
+  cell.style.removeProperty('display');
+  window.document.body.appendChild(window.document.createElement('div'));
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(cell.style.display, 'none', 'ad re-hidden after style wipe');
+});
+
+test('big5: quoted photo does not make outer photo multi', async () => {
+  const media = (src) => `<div class="flex flex-col"><div class="relative overflow-hidden w-full">
+    <div class="relative h-full w-full"><a class="block h-full w-full" href="/a/status/1/photo/1">
+    <img src="${src}"></a></div></div></div>`;
+  const dom = makeDom(`<main><ul><li><div role="article"><article role="none">
+    <div><span>A</span><a href="/a/status/7002"><time>1h</time></a></div>
+    <div dir="auto" class="text-body font-normal">main</div>
+    ${media('https://pbs.twimg.com/media/main1.jpg')}
+    <div role="link"><div role="article"><article role="none">
+      <div dir="auto" class="text-body font-normal">quoted</div>
+      ${media('https://pbs.twimg.com/media/quote1.jpg')}
+    </article></div></div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li></ul></main>`, { layout: { enabled: true } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 700));
+  const frames = [...window.document.querySelectorAll('.omx-media-frame')];
+  assert.ok(frames.length >= 1, 'frames classified');
+  assert.equal(frames.some((f) => f.classList.contains('omx-multi-photo')), false, 'no multi from quote');
+});
+
+test('big5: autoClean does not delete archive while recording off', async () => {
+  const id = 'big5-old-' + Date.now();
+  await new Promise((resolve, reject) => {
+    const req = indexedDB.open('oh-my-x', 2);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('posts')) db.createObjectStore('posts', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('downloads')) db.createObjectStore('downloads', { keyPath: 'url' });
+    };
+    req.onsuccess = () => {
+      const tx = req.result.transaction('posts', 'readwrite');
+      tx.objectStore('posts').put({ id, author: 'Old', handle: 'old', text: 'archive',
+        createdAt: Date.now() - 40 * 864e5, capturedAt: Date.now() - 40 * 864e5, source: 'import',
+        url: 'https://x.com/i/status/' + id, media: [], favorite: false, pinned: false,
+        note: '', quickGone: false, readLater: false });
+      tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+    };
+    req.onerror = () => reject(req.error);
+  });
+  const dom = makeDom(undefined, { posts: { enabled: false, autoCleanDays: 30, optInMigrated: true } });
+  dom.window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 600));
+  const survives = await new Promise((resolve) => {
+    const req = indexedDB.open('oh-my-x', 2);
+    req.onsuccess = () => {
+      const g = req.result.transaction('posts', 'readonly').objectStore('posts').get(id);
+      g.onsuccess = () => resolve(!!g.result);
+    };
+  });
+  assert.equal(survives, true, 'old imported record survives with recording off');
+});

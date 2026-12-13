@@ -204,6 +204,7 @@ function sanitize(s: Settings): Settings {
 }
 
 export function getSettings(): Settings {
+  registerSettingsSync();
   if (cache) return cache;
   let stored: unknown;
   try {
@@ -301,6 +302,35 @@ export function getSettings(): Settings {
   return cache;
 }
 
+let syncRegistered = false;
+/** Cross-tab sync: another tab's save must not be resurrected-over
+ * by this tab's stale cache (whole-object write). Listen for
+ * external GM value changes and re-read before patching. */
+function registerSettingsSync(): void {
+  if (syncRegistered) return;
+  syncRegistered = true;
+  try {
+    if (typeof GM_addValueChangeListener === 'function') {
+      GM_addValueChangeListener(STORAGE_KEY, (_k, _old, newValue, remote) => {
+        if (!remote || !isObject(newValue)) return;
+        const next = sanitize(merge(cloneDefaults(), newValue));
+        if (cache && JSON.stringify(cache) === JSON.stringify(next)) return;
+        cache = next;
+        for (const fn of listeners) { try { fn(next); } catch { /* listener */ } }
+      });
+    }
+  } catch { /* manager without listener: re-read below still guards */ }
+}
+function syncCacheFromStorage(): void {
+  registerSettingsSync();
+  try {
+    const stored = typeof GM_getValue === 'function' ? GM_getValue(STORAGE_KEY, undefined) : undefined;
+    if (!isObject(stored) || !cache) return;
+    const next = sanitize(merge(cloneDefaults(), stored));
+    if (JSON.stringify(cache) !== JSON.stringify(next)) cache = next;
+  } catch { /* keep cache */ }
+}
+
 export function saveSettings(next: Settings): void {
   cache = next;
   try {
@@ -319,6 +349,7 @@ export function saveSettings(next: Settings): void {
 }
 
 export function updateSettings(patch: Partial<Settings>): Settings {
+  syncCacheFromStorage();
   const next = sanitize(merge(getSettings(), patch));
   saveSettings(next);
   return next;
@@ -326,6 +357,7 @@ export function updateSettings(patch: Partial<Settings>): Settings {
 
 /** Mutate a nested section and persist. */
 export function patchSection<K extends keyof Settings>(key: K, patch: Partial<Settings[K]>): Settings {
+  syncCacheFromStorage();
   const current = getSettings();
   const next = {
     ...current,
@@ -350,8 +382,18 @@ export function exportSettings(): string {
 }
 
 export function importSettings(json: string): Settings {
-  const parsed = JSON.parse(json) as { settings?: unknown };
-  const next = sanitize(merge(cloneDefaults(), parsed.settings));
+  const parsed = JSON.parse(json) as { version?: unknown; settings?: unknown };
+  // Wrong-file guard: importing the posts backup (or any JSON
+  // without .settings) used to merge defaults and wipe every
+  // setting. Reject instead; merge onto CURRENT settings so a
+  // partial/older export keeps absent keys.
+  if (!isObject(parsed) || !isObject(parsed.settings)) {
+    throw new Error('not an Oh My X settings file');
+  }
+  if (typeof parsed.version === 'number' && parsed.version > 1) {
+    throw new Error('settings file from a newer version');
+  }
+  const next = sanitize(merge(getSettings(), parsed.settings));
   saveSettings(next);
   return next;
 }

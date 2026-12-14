@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.32
+// @version      0.9.33
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -815,7 +815,7 @@ ${handle}`.toLowerCase();
   --omx-line-strong: #3a3e48;
   --omx-text: #e8e9ec;
   --omx-muted: #9aa0ab;
-  --omx-faint: #6c727d;
+  --omx-faint: #7d838f;
   --omx-accent: #f0a04b;
   --omx-accent-ink: #1a1206;
   --omx-ok: #56b980;
@@ -856,7 +856,7 @@ ${handle}`.toLowerCase();
   --omx-line-strong: #cfcfcf;
   --omx-text: #1b1b19;
   --omx-muted: #66665f;
-  --omx-faint: #8a8a82;
+  --omx-faint: #6f6f68;
   --omx-accent: #b45309;
   --omx-accent-ink: #fff7ed;
   --omx-ok: #2f7d52;
@@ -1343,6 +1343,18 @@ ${handle}`.toLowerCase();
 .omx-icon-btn[data-active="true"] { color: var(--omx-accent); }
 
 .omx-empty { color: var(--omx-faint); font-size: 12px; padding: 28px 8px; text-align: center; }
+.omx-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 44px 24px 36px;
+  text-align: center;
+  color: var(--omx-faint);
+}
+.omx-empty-state svg { width: 36px; height: 36px; opacity: .55; margin-bottom: 4px; }
+.omx-empty-title { font-size: 13px; font-weight: 600; color: var(--omx-muted); }
+.omx-empty-desc { font-size: 12px; line-height: 1.6; max-width: 260px; }
 
 .omx-section { margin-bottom: 14px; }
 .omx-section-title {
@@ -1383,7 +1395,11 @@ ${handle}`.toLowerCase();
 
 .omx-range { width: 120px; accent-color: var(--omx-accent); }
 .omx-range-value { font-family: var(--omx-mono); font-size: 11px; color: var(--omx-muted); min-width: 42px; text-align: right; }
-.omx-range:disabled { opacity: .4; }
+/* Disabled sliders were nearly invisible at .4 over the light
+   glass (visual audit 2026-12-14); .55 keeps the track/thumb and
+   value readable while still reading as disabled. */
+.omx-range:disabled { opacity: .55; }
+.omx-row:has(.omx-range:disabled) .omx-range-value { color: var(--omx-text); opacity: .65; }
 /* Typeable number next to a range slider (image scale): narrow, mono,
    right-aligned so an exact percentage can be typed in. */
 .omx-number { width: 58px; flex: none; background: var(--omx-surface); color: var(--omx-text); border: 1px solid var(--omx-line); border-radius: var(--omx-radius); font-family: var(--omx-mono); font-size: 11px; padding: 4px 6px; text-align: right; }
@@ -1417,9 +1433,11 @@ ${handle}`.toLowerCase();
 .omx-lane[data-lane="center"] { background: var(--omx-surface); }
 .omx-lane-name { font-weight: 700; letter-spacing: .04em; color: var(--omx-text); font-size: 11px; }
 .omx-lane-val { font-family: var(--omx-mono); font-size: 10px; color: var(--omx-faint); }
-/* Manual width entry: click the number, type px, Enter/blur to apply. */
+/* Manual width entry: click the number, type %, Enter/blur to apply. */
+.omx-lane-numwrap { display: flex; align-items: baseline; gap: 1px; }
+.omx-lane-pct { font-family: var(--omx-mono); font-size: 11px; color: var(--omx-faint); }
 .omx-lane-num {
-  width: 58px;
+  width: 40px;
   padding: 1px 2px;
   border: 1px solid transparent;
   border-radius: 3px;
@@ -1438,9 +1456,11 @@ ${handle}`.toLowerCase();
 .omx-layout-editor-total { font-family: var(--omx-mono); font-size: 10px; color: var(--omx-faint); }
 .omx-lane-hide {
   position: absolute; top: 4px; right: 4px;
-  width: 18px; height: 18px; padding: 0; line-height: 1;
-  border: 1px solid var(--omx-line); background: transparent; color: var(--omx-faint);
-  border-radius: 3px; cursor: pointer; font-size: 11px;
+  /* 26px hit area (was 18px, ~14px glyph): easy to tap, tooltip
+     + aria-label carry the meaning. */
+  width: 26px; height: 26px; padding: 0; line-height: 1;
+  border: 1px solid var(--omx-line); background: var(--omx-surface); color: var(--omx-muted);
+  border-radius: 6px; cursor: pointer; font-size: 14px;
 }
 .omx-lane-hide:hover { color: var(--omx-danger); border-color: var(--omx-danger); }
 .omx-divider {
@@ -1528,6 +1548,27 @@ ${handle}`.toLowerCase();
   cursor: pointer;
 }
 .omx-hidden-bar:hover { color: var(--omx-accent, #1d9bf0); background: rgba(127, 127, 127, .12); }
+/* Merged runs (v0.9.33): adjacent hidden cells share one group bar
+   on the first cell; the other cells collapse to zero height so a
+   stack of ads costs one bar, not five. */
+.omx-hidden-bar.omx-bar-merged-away { display: none; }
+.omx-cell-merged-away {
+  height: 0 !important;
+  min-height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border-top: 0 !important;
+  border-bottom: 0 !important;
+  overflow: hidden !important;
+}
+.omx-hidden-group-bar { font-weight: 600; }
+.omx-hidden-group-bar[data-state="expanded"] {
+  padding-top: 2px;
+  padding-bottom: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  opacity: .75;
+}
 
 /* Health warning dot on the floating badge. */
 .omx-badge { position: relative; }
@@ -1568,6 +1609,44 @@ ${handle}`.toLowerCase();
 .omx-inline-btn[data-active="true"] { color: var(--omx-accent, #f0a04b); }
 .omx-inline-btn { border-radius: 9999px; transition: transform .22s var(--omx-glass-ease), color .22s var(--omx-glass-ease), background .22s var(--omx-glass-ease); }
 .omx-inline-btn:hover { color: var(--omx-accent, #f0a04b); background: rgba(240, 160, 75, .12); }
+
+/* Overflow menu behind the action-bar "···" button (v0.9.33). */
+.omx-inline-menu {
+  position: fixed;
+  z-index: 2147483002;
+  width: 176px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--omx-glass-bg, rgba(255, 255, 255, .99));
+  -webkit-backdrop-filter: var(--omx-glass-blur);
+  backdrop-filter: var(--omx-glass-blur);
+  border: 1px solid var(--omx-glass-border, rgba(127, 127, 127, .3));
+  border-radius: 16px;
+  box-shadow: var(--omx-glass-shadow, 0 8px 32px rgba(0, 0, 0, .18)), var(--omx-glass-highlight);
+  animation: omx-in .14s ease-out;
+  font-family: var(--omx-font);
+}
+.omx-inline-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--omx-text, inherit);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.omx-inline-menu-item svg { width: 18px; height: 18px; flex: none; color: #71767b; }
+.omx-inline-menu-item:hover { background: rgba(240, 160, 75, .12); }
+.omx-inline-menu-item[data-active="true"] { color: var(--omx-accent, #f0a04b); }
+.omx-inline-menu-item[data-active="true"] svg { color: var(--omx-accent, #f0a04b); }
 
 .omx-load-more { display: block; width: 100%; margin-top: 10px; }
 @media (max-width: 700px) {
@@ -2384,6 +2463,8 @@ ${handle}`.toLowerCase();
     "badge.open": "打开 Oh My X 面板",
     "badge.close": "关闭面板",
     "posts.empty": "还没有记录。浏览时间线后，帖子会自动出现在这里。",
+    "posts.emptyTitle": "暂无记录",
+    "action.more": "更多操作",
     "posts.search": "搜索作者、正文或备注…",
     "posts.filter.all": "全部",
     "posts.filter.favorite": "收藏",
@@ -2448,6 +2529,9 @@ ${handle}`.toLowerCase();
     "health.warningHook": "网络钩子未生效：仅 DOM 过滤在工作，网络层过滤与帖子抓取不可用。",
     "filter.hiddenBar": "已隐藏 · {label}，点击查看",
     "filter.hiddenBarCollapse": "已展开 · {label}，点击收起",
+    "filter.hiddenBarMerged": "已隐藏 {n} 条 · {label}，点击查看",
+    "filter.hiddenBarMergeBack": "收起合并（{n} 条）",
+    "filter.reason.mixed": "广告/黄推过滤",
     "filter.reason.ad": "广告过滤",
     "filter.reason.adultSpam": "黄推过滤",
     "filter.reason.customWord": "屏蔽词",
@@ -2608,6 +2692,8 @@ ${handle}`.toLowerCase();
     "badge.open": "Open Oh My X panel",
     "badge.close": "Close panel",
     "posts.empty": "Nothing captured yet. Posts you scroll past will show up here.",
+    "posts.emptyTitle": "No records yet",
+    "action.more": "More actions",
     "posts.search": "Search author, text, or note…",
     "posts.filter.all": "All",
     "posts.filter.favorite": "Favorites",
@@ -2672,6 +2758,9 @@ ${handle}`.toLowerCase();
     "health.warningHook": "Network hook inactive: DOM-only filtering; network filtering and harvesting unavailable.",
     "filter.hiddenBar": "Hidden · {label}, click to view",
     "filter.hiddenBarCollapse": "Expanded · {label}, click to hide",
+    "filter.hiddenBarMerged": "{n} hidden · {label}, click to view",
+    "filter.hiddenBarMergeBack": "Merge back ({n})",
+    "filter.reason.mixed": "ad/adult-spam filter",
     "filter.reason.ad": "ad filter",
     "filter.reason.adultSpam": "adult-spam filter",
     "filter.reason.customWord": "blocked word",
@@ -3239,6 +3328,8 @@ ${handle}`.toLowerCase();
   }
   var HIDDEN_BARS = /* @__PURE__ */ new Map();
   var EXPANDED_CELLS = /* @__PURE__ */ new Map();
+  var GROUP_BARS = /* @__PURE__ */ new Map();
+  var EXPANDED_GROUPS = /* @__PURE__ */ new Set();
   var REASON_LABEL_KEYS = {
     ad: "filter.reason.ad",
     "adult-spam": "filter.reason.adultSpam",
@@ -3271,6 +3362,7 @@ ${handle}`.toLowerCase();
           cell.classList.remove("omx-cell-hidden");
           bar.textContent = barLabel(cell.getAttribute(HIDDEN_ATTR) || reason, true);
         }
+        scheduleRegroup();
       });
       HIDDEN_BARS.set(cell, bar);
     }
@@ -3286,7 +3378,130 @@ ${handle}`.toLowerCase();
       bar.remove();
       HIDDEN_BARS.delete(cell);
     }
+    const groupBar = GROUP_BARS.get(cell);
+    if (groupBar) {
+      groupBar.remove();
+      GROUP_BARS.delete(cell);
+    }
+    cell.classList.remove("omx-cell-merged-away");
     EXPANDED_CELLS.delete(cell);
+    EXPANDED_GROUPS.delete(cell);
+  }
+  function isExpandedCell(cell) {
+    const id = HIDDEN_CELLS.get(cell);
+    return id !== void 0 && id !== "" && EXPANDED_CELLS.get(cell) === id && !cell.classList.contains("omx-cell-hidden");
+  }
+  function areAdjacent(a, b) {
+    if (a.parentElement !== b.parentElement || !a.parentElement) return false;
+    let node = a.nextElementSibling;
+    while (node && node !== b) {
+      if (node.querySelector(ARTICLE_SELECTOR)) return false;
+      if (node.offsetHeight > 0) return false;
+      node = node.nextElementSibling;
+    }
+    return node === b;
+  }
+  function hiddenGroups() {
+    const cells = Array.from(HIDDEN_CELLS.keys()).filter((cell) => cell.isConnected && !isExpandedCell(cell)).sort((a, b) => {
+      const pos = a.compareDocumentPosition(b);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      return 0;
+    });
+    const groups = [];
+    let run = [];
+    for (const cell of cells) {
+      if (run.length > 0 && areAdjacent(run[run.length - 1], cell)) {
+        run.push(cell);
+      } else {
+        if (run.length >= 2) groups.push(run);
+        run = [cell];
+      }
+    }
+    if (run.length >= 2) groups.push(run);
+    return groups;
+  }
+  function mergedReasonLabel(group) {
+    const reasons = new Set(group.map((cell) => cell.getAttribute(HIDDEN_ATTR) || ""));
+    if (reasons.size === 1) {
+      const [only] = reasons;
+      return t(REASON_LABEL_KEYS[only] || "filter.reason.other");
+    }
+    if ([...reasons].every((r) => r === "ad" || r === "adult-spam")) {
+      return t("filter.reason.mixed");
+    }
+    return t("filter.reason.other");
+  }
+  function ensureGroupBar(cell) {
+    let bar = GROUP_BARS.get(cell);
+    if (!bar) {
+      bar = document.createElement("button");
+      bar.type = "button";
+      bar.className = "omx-hidden-bar omx-hidden-group-bar";
+      bar.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const group = hiddenGroups().find((g) => g[0] === cell) || [cell];
+        if (group.some((c) => EXPANDED_GROUPS.has(c))) {
+          for (const c of group) EXPANDED_GROUPS.delete(c);
+        } else {
+          for (const c of group) EXPANDED_GROUPS.add(c);
+        }
+        regroupBars();
+      });
+      GROUP_BARS.set(cell, bar);
+    }
+    if (bar.parentNode !== cell) cell.insertBefore(bar, cell.firstChild);
+    return bar;
+  }
+  function setBarText(bar, text) {
+    if (bar.textContent !== text) bar.textContent = text;
+  }
+  function regroupBars() {
+    const groups = hiddenGroups();
+    const grouped = /* @__PURE__ */ new Set();
+    for (const group of groups) {
+      const expanded = group.some((cell) => EXPANDED_GROUPS.has(cell));
+      if (expanded) for (const cell of group) EXPANDED_GROUPS.add(cell);
+      const first = group[0];
+      const groupBar = ensureGroupBar(first);
+      groupBar.dataset.state = expanded ? "expanded" : "merged";
+      setBarText(
+        groupBar,
+        expanded ? t("filter.hiddenBarMergeBack", { n: group.length }) : t("filter.hiddenBarMerged", { n: group.length, label: mergedReasonLabel(group) })
+      );
+      for (const cell of group) {
+        grouped.add(cell);
+        const bar = HIDDEN_BARS.get(cell);
+        if (expanded) {
+          bar?.classList.remove("omx-bar-merged-away");
+          cell.classList.remove("omx-cell-merged-away");
+        } else {
+          bar?.classList.add("omx-bar-merged-away");
+          if (cell !== first) cell.classList.add("omx-cell-merged-away");
+          else cell.classList.remove("omx-cell-merged-away");
+        }
+      }
+    }
+    for (const cell of Array.from(HIDDEN_CELLS.keys())) {
+      if (grouped.has(cell)) continue;
+      const groupBar = GROUP_BARS.get(cell);
+      if (groupBar) {
+        groupBar.remove();
+        GROUP_BARS.delete(cell);
+      }
+      HIDDEN_BARS.get(cell)?.classList.remove("omx-bar-merged-away");
+      cell.classList.remove("omx-cell-merged-away");
+      if (!cell.isConnected) EXPANDED_GROUPS.delete(cell);
+    }
+  }
+  var regroupTimer = null;
+  function scheduleRegroup() {
+    if (regroupTimer) return;
+    regroupTimer = setTimeout(() => {
+      regroupTimer = null;
+      regroupBars();
+    }, 60);
   }
   function hideCell(cell, reason, id = "") {
     const prev = HIDDEN_CELLS.get(cell);
@@ -3299,6 +3514,7 @@ ${handle}`.toLowerCase();
     else cell.classList.remove("omx-cell-hidden");
     ensureBar(cell, reason, id);
     if (prev === void 0) hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
+    scheduleRegroup();
   }
   function unhideCell(cell) {
     if (!HIDDEN_CELLS.has(cell)) return;
@@ -3307,6 +3523,7 @@ ${handle}`.toLowerCase();
     cell.classList.remove("omx-cell-hidden");
     cell.style.removeProperty("display");
     removeBar(cell);
+    scheduleRegroup();
   }
   function tweetIdOf2(article) {
     return tweetIdOf(article);
@@ -3443,6 +3660,7 @@ ${handle}`.toLowerCase();
         removeBar(cell);
       }
     }
+    scheduleRegroup();
   }
   function scanAll() {
     scanArticles(postElements(document));
@@ -3924,10 +4142,15 @@ ${handle}`.toLowerCase();
         const shown = sortPosts(cachedAll.filter(matches));
         const page = shown.slice(0, visibleCount);
         count.textContent = shown.length > page.length ? t("posts.showing", { n: shown.length, m: page.length }) : t("posts.count", { n: shown.length });
+        const noRecords = cachedAll.length === 0;
+        toolbar.style.display = noRecords ? "none" : "";
+        chips.style.display = noRecords ? "none" : "";
         if (shown.length === 0) {
           const empty = document.createElement("div");
-          empty.className = "omx-empty";
-          empty.textContent = t("posts.empty");
+          empty.className = "omx-empty-state";
+          empty.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v3H4z"/><path d="M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg><div class="omx-empty-title"></div><div class="omx-empty-desc"></div>';
+          empty.querySelector(".omx-empty-title").textContent = t("posts.emptyTitle");
+          empty.querySelector(".omx-empty-desc").textContent = t("posts.empty");
           list.appendChild(empty);
           return;
         }
@@ -4069,15 +4292,20 @@ ${handle}`.toLowerCase();
         }
         event.stopPropagation();
       });
-      const val = document.createElement("div");
-      val.className = "omx-lane-val";
-      el.append(name, num, val);
+      const numWrap = document.createElement("div");
+      numWrap.className = "omx-lane-numwrap";
+      const pct = document.createElement("span");
+      pct.className = "omx-lane-pct";
+      pct.textContent = "%";
+      numWrap.append(num, pct);
+      el.append(name, numWrap);
       if (canHide) {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "omx-lane-hide";
         btn.textContent = "⊘";
         btn.title = key === "left" ? t("settings.layout.hideLeft") : t("settings.layout.hideSidebar");
+        btn.setAttribute("aria-label", btn.title);
         btn.addEventListener("click", (event) => {
           event.stopPropagation();
           if (key === "left") patchSection("layout", { hideLeft: !getSettings().layout.hideLeft });
@@ -4087,18 +4315,19 @@ ${handle}`.toLowerCase();
         });
         el.append(btn);
       }
-      return { el, val, num };
+      return { el, num };
     };
     const left = makeLane("left", "左", true);
     const center = makeLane("center", "中", false);
     const right = makeLane("right", "右", true);
-    const gap = { el: document.createElement("div"), val: document.createElement("div") };
+    const gapVal = document.createElement("div");
+    gapVal.className = "omx-lane-val";
+    const gap = { el: document.createElement("div"), val: gapVal };
     gap.el.className = "omx-lane omx-lane-gap";
     const gapName = document.createElement("div");
     gapName.className = "omx-lane-name";
     gapName.textContent = "边距";
-    gap.val.className = "omx-lane-val";
-    gap.el.append(gapName, gap.val);
+    gap.el.append(gapName, gapVal);
     const d1 = document.createElement("div");
     d1.className = "omx-divider";
     d1.tabIndex = 0;
@@ -4186,7 +4415,6 @@ ${handle}`.toLowerCase();
       const W = stage.clientWidth || 344;
       const setLane = (lane, v) => {
         if (lane.num && document.activeElement !== lane.num) lane.num.value = String(Math.round(v));
-        lane.val.textContent = `${Math.round(v)}%`;
       };
       if (showRight) {
         const sum = (showLeft ? l : 0) + c + r || 1;
@@ -4206,7 +4434,7 @@ ${handle}`.toLowerCase();
         center.el.style.flex = "1 1 auto";
         setLane(left, l);
         setLane(center, c);
-        gap.val.textContent = `${Math.round(g)}px`;
+        if (gap.val) gap.val.textContent = `${Math.round(g)}px`;
       }
       totalEl.textContent = `合计 ${Math.round(l + c + r)}%`;
       d1.setAttribute("aria-valuenow", String(Math.round(l)));
@@ -8568,13 +8796,13 @@ ${handle}`.toLowerCase();
 
   // src/ui/inline.ts
   var DOWNLOAD_ATTR = "data-omx-download";
-  var SHOT_ATTR = "data-omx-shot";
   var ICONS = {
     clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
     link: '<path d="M10.5 13.5a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 1 0-6.4-6.4l-1.7 1.7"/><path d="M13.5 10.5a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 1 0 6.4 6.4l1.7-1.7"/>',
     download: '<path d="M12 4v11"/><path d="m6.5 10.5 5.5 5.5 5.5-5.5"/><path d="M4.5 20h15"/>',
-    camera: '<path d="M4 8h2.5l2-2.5h7L17.5 8H20v11H4z"/><circle cx="12" cy="13.5" r="3.5"/>'
+    camera: '<path d="M4 8h2.5l2-2.5h7L17.5 8H20v11H4z"/><circle cx="12" cy="13.5" r="3.5"/>',
+    more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>'
   };
   function makeButton(attr, icon, title, handler) {
     const btn = document.createElement("button");
@@ -8668,43 +8896,110 @@ ${handle}`.toLowerCase();
       () => toast(t("action.copyFailed"))
     );
   }
+  var overflowMenu = null;
+  var overflowAnchor = null;
+  function closeOverflowMenu() {
+    overflowMenu?.remove();
+    overflowMenu = null;
+    overflowAnchor = null;
+  }
+  function openOverflowMenu(article, anchor) {
+    if (overflowAnchor === anchor) {
+      closeOverflowMenu();
+      return;
+    }
+    closeOverflowMenu();
+    const settings = getSettings();
+    const menu = document.createElement("div");
+    menu.className = "omx-inline-menu";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("data-omx-skip-capture", "1");
+    const addItem = (icon, label, handler) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "omx-inline-menu-item";
+      item.setAttribute("role", "menuitem");
+      item.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[icon] || ""}</svg><span></span>`;
+      item.querySelector("span").textContent = label;
+      item.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        closeOverflowMenu();
+        handler();
+      });
+      menu.appendChild(item);
+      return item;
+    };
+    const saveItem = addItem("clock", t("action.readLater"), () => {
+      void toggleReadLater(article, document.createElement("button"));
+    });
+    void getPost(articleMeta(article).id).then((post) => {
+      if (post?.readLater) saveItem.dataset.active = "true";
+    }).catch(() => void 0);
+    addItem("link", t("action.copyLink"), () => copyToClipboard(articleMeta(article).url, "link"));
+    if (settings.screenshot.enabled) {
+      addItem("camera", t("action.screenshot"), () => {
+        toast(t("action.capturing"));
+        captureArticle(article).then(() => toast(t("toast.saved"))).catch((err2) => {
+          console.error("[Oh My X] screenshot failed", err2);
+          const reason = err2 instanceof Error ? err2.message : String(err2);
+          toast(`${t("action.captureFailed")}: ${reason.slice(0, 120)}`);
+        });
+      });
+    }
+    const root2 = document.getElementById("omx-root") || document.body;
+    root2.appendChild(menu);
+    const rect = anchor.getBoundingClientRect();
+    const menuWidth = 176;
+    menu.style.left = `${Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8))}px`;
+    if (rect.bottom + 160 > window.innerHeight) {
+      menu.style.bottom = `${window.innerHeight - rect.top + 6}px`;
+    } else {
+      menu.style.top = `${rect.bottom + 6}px`;
+    }
+    overflowMenu = menu;
+    overflowAnchor = anchor;
+  }
+  var overflowListenersInstalled = false;
+  function installOverflowListeners() {
+    if (overflowListenersInstalled) return;
+    overflowListenersInstalled = true;
+    document.addEventListener("pointerdown", (event) => {
+      if (!overflowMenu) return;
+      const target = event.target;
+      if (overflowMenu.contains(target) || overflowAnchor?.contains(target)) return;
+      closeOverflowMenu();
+    }, true);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") closeOverflowMenu();
+    }, true);
+    window.addEventListener("scroll", () => closeOverflowMenu(), { capture: true, passive: true });
+    window.addEventListener("resize", () => closeOverflowMenu());
+  }
   function inject(article) {
     const settings = getSettings();
     const bar = actionBarOf(article);
     if (!bar) return;
-    if (!bar.querySelector("[data-omx-save]")) {
-      const saveBtn = makeButton("data-omx-save", "clock", t("action.readLater"), () => void toggleReadLater(article, saveBtn));
-      bar.appendChild(saveBtn);
+    installOverflowListeners();
+    if (!bar.querySelector("[data-omx-copytext]")) {
       bar.appendChild(makeButton("data-omx-copytext", "copy", t("action.copyText"), () => copyToClipboard(articleMeta(article).text, "text")));
-      bar.appendChild(makeButton("data-omx-copylink", "link", t("action.copyLink"), () => copyToClipboard(articleMeta(article).url, "link")));
     }
     const existingDownload = bar.querySelector(`[${DOWNLOAD_ATTR}]`);
     const hasMedia = settings.download.enabled && mediaFromArticle(article).length > 0;
     if (hasMedia && !existingDownload) {
-      bar.appendChild(
-        makeButton(DOWNLOAD_ATTR, "download", t("action.download"), () => {
-          void downloadWithToast(article);
-        })
-      );
+      const more = bar.querySelector("[data-omx-more]");
+      const btn = makeButton(DOWNLOAD_ATTR, "download", t("action.download"), () => {
+        void downloadWithToast(article);
+      });
+      if (more) bar.insertBefore(btn, more);
+      else bar.appendChild(btn);
     } else if (!hasMedia && existingDownload) {
       existingDownload.remove();
     }
-    const existingShot = bar.querySelector(`[${SHOT_ATTR}]`);
-    if (!settings.screenshot.enabled && existingShot) existingShot.remove();
-    if (settings.screenshot.enabled && !existingShot) {
-      bar.appendChild(
-        makeButton(SHOT_ATTR, "camera", t("action.screenshot"), async () => {
-          toast(t("action.capturing"));
-          try {
-            await captureArticle(article);
-            toast(t("toast.saved"));
-          } catch (err2) {
-            console.error("[Oh My X] screenshot failed", err2);
-            const reason = err2 instanceof Error ? err2.message : String(err2);
-            toast(`${t("action.captureFailed")}: ${reason.slice(0, 120)}`);
-          }
-        })
-      );
+    if (!bar.querySelector("[data-omx-more]")) {
+      const moreBtn = makeButton("data-omx-more", "more", t("action.more"), () => openOverflowMenu(article, moreBtn));
+      moreBtn.setAttribute("aria-haspopup", "menu");
+      bar.appendChild(moreBtn);
     }
   }
   function startHotkeys() {

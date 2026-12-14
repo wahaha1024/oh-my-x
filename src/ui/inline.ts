@@ -10,7 +10,18 @@ import { toast } from './overlay';
 const DOWNLOAD_ATTR = 'data-omx-download';
 const SHOT_ATTR = 'data-omx-shot';
 
-function makeButton(attr: string, label: string, title: string, handler: () => void): HTMLButtonElement {
+// 18px stroke SVG icons matching X's native action-bar set
+// (the old 12px text glyphs ⏱⧉🔗⤓⎙ read as a different, smaller
+// UI kit next to native buttons — style audit 2026-12-14).
+const ICONS: Record<string, string> = {
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+  link: '<path d="M10.5 13.5a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 1 0-6.4-6.4l-1.7 1.7"/><path d="M13.5 10.5a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 1 0 6.4 6.4l1.7-1.7"/>',
+  download: '<path d="M12 4v11"/><path d="m6.5 10.5 5.5 5.5 5.5-5.5"/><path d="M4.5 20h15"/>',
+  camera: '<path d="M4 8h2.5l2-2.5h7L17.5 8H20v11H4z"/><circle cx="12" cy="13.5" r="3.5"/>',
+};
+
+function makeButton(attr: string, icon: string, title: string, handler: () => void): HTMLButtonElement {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'omx-inline-btn';
@@ -18,7 +29,9 @@ function makeButton(attr: string, label: string, title: string, handler: () => v
   btn.setAttribute('data-omx-skip-capture', '1');
   btn.title = title;
   btn.setAttribute('aria-label', title);
-  btn.textContent = label;
+  btn.innerHTML =
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ` +
+    `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[icon] || ''}</svg>`;
   btn.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -128,10 +141,10 @@ function inject(article: HTMLElement): void {
   const bar = actionBarOf(article);
   if (!bar) return;
   if (!bar.querySelector('[data-omx-save]')) {
-    const saveBtn = makeButton('data-omx-save', '⏱', t('action.readLater'), () => void toggleReadLater(article, saveBtn));
+    const saveBtn = makeButton('data-omx-save', 'clock', t('action.readLater'), () => void toggleReadLater(article, saveBtn));
     bar.appendChild(saveBtn);
-    bar.appendChild(makeButton('data-omx-copytext', '⧉', t('action.copyText'), () => copyToClipboard(articleMeta(article).text, 'text')));
-    bar.appendChild(makeButton('data-omx-copylink', '🔗', t('action.copyLink'), () => copyToClipboard(articleMeta(article).url, 'link')));
+    bar.appendChild(makeButton('data-omx-copytext', 'copy', t('action.copyText'), () => copyToClipboard(articleMeta(article).text, 'text')));
+    bar.appendChild(makeButton('data-omx-copylink', 'link', t('action.copyLink'), () => copyToClipboard(articleMeta(article).url, 'link')));
   }
   // Download only where there is media to download; text-only
   // posts keep the screenshot button but not a dead download one.
@@ -141,7 +154,7 @@ function inject(article: HTMLElement): void {
   const hasMedia = settings.download.enabled && mediaFromArticle(article).length > 0;
   if (hasMedia && !existingDownload) {
     bar.appendChild(
-      makeButton(DOWNLOAD_ATTR, '⤓', t('action.download'), () => {
+      makeButton(DOWNLOAD_ATTR, 'download', t('action.download'), () => {
         void downloadWithToast(article);
       }),
     );
@@ -152,7 +165,7 @@ function inject(article: HTMLElement): void {
   if (!settings.screenshot.enabled && existingShot) existingShot.remove();
   if (settings.screenshot.enabled && !existingShot) {
     bar.appendChild(
-      makeButton(SHOT_ATTR, '⎙', t('action.screenshot'), async () => {
+      makeButton(SHOT_ATTR, 'camera', t('action.screenshot'), async () => {
         toast(t('action.capturing'));
         try {
           await captureArticle(article);
@@ -243,19 +256,18 @@ export function startLongPress(): void {
 
 export function startInlineButtons(): void {
   // React re-renders strip foreign children from the action bar, so
-  // re-scan on mutations (coalesced to one scan per frame) and
-  // re-inject whatever went missing. Dedupe is per-bar, so a bar
-  // that kept its buttons is left alone.
+  // re-inject on mutations — but only into posts that changed
+  // (v0.9.32 incremental; previously every mutation batch scanned
+  // every article on the page). Dedupe is per-bar, so a bar that
+  // kept its buttons is left alone.
+  const dirty = new Set<HTMLElement>();
   let queued = false;
-  const scan = () => {
+  const flush = () => {
     queued = false;
-    // All post elements, not just outermost: on a detail page the
-    // focal post can nest inside a thread container that
-    // postElements() dedupes away, leaving it buttonless while
-    // replies got buttons. inject() dedupes per action bar, and
-    // actionBarOf prefers the post's own bar, so nested scans
-    // cannot double-inject.
-    for (const article of document.querySelectorAll<HTMLElement>(ARTICLE_SELECTOR)) {
+    const batch = Array.from(dirty);
+    dirty.clear();
+    for (const article of batch) {
+      if (!article.isConnected) continue;
       try {
         inject(article);
       } catch {
@@ -263,13 +275,45 @@ export function startInlineButtons(): void {
       }
     }
   };
-  const queueScan = () => {
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(scan);
+  const queue = (article: HTMLElement | null | undefined) => {
+    if (!article) return;
+    dirty.add(article);
+    if (!queued) {
+      queued = true;
+      requestAnimationFrame(flush);
+    }
   };
-  scan();
-  const observer = new MutationObserver(queueScan);
+  const scanAll = () => {
+    // All post elements, not just outermost: on a detail page the
+    // focal post can nest inside a thread container that
+    // postElements() dedupes away, leaving it buttonless while
+    // replies got buttons. inject() dedupes per action bar, and
+    // actionBarOf prefers the post's own bar, so nested scans
+    // cannot double-inject.
+    for (const article of document.querySelectorAll<HTMLElement>(ARTICLE_SELECTOR)) {
+      queue(article);
+    }
+  };
+  scanAll();
+  const observer = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      // Buttons stripped by a React re-render show up as removals
+      // inside the post; new posts/content as additions.
+      const target = m.target as Element;
+      if (target instanceof Element) {
+        queue(target.closest?.<HTMLElement>(ARTICLE_SELECTOR));
+      }
+      for (const node of m.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        if (node.classList?.contains('omx-inline-btn')) continue;
+        if (node.classList?.contains('omx-hidden-bar')) continue;
+        if (node.matches?.(ARTICLE_SELECTOR)) queue(node as HTMLElement);
+        for (const inner of node.querySelectorAll?.<HTMLElement>(ARTICLE_SELECTOR) ?? []) {
+          queue(inner);
+        }
+      }
+    }
+  });
   observer.observe(document.documentElement, { childList: true, subtree: true });
-  onSettingsChange(queueScan);
+  onSettingsChange(scanAll);
 }

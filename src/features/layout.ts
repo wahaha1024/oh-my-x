@@ -1,5 +1,6 @@
 import { applyLayout } from '../core/styles';
 import { getSettings, onSettingsChange } from '../core/config';
+import { ARTICLE_SELECTOR } from '../core/dom';
 import { throttle } from '../core/utils';
 import { classifyMediaFrames } from './mediaFrames';
 
@@ -87,14 +88,48 @@ export function startLayout(): void {
   // layout toggle is off, because the photo rules are not gated by it.
   classifyMediaFrames();
 
-  // X re-renders the shell on navigation; keep the marker on the current root.
+  // X re-renders the shell on navigation; keep the marker on the
+  // current root. Incremental (v0.9.32): classify only posts that
+  // changed, and only re-mark the layout root when layout/focus
+  // rules actually key off it — previously every mutation batch
+  // paid a full-document media classification.
+  const dirty = new Set<HTMLElement>();
+  let shellDirty = true;
   const refresh = throttle(() => {
-    // Focus mode's grid rules also key off the layout markers;
-    // maintain them even when layout tuning itself is off.
-    if (getSettings().layout.enabled || getSettings().reading.focusMode) markLayoutRoot();
-    classifyMediaFrames();
+    if (
+      shellDirty &&
+      (getSettings().layout.enabled || getSettings().reading.focusMode)
+    ) {
+      markLayoutRoot();
+    }
+    shellDirty = false;
+    if (dirty.size > 0) {
+      const batch = new Set(dirty);
+      dirty.clear();
+      classifyMediaFrames(batch);
+    }
   }, 400);
-  const observer = new MutationObserver(refresh);
+  const observer = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      const target = m.target as Element;
+      if (target instanceof Element) {
+        const article = target.closest?.<HTMLElement>(ARTICLE_SELECTOR);
+        if (article) dirty.add(article);
+        else if (m.type === 'childList') shellDirty = true;
+      }
+      if (m.type === 'childList') {
+        for (const node of m.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          if (node.classList?.contains('omx-hidden-bar')) continue;
+          if (node.matches?.(ARTICLE_SELECTOR)) dirty.add(node as HTMLElement);
+          for (const inner of node.querySelectorAll?.<HTMLElement>(ARTICLE_SELECTOR) ?? []) {
+            dirty.add(inner);
+          }
+        }
+      }
+    }
+    if (dirty.size > 0 || shellDirty) refresh();
+  });
   // Virtual-list recycling often reuses a cell changing only
   // style/src attributes (no childList mutation): without these,
   // a recycled frame keeps stale tags/inline vars and can render

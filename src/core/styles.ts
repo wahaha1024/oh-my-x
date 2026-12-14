@@ -75,11 +75,14 @@ const BASE_CSS = `
   --omx-ok: #2f7d52;
   --omx-warn: #9a6b12;
   --omx-danger: #b3362f;
-  --omx-glass-bg: rgba(255, 255, 255, .92);
-  --omx-glass-bg-soft: rgba(255, 255, 255, .78);
+  /* .92 let ~8% of black timeline text ghost through the panel
+     (live 2026-12-14); .99 + stronger blur keeps the glass hint
+     without readable bleed-through. Dark theme keeps its tint. */
+  --omx-glass-bg: rgba(255, 255, 255, .99);
+  --omx-glass-bg-soft: rgba(255, 255, 255, .92);
   /* saturate(1.5) amplified green timeline content through the
      light glass (read as a green tint with eye-care off). */
-  --omx-glass-blur: blur(10.25px) saturate(1.05);
+  --omx-glass-blur: blur(16px) saturate(1.1);
   --omx-glass-btn: rgba(255, 255, 255, .25);
   --omx-glass-border: rgba(0, 0, 0, .15);
   --omx-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .65);
@@ -107,7 +110,7 @@ const BASE_CSS = `
   user-select: none;
   touch-action: none;
   box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
-  opacity: .55;
+  opacity: .85;
   transition: opacity .22s var(--omx-glass-ease), border-color .22s var(--omx-glass-ease), transform .22s var(--omx-glass-ease);
 }
 .omx-badge:hover,
@@ -272,7 +275,9 @@ const BASE_CSS = `
 .omx-backtop {
   position: fixed;
   right: 18px;
-  bottom: 150px;
+  /* Sit in the same right-edge stack as X's Grok/messages buttons
+     with a clear gap above them instead of overlapping. */
+  bottom: 168px;
   width: 40px;
   height: 40px;
   display: grid;
@@ -285,7 +290,7 @@ const BASE_CSS = `
   color: var(--omx-accent);
   font-size: 18px;
   cursor: pointer;
-  opacity: .7;
+  opacity: .85;
   box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
   z-index: 2147482999;
   transition: opacity .15s ease;
@@ -356,8 +361,8 @@ const BASE_CSS = `
   overflow: hidden;
   box-shadow: 0 16px 48px rgba(0, 0, 0, .45);
   font-family: var(--omx-font);
-  backdrop-filter: blur(10.25px) saturate(1.5);
-  -webkit-backdrop-filter: blur(10.25px) saturate(1.5);
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
 }
 @keyframes omx-tp-rise {
   from { transform: scale(.92); opacity: 0; }
@@ -391,15 +396,18 @@ const BASE_CSS = `
   border: 0;
   background: transparent;
   color: inherit;
-  opacity: .65;
-  font-size: 18px;
+  opacity: .75;
+  font-size: 22px;
   line-height: 1;
-  padding: 4px 8px;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 9999px;
   cursor: pointer;
   flex: none;
 }
-.omx-tp-close:hover { opacity: 1; }
-.omx-tp-body { overflow-y: auto; flex: 1; min-height: 0; }
+.omx-tp-close:hover { opacity: 1; background: rgba(127, 127, 127, .16); }
+.omx-tp-body { overflow-y: auto; flex: 1; min-height: 0; padding-bottom: 8px; }
 /* The cloned post must size to its content: X's article carries
    height:100% of its virtual-list cell, and in the popup that
    resolves against the body height, stretching the thread
@@ -508,6 +516,10 @@ const BASE_CSS = `
   padding: 10px 14px;
   border-top: 1px solid rgba(128, 128, 128, .35);
   flex: none;
+  /* Solid bar (inherits the modal tint set inline at open via
+     --omx-tp-bg): the translucent bar let image captions bleed
+     through and read as covering the photo (live 2026-12-14). */
+  background: var(--omx-tp-bg, var(--omx-surface));
 }
 .omx-tp-open {
   appearance: none;
@@ -682,7 +694,7 @@ const BASE_CSS = `
   right: 18px;
   /* Above the back-to-top button (bottom:150px) and X's chat
      button, which the old bottom:74px overlapped. */
-  bottom: 204px;
+  bottom: 282px;
   max-width: min(420px, calc(100vw - 36px));
   background: var(--omx-glass-bg);
   -webkit-backdrop-filter: var(--omx-glass-blur);
@@ -707,32 +719,68 @@ const BASE_CSS = `
   border-bottom: 1px solid var(--omx-line);
 }
 
-.omx-hidden-placeholder {
-  padding: 6px 16px;
-  font-size: 12px;
-  color: #71767b;
-  background: rgba(127, 127, 127, .08);
+/* Filter placeholder bar: replaces a silently-hidden post. It
+   lives INSIDE the virtual-list cell (v0.9.32 style fix): as a
+   sibling it reserved no space in X's transformed cell layout,
+   so the next post overlapped it. The cell keeps its place in
+   the list, everything except the bar is hidden. */
+.omx-cell-hidden > *:not(.omx-hidden-bar) { display: none !important; }
+.omx-hidden-bar {
+  display: block;
+  width: 100%;
+  appearance: none;
+  border: 0;
   border-bottom: 1px solid rgba(127, 127, 127, .2);
+  background: rgba(127, 127, 127, .06);
+  color: #71767b;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  padding: 6px 16px;
   cursor: pointer;
 }
-.omx-hidden-placeholder:hover { color: #1d9bf0; }
+.omx-hidden-bar:hover { color: var(--omx-accent, #1d9bf0); background: rgba(127, 127, 127, .12); }
+
+/* Health warning dot on the floating badge. */
+.omx-badge { position: relative; }
+.omx-badge.omx-badge-warn::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--omx-warn, #d8a03d);
+  border: 1.5px solid rgba(255, 255, 255, .85);
+}
 
 .omx-inline-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 3px;
   appearance: none;
   border: 0;
   background: transparent;
-  color: var(--omx-faint, #71767b);
+  /* Match X's native action-bar icon colour/size (18px glyph in a
+     ~34px round hit area) instead of 12px text glyphs. */
+  color: #71767b;
   font: inherit;
-  font-size: 12px;
-  padding: 3px 6px;
+  font-size: 13px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  margin: -4px 0;
   border-radius: 9999px;
   cursor: pointer;
+  flex: none;
 }
+.omx-inline-btn svg { width: 18px; height: 18px; display: block; }
+.omx-inline-btn[data-active="true"] { color: var(--omx-accent, #f0a04b); }
 .omx-inline-btn { border-radius: 9999px; transition: transform .22s var(--omx-glass-ease), color .22s var(--omx-glass-ease), background .22s var(--omx-glass-ease); }
-.omx-inline-btn:hover { color: var(--omx-accent, #f0a04b); background: rgba(127, 127, 127, .16); transform: scale(1.02); }
+.omx-inline-btn:hover { color: var(--omx-accent, #f0a04b); background: rgba(240, 160, 75, .12); }
 
 .omx-load-more { display: block; width: 100%; margin-top: 10px; }
 @media (max-width: 700px) {

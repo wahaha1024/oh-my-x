@@ -26,6 +26,10 @@ export interface EyeCareSettings {
 
 export interface PopupSettings {
   enabled: boolean;
+  /** Click X's "Show more" in the timeline copy before cloning
+   *  into the popup. Default off: opening the popup must not
+   *  operate X on the user's behalf unasked. */
+  autoExpandShowMore: boolean;
 }
 
 export interface CustomJsSettings {

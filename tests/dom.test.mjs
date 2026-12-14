@@ -976,11 +976,11 @@ test('promoted: label with timestamp and deep label hide, body mention stays', a
   window.eval(bundle);
   await new Promise((r) => setTimeout(r, 250));
   const items = [...window.document.querySelectorAll('li')];
-  assert.equal(items[0].style.display, 'none', 'promoted with timestamp should hide');
-  assert.equal(items[1].style.display, 'none', 'promoted with deep label should hide');
-  assert.notEqual(items[2].style.display, 'none', 'body mention must stay visible');
-  assert.equal(items[3].style.display, 'none', 'separator-prefixed label should hide');
-  assert.equal(items[4].style.display, 'none', 'icon+label leaf should hide');
+  assert.ok(items[0].classList.contains('omx-cell-hidden'), 'promoted with timestamp should hide');
+  assert.ok(items[1].classList.contains('omx-cell-hidden'), 'promoted with deep label should hide');
+  assert.ok(!items[2].classList.contains('omx-cell-hidden'), 'body mention must stay visible');
+  assert.ok(items[3].classList.contains('omx-cell-hidden'), 'separator-prefixed label should hide');
+  assert.ok(items[4].classList.contains('omx-cell-hidden'), 'icon+label leaf should hide');
 });
 
 test('image click opens lightbox only, not popup', async () => {
@@ -1051,7 +1051,7 @@ test('video play click passes through and post survives poster->video swap', asy
     assert.ok(!lightbox || lightbox.hidden, 'lightbox must not open on video click');
     const popup = doc.querySelector('.omx-tweet-popup');
     assert.ok(!popup || popup.hidden, 'popup must not open on video click');
-    assert.notEqual(li.style.display, 'none', 'post must stay visible');
+    assert.ok(!li.classList.contains('omx-cell-hidden'), 'post must stay visible');
   }
 
   // X swaps poster -> <video> and adds player chrome (including a
@@ -1062,7 +1062,7 @@ test('video play click passes through and post survives poster->video swap', asy
     <span aria-label="广告">广告</span><span>0:42</span>
     <button aria-label="暂停">pause</button>`;
   await new Promise((r) => setTimeout(r, 800));
-  assert.notEqual(li.style.display, 'none', 'post must survive poster->video rescan');
+  assert.ok(!li.classList.contains('omx-cell-hidden'), 'post must survive poster->video rescan');
   assert.equal(li.hasAttribute('data-omx-hidden'), false);
   assert.equal(doc.querySelector('[role="article"]').classList.contains('omx-media-frame'), false);
   assert.equal(doc.querySelector('article').classList.contains('omx-media-cap'), false);
@@ -1270,7 +1270,7 @@ test('range labels snap to slider grid (content width / line height)', async () 
   search.dispatchEvent(new window.Event('input', { bubbles: true }));
   await wait(30);
   const adultRow = rowOf('过滤黄推');
-  assert.notEqual(adultRow.style.display, 'none', 'search 隐藏 should surface 过滤黄推');
+  assert.ok(!adultRow.classList.contains('omx-cell-hidden'), 'search 隐藏 should surface 过滤黄推');
   // Panel tab persisted.
   assert.equal(window.__gmStore.get('ohmyx.panelTab'), 'settings');
   // Quote three-state + layout editor undo exist.
@@ -1310,12 +1310,12 @@ test('focus mode, quote dim, sticky bar and banner CSS present', async () => {
   assert.match(css, /data-omx-quote="dim"\][^{]*\{[^}]*opacity: \.55/);
   assert.match(css, /\[role="tablist"\][^{]*\{[^}]*--omx-x-bg/);
   assert.match(css, /profile_banners[^}]*max-height: 220px/);
-  // Eye-care off: no tint overlay; badge sits below the search box;
-  // toast clears back-to-top/chat.
+  // Eye-care off: no tint overlay; badge defaults to the right-edge
+  // stack above back-to-top; toast clears badge/back-to-top/chat.
   assert.equal(doc.getElementById('omx-eye-care-overlay'), null);
-  assert.equal(doc.getElementById('omx-root').style.top, '76px');
+  assert.equal(doc.getElementById('omx-root').style.bottom, '222px');
   const baseCss = [...doc.querySelectorAll('style')].map((el) => el.textContent).join('\n');
-  assert.match(baseCss, /\.omx-toast \{[^}]*bottom: 204px/);
+  assert.match(baseCss, /\.omx-toast \{[^}]*bottom: 282px/);
 });
 
 test('about tab has check-update button that reports newer version', async () => {
@@ -1401,7 +1401,7 @@ test('filter toggle off unhides posts, recycled node restored', async () => {
   await wait(250);
   const doc = window.document;
   const li = doc.querySelector('li');
-  assert.equal(li.style.display, 'none', 'promoted hidden first');
+  assert.ok(li.classList.contains('omx-cell-hidden'), 'promoted hidden first');
   // Simulate X recycling the node for a normal post.
   li.querySelector('span:last-child')?.remove();
   li.querySelector('a[href="/ibkr/status/301"]').setAttribute('href', '/alice/status/999');
@@ -1409,7 +1409,7 @@ test('filter toggle off unhides posts, recycled node restored', async () => {
   label?.remove();
   li.appendChild(doc.createElement('div'));
   await wait(400);
-  assert.notEqual(li.style.display, 'none', 'recycled normal post visible again');
+  assert.ok(!li.classList.contains('omx-cell-hidden'), 'recycled normal post visible again');
 });
 
 test('jpeg screenshot downloads instead of throwing on data URL', async () => {
@@ -1473,9 +1473,9 @@ test('filter: telegram mention and nickname 广告 stay, low-engagement ignores 
   window.eval(bundle);
   await wait(300);
   const items = [...window.document.querySelectorAll('li')];
-  assert.notEqual(items[0].style.display, 'none', 'telegram mention stays');
-  assert.notEqual(items[1].style.display, 'none', 'nickname 广告 stays');
-  assert.equal(items[2].style.display, 'none', '0 engagement + 5000 views is low');
+  assert.ok(!items[0].classList.contains('omx-cell-hidden'), 'telegram mention stays');
+  assert.ok(!items[1].classList.contains('omx-cell-hidden'), 'nickname 广告 stays');
+  assert.ok(items[2].classList.contains('omx-cell-hidden'), '0 engagement + 5000 views is low');
 });
 
 test('popup does not swallow quote role=link clicks', async () => {
@@ -1527,9 +1527,9 @@ test('quote hide removes the whole li shell, nested quoted article included', as
   window.eval(bundle);
   await new Promise((r) => setTimeout(r, 250));
   const items = [...window.document.querySelectorAll('li')];
-  assert.equal(items[0].style.display, 'none',
+  assert.ok(items[0].classList.contains('omx-cell-hidden'),
     'quoting post li shell must hide, not just the inner post div');
-  assert.notEqual(items[1].style.display, 'none', 'plain post stays visible');
+  assert.ok(!items[1].classList.contains('omx-cell-hidden'), 'plain post stays visible');
 });
 
 test('filter false positives: nickname, telegram, quoted promoted stay visible', async () => {
@@ -1556,7 +1556,7 @@ test('filter false positives: nickname, telegram, quoted promoted stay visible',
   await new Promise((r) => setTimeout(r, 250));
   const items = [...window.document.querySelectorAll('li')];
   for (const [i, li] of items.entries()) {
-    assert.notEqual(li.style.display, 'none', `post ${i} must stay visible`);
+    assert.ok(!li.classList.contains('omx-cell-hidden'), `post ${i} must stay visible`);
   }
 });
 
@@ -1579,13 +1579,14 @@ test('minEngagement excludes views and leaves unparseable posts visible', async 
   window.eval(bundle);
   await new Promise((r) => setTimeout(r, 250));
   const items = [...window.document.querySelectorAll('li')];
-  assert.equal(items[0].style.display, 'none', '0 engagement + 5000 views hides (views excluded)');
-  assert.notEqual(items[1].style.display, 'none', 'unparseable metrics stay visible');
-  assert.notEqual(items[2].style.display, 'none', 'high engagement stays visible');
+  assert.ok(items[0].classList.contains('omx-cell-hidden'), '0 engagement + 5000 views hides (views excluded)');
+  assert.ok(!items[1].classList.contains('omx-cell-hidden'), 'unparseable metrics stay visible');
+  assert.ok(!items[2].classList.contains('omx-cell-hidden'), 'high engagement stays visible');
 });
 
 test('big5: settings import rejects wrong file, partial import keeps current', async () => {
-  const dom = makeDom(undefined, { layout: { imageScale: 0.9 } });
+  // window.__omx is exposed only while custom JS is enabled (v0.9.32).
+  const dom = makeDom(undefined, { layout: { imageScale: 0.9 }, customJs: { enabled: true } });
   const { window } = dom;
   window.eval(bundle);
   await new Promise((r) => setTimeout(r, 100));
@@ -1597,7 +1598,7 @@ test('big5: settings import rejects wrong file, partial import keeps current', a
 });
 
 test('big5: stale tab patch does not resurrect other tab settings', async () => {
-  const shared = new Map();
+  const shared = new Map([['ohmyx.settings.v1', { customJs: { enabled: true } }]]);
   const mk = () => {
     const dom = makeDom();
     dom.window.GM_getValue = (k, f) => (shared.has(k) ? structuredClone(shared.get(k)) : f);
@@ -1613,7 +1614,7 @@ test('big5: stale tab patch does not resurrect other tab settings', async () => 
   assert.equal(shared.get('ohmyx.settings.v1').hotkeys, true);
 });
 
-test('big5: filter re-hides after React wipes display:none', async () => {
+test('big5: filter re-hides after React wipes hidden class', async () => {
   const dom = makeDom(`<main><ul><li id="adcell"><div role="article"><article role="none">
     <div><span>Author</span><a href="/a/status/7001"><time>1h</time></a><span>广告</span></div>
     <div dir="auto" class="text-body font-normal">buy stuff</div>
@@ -1623,11 +1624,11 @@ test('big5: filter re-hides after React wipes display:none', async () => {
   window.eval(bundle);
   await new Promise((r) => setTimeout(r, 400));
   const cell = window.document.getElementById('adcell');
-  assert.equal(cell.style.display, 'none');
-  cell.style.removeProperty('display');
+  assert.ok(cell.classList.contains('omx-cell-hidden'));
+  cell.classList.remove('omx-cell-hidden');
   window.document.body.appendChild(window.document.createElement('div'));
   await new Promise((r) => setTimeout(r, 500));
-  assert.equal(cell.style.display, 'none', 'ad re-hidden after style wipe');
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'ad re-hidden after style wipe');
 });
 
 test('big5: quoted photo does not make outer photo multi', async () => {
@@ -1682,4 +1683,58 @@ test('big5: autoClean does not delete archive while recording off', async () => 
     };
   });
   assert.equal(survives, true, 'old imported record survives with recording off');
+});
+
+test('v0.9.32: hidden post leaves placeholder bar, click expands and collapses', async () => {
+  const dom = makeDom(`<main><ul><li id="adcell"><div role="article"><article role="none">
+    <div><span>Author</span><a href="/a/status/7001"><time>1h</time></a><span>广告</span></div>
+    <div dir="auto" class="text-body font-normal">buy stuff</div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li></ul></main>`, { filter: { ads: true } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 400));
+  const cell = window.document.getElementById('adcell');
+  // Bar lives inside the cell; contents hidden via class so the
+  // virtual list reserves the bar's height (style fix 2026-12-14).
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'cell contents hidden');
+  const bar = window.document.querySelector('.omx-hidden-bar');
+  assert.ok(bar, 'placeholder bar exists');
+  assert.equal(bar.parentNode, cell, 'bar inside cell');
+  assert.match(bar.textContent, /已隐藏/);
+  bar.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.ok(!cell.classList.contains('omx-cell-hidden'), 'click expands original post');
+  assert.match(bar.textContent, /已展开/);
+  // A mutation batch must not re-hide a manually expanded post.
+  window.document.body.appendChild(window.document.createElement('div'));
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(!cell.classList.contains('omx-cell-hidden'), 'expanded post stays expanded');
+  bar.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'second click collapses');
+});
+
+test('v0.9.32: window.__omx absent while custom JS disabled', async () => {
+  const dom = makeDom();
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(window.__omx, undefined);
+});
+
+test('v0.9.32: body text extraction survives Tailwind class rename', async () => {
+  // Renamed classes: no .text-body/.font-normal anywhere. The
+  // structural fallback must still find the body (longest
+  // dir=auto outside header/action bar), so custom-word filtering
+  // keeps working instead of silently dying.
+  const dom = makeDom(`<main><ul><li id="cell1"><div role="article"><article role="none">
+    <div><span class="font-semibold truncate">Alice</span><span>@alice</span><a href="/alice/status/7009"><time>1h</time></a></div>
+    <div dir="auto" class="renamed-body-x">this post mentions BLOCKMEWORD clearly</div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li></ul></main>`, { filter: { customBlockWords: ['blockmeword'] } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 400));
+  const cell = window.document.getElementById('cell1');
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'custom-word filter still hides via fallback text');
+  assert.ok(window.document.querySelector('.omx-hidden-bar'), 'placeholder bar shown');
 });

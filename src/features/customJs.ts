@@ -1,4 +1,4 @@
-import { exportSettings, getSettings, importSettings, patchSection, updateSettings } from '../core/config';
+import { exportSettings, getSettings, importSettings, onSettingsChange, patchSection, updateSettings } from '../core/config';
 import { t } from '../core/i18n';
 import { applyLayout, applyReading } from '../core/styles';
 import { toast } from '../ui/overlay';
@@ -168,7 +168,24 @@ export async function runCustomJs(force = false): Promise<CustomJsResult> {
   return { ok: true, ran: false };
 }
 
+function unexposeDebugHandle(): void {
+  try {
+    const w = pageWindow();
+    if (w.__omx) delete w.__omx;
+  } catch {
+    /* page window not writable from here; nothing was exposed */
+  }
+}
+
 export function startCustomJs(): void {
-  exposeDebugHandle();
+  // v0.9.32: window.__omx carries full settings read/write, so it
+  // is exposed only while custom JS is enabled (runCustomJs also
+  // exposes for a manual "Run now"). Previously it was hung on the
+  // page unconditionally, readable/callable by X itself.
+  if (getSettings().customJs.enabled) exposeDebugHandle();
+  onSettingsChange((settings) => {
+    if (settings.customJs.enabled) exposeDebugHandle();
+    else unexposeDebugHandle();
+  });
   void runCustomJs();
 }

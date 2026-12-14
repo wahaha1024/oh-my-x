@@ -240,63 +240,259 @@ function pageWindow(): Window & typeof globalThis {
   return (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window) as Window & typeof globalThis;
 }
 
-export function installNetworkHooks(): void {
-  const win = pageWindow() as Window & typeof globalThis & { __omxHooked?: boolean };
-  if (win.__omxHooked) return;
-  win.__omxHooked = true;
+/**
+ * Hook status, surfaced in the panel so a dead hook is never
+ * silent again (v0.9.31 audit: under Firefox + Violentmonkey the
+ * unsafeWindow assignments never landed on the page, so the whole
+ * GraphQL path — ad/adult/custom-word network filtering and post
+ * harvesting — was dead with no hint anywhere).
+ */
+export type NetworkHookStatus = 'pending' | 'ok' | 'failed';
+let hookStatus: NetworkHookStatus = 'pending';
+let hookPayloads = 0;
+const hookListeners = new Set<(s: NetworkHookStatus) => void>();
 
-  const originalFetch = win.fetch;
-  win.fetch = function patchedFetch(this: unknown, ...args: Parameters<typeof fetch>) {
-    const input = args[0];
-    const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-    const promise = originalFetch.apply(this, args);
-    if (shouldInspect(url)) {
-      promise
-        .then((res) => {
-          res
-            .clone()
-            .text()
-            .then((text) => {
-              const data = tryParse(text);
-              if (data) harvestPayload(data);
-            })
-            .catch(() => {});
-        })
-        .catch(() => {});
+export function getNetworkHookStatus(): { status: NetworkHookStatus; payloads: number } {
+  return { status: hookStatus, payloads: hookPayloads };
+}
+
+export function onNetworkHookStatus(fn: (s: NetworkHookStatus) => void): () => void {
+  hookListeners.add(fn);
+  return () => hookListeners.delete(fn);
+}
+
+function setHookStatus(next: NetworkHookStatus): void {
+  if (hookStatus === next) return;
+  hookStatus = next;
+  for (const fn of hookListeners) {
+    try {
+      fn(next);
+    } catch {
+      /* listener */
+    }
+  }
+}
+
+/**
+ * Page-world hook source. It is injected as a <script> element so
+ * it runs in the page's own world in every manager/browser combo
+ * (assigning through unsafeWindow only works where unsafeWindow
+ * really is the page window — Chrome + Tampermonkey yes, Firefox
+ * + Violentmonkey no). Payloads cross back over postMessage with
+ * a per-load random channel id; the sandbox validates source,
+ * origin and channel before harvesting. The injected code only
+ * reads response copies; it never alters requests or responses.
+ */
+function hookSource(channel: string): string {
+  return `;(function(){
+  var CHANNEL = ${JSON.stringify(channel)};
+  if (window.__omxHooked) {
+    window.postMessage({ __omxBridge: CHANNEL, kind: 'ready' }, location.origin);
+    return;
+  }
+  window.__omxHooked = true;
+  function inspect(url) {
+    return url.indexOf('/graphql/') !== -1 || url.indexOf('/i/api/') !== -1 || url.indexOf('/2/timeline') !== -1;
+  }
+  function send(url, text) {
+    try {
+      if (!text || (text[0] !== '{' && text[0] !== '[')) return;
+      window.postMessage({ __omxBridge: CHANNEL, kind: 'payload', url: url, text: text }, location.origin);
+    } catch (e) { /* bridge closed */ }
+  }
+  var originalFetch = window.fetch;
+  window.fetch = function() {
+    var input = arguments[0];
+    var url = typeof input === 'string' ? input : (input && input.url) || String(input);
+    var promise = originalFetch.apply(this, arguments);
+    if (inspect(url)) {
+      promise.then(function(res) {
+        res.clone().text().then(function(text) { send(url, text); }).catch(function() {});
+      }).catch(function() {});
     }
     return promise;
   };
-
-  const OrigXHR = win.XMLHttpRequest;
-  const origOpen = OrigXHR.prototype.open;
-  const origSend = OrigXHR.prototype.send;
-
-  OrigXHR.prototype.open = function patchedOpen(
-    this: XMLHttpRequest & { __omxUrl?: string },
-    method: string,
-    url: string | URL,
-    ...rest: unknown[]
-  ) {
+  var OrigXHR = window.XMLHttpRequest;
+  var origOpen = OrigXHR.prototype.open;
+  var origSend = OrigXHR.prototype.send;
+  // Plain assignment to prototype.open silently no-ops in
+  // Firefox (verified live: open stayed native while send
+  // patched), so defineProperty with assignment fallback.
+  function patch(obj, key, fn) {
+    try {
+      Object.defineProperty(obj, key, { value: fn, writable: true, configurable: true });
+    } catch (e) { /* fall through */ }
+    if (obj[key] !== fn) {
+      try { obj[key] = fn; } catch (e) { /* give up on this one */ }
+    }
+  }
+  patch(OrigXHR.prototype, 'open', function(method, url) {
     this.__omxUrl = String(url);
-    return (origOpen as (...a: unknown[]) => void).call(this, method, url, ...rest);
-  } as typeof OrigXHR.prototype.open;
-
-  OrigXHR.prototype.send = function patchedSend(
-    this: XMLHttpRequest & { __omxUrl?: string },
-    ...args: unknown[]
-  ) {
-    this.addEventListener('load', () => {
-      const url = this.__omxUrl || '';
-      if (!shouldInspect(url)) return;
+    return origOpen.apply(this, arguments);
+  });
+  patch(OrigXHR.prototype, 'send', function() {
+    var self = this;
+    this.addEventListener('load', function() {
+      var url = self.__omxUrl || '';
+      if (!inspect(url)) return;
       try {
-        if (!this.responseType || this.responseType === 'text') {
-          const data = tryParse(this.responseText);
-          if (data) harvestPayload(data);
-        }
-      } catch {
-        /* ignore */
-      }
+        if (!self.responseType || self.responseType === 'text') send(url, self.responseText);
+      } catch (e) { /* ignore */ }
     });
-    return (origSend as (...a: unknown[]) => void).apply(this, args);
-  } as typeof OrigXHR.prototype.send;
+    return origSend.apply(this, arguments);
+  });
+  window.postMessage({ __omxBridge: CHANNEL, kind: 'ready' }, location.origin);
+})();`;
+}
+
+let hooksInstalled = false;
+
+export function installNetworkHooks(): void {
+  if (hooksInstalled) return;
+  hooksInstalled = true;
+
+  const channel =
+    'omx-' +
+    Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) =>
+      b.toString(16).padStart(2, '0'),
+    ).join('');
+
+  window.addEventListener('message', (event: MessageEvent) => {
+    // No event.source === window check: in a userscript sandbox
+    // the page window is a different (Xray-wrapped) object, so
+    // that check silently dropped every bridge message under
+    // Firefox + Violentmonkey (verified live 2026-12-14: payloads
+    // were posted, counter stayed 0). Origin + the per-load
+    // random channel id are the authentication.
+    if (event.origin !== location.origin) return;
+    const data = event.data as { __omxBridge?: unknown; kind?: unknown; text?: unknown } | null;
+    if (!data || data.__omxBridge !== channel) return;
+    if (data.kind === 'ready') {
+      setHookStatus('ok');
+      return;
+    }
+    if (data.kind === 'payload' && typeof data.text === 'string') {
+      hookPayloads += 1;
+      const parsed = tryParse(data.text);
+      if (parsed) harvestPayload(parsed);
+    }
+  });
+
+  const inject = (): void => {
+    try {
+      const script = document.createElement('script');
+      // X's CSP carries a nonce, which disables 'unsafe-inline';
+      // copy the nonce from one of X's own scripts (same trick as
+      // custom JS). At document-start there may be none yet — the
+      // retry below covers that.
+      const nonceEl = document.querySelector('script[nonce]') as HTMLScriptElement | null;
+      const nonce = nonceEl ? nonceEl.getAttribute('nonce') || nonceEl.nonce || '' : '';
+      if (nonce) {
+        script.nonce = nonce;
+        script.setAttribute('nonce', nonce);
+      }
+      script.textContent = hookSource(channel);
+      (document.head || document.documentElement).appendChild(script);
+      script.remove();
+    } catch {
+      /* status stays pending; retry/fallback decides */
+    }
+  };
+
+  inject();
+  // If the first injection was CSP-blocked (no nonce available at
+  // document-start), retry on a short ladder — the timeline's
+  // first GraphQL response can land within a second, and missing
+  // it means the first screenful is DOM-filtered only. The
+  // injected code is idempotent (__omxHooked guard). After the
+  // ladder, fall back to direct unsafeWindow patching (works in
+  // Chrome + Tampermonkey), then report failure instead of dying
+  // silently.
+  for (const delay of [300, 800, 1500]) {
+    window.setTimeout(() => {
+      if (hookStatus !== 'ok') inject();
+    }, delay);
+  }
+  window.setTimeout(() => {
+    if (hookStatus === 'ok') return;
+    if (installDirectHooks(channel)) {
+      setHookStatus('ok');
+    } else {
+      setHookStatus('failed');
+      console.warn('[Oh My X] network hook failed; DOM-only filtering remains');
+    }
+  }, 3000);
+}
+
+/**
+ * Fallback: patch through unsafeWindow directly. Only succeeds
+ * where unsafeWindow is the real page window; verified by reading
+ * the marker back through a fresh page-world probe is impossible
+ * from the sandbox, so success means "assignments stuck on the
+ * object we were given" — the panel payload counter shows whether
+ * data actually flows.
+ */
+function installDirectHooks(channel: string): boolean {
+  try {
+    const win = pageWindow() as Window & typeof globalThis & { __omxHooked?: boolean };
+    if (win.__omxHooked) return true;
+    const originalFetch = win.fetch;
+    win.fetch = function patchedFetch(this: unknown, ...args: Parameters<typeof fetch>) {
+      const input = args[0];
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const promise = originalFetch.apply(this, args);
+      if (shouldInspect(url)) {
+        promise
+          .then((res) => {
+            res
+              .clone()
+              .text()
+              .then((text) => {
+                hookPayloads += 1;
+                const data = tryParse(text);
+                if (data) harvestPayload(data);
+              })
+              .catch(() => {});
+          })
+          .catch(() => {});
+      }
+      return promise;
+    };
+    const OrigXHR = win.XMLHttpRequest;
+    const origOpen = OrigXHR.prototype.open;
+    const origSend = OrigXHR.prototype.send;
+    OrigXHR.prototype.open = function patchedOpen(
+      this: XMLHttpRequest & { __omxUrl?: string },
+      method: string,
+      url: string | URL,
+      ...rest: unknown[]
+    ) {
+      this.__omxUrl = String(url);
+      return (origOpen as (...a: unknown[]) => void).call(this, method, url, ...rest);
+    } as typeof OrigXHR.prototype.open;
+    OrigXHR.prototype.send = function patchedSend(
+      this: XMLHttpRequest & { __omxUrl?: string },
+      ...args: unknown[]
+    ) {
+      this.addEventListener('load', () => {
+        const url = this.__omxUrl || '';
+        if (!shouldInspect(url)) return;
+        try {
+          if (!this.responseType || this.responseType === 'text') {
+            hookPayloads += 1;
+            const data = tryParse(this.responseText);
+            if (data) harvestPayload(data);
+          }
+        } catch {
+          /* ignore */
+        }
+      });
+      return (origSend as (...a: unknown[]) => void).apply(this, args);
+    } as typeof OrigXHR.prototype.send;
+    win.__omxHooked = true;
+    void channel;
+    return win.fetch !== originalFetch;
+  } catch {
+    return false;
+  }
 }

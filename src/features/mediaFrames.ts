@@ -226,11 +226,12 @@ function capChainOf(
 }
 
 /**
- * Tag every media frame on the page. Idempotent — elements already
- * tagged correctly are skipped, so re-running is cheap and never
- * re-triggers layout. Never throws.
+ * Tag media frames. With no argument, every frame on the page;
+ * with a set of articles, only those posts (incremental path,
+ * v0.9.32 — the full pass with getComputedStyle per shell was a
+ * standing tax on every mutation batch). Idempotent; never throws.
  */
-export function classifyMediaFrames(): void {
+export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): void {
   try {
     const frames = new Map<HTMLElement, boolean>();
     const caps = new Set<HTMLElement>();
@@ -265,7 +266,10 @@ export function classifyMediaFrames(): void {
     };
 
     // Old DOM frames (multi = more than one tweetPhoto inside).
-    for (const photo of document.querySelectorAll<HTMLElement>(PHOTO_SELECTOR)) {
+    const photoRoots: ParentNode[] = onlyArticles ? Array.from(onlyArticles) : [document];
+    for (const photo of photoRoots.flatMap((r) =>
+      Array.from(r.querySelectorAll<HTMLElement>(PHOTO_SELECTOR)),
+    )) {
       try {
         const frame = photo.closest<HTMLElement>(OLD_FRAME_SELECTOR);
         if (!frame) continue;
@@ -283,7 +287,7 @@ export function classifyMediaFrames(): void {
     // per photo, several photos per post) count as multi. Photos
     // sharing one overflow-hidden container mark that container
     // once (frames/caps are a Map/Set).
-    for (const article of postElements()) {
+    for (const article of onlyArticles ?? postElements()) {
       try {
         const images = postImagesOf(article);
         const multi = images.length > 1;
@@ -335,9 +339,14 @@ export function classifyMediaFrames(): void {
     // text post (that would clip text at the image max-height).
     // Drop stale tags outside the popup clone (whose copied tags
     // are intentional and not part of this classification pass).
-    for (const el of document.querySelectorAll<HTMLElement>(
-      `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}`,
-    )) {
+    const taggedSelector =
+      `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}`;
+    const tagged = onlyArticles
+      ? Array.from(onlyArticles).flatMap((a) =>
+          Array.from(a.querySelectorAll<HTMLElement>(taggedSelector)),
+        )
+      : Array.from(document.querySelectorAll<HTMLElement>(taggedSelector));
+    for (const el of tagged) {
       try {
         if (el.closest('.omx-tweet-popup')) continue;
         if (!frames.has(el)) {

@@ -136,18 +136,22 @@ function openTweetPopup(article: Element): void {
   // twice. The header is just the popup's title now.
   tpTitle.textContent = t('settings.popup.title');
   tpOpenBtn.href = statusUrl;
-  // Glass tint: reuse X's own theme background colour at 0.92 alpha
-  // (the CSS blur does the rest). 0.6 was too see-through to read
-  // against; 0.92 keeps a hint of glass while the text stays
-  // readable. Without backdrop-filter support, fall back to the
-  // solid colour so text stays readable.
+  // Glass tint: reuse X's own theme background colour. 0.92 let
+  // the original post ghost through behind the clone (live
+  // 2026-12-14), so light themes go 0.99 / dark 0.97 — a hint of
+  // glass, no readable bleed-through. The foot bar gets the solid
+  // colour via --omx-tp-bg so image captions never show through
+  // it. Without backdrop-filter support, fall back to solid.
   try {
     const cs = getComputedStyle(document.body);
     const m = (cs.backgroundColor || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
     if (m && tpModal) {
       const glass =
         typeof CSS !== 'undefined' && CSS.supports && CSS.supports('backdrop-filter', 'blur(10px)');
-      tpModal.style.backgroundColor = `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${glass ? 0.92 : 1})`;
+      const lum = (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255;
+      const alpha = glass ? (lum > 0.4 ? 0.99 : 0.97) : 1;
+      tpModal.style.backgroundColor = `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${alpha})`;
+      tpModal.style.setProperty('--omx-tp-bg', `rgb(${m[1]}, ${m[2]}, ${m[3]})`);
       tpModal.style.color = cs.color || '';
     }
   } catch {
@@ -165,7 +169,9 @@ function openTweetPopup(article: Element): void {
     attachComments(article, tpBody, clone, statusUrl);
     tpOverlay.hidden = false;
   };
-  if (expandShowMore(article)) {
+  // v0.9.32: auto-expanding clicks X's own control on the user's
+  // behalf; only do it when the user opted in (default off).
+  if (getSettings().popup.autoExpandShowMore && expandShowMore(article)) {
     window.setTimeout(show, 120);
   } else {
     show();

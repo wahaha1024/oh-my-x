@@ -3,6 +3,8 @@ import { checkForUpdate } from '../core/update';
 import { getSettings, onSettingsChange, patchSection } from '../core/config';
 import { t } from '../core/i18n';
 import { clamp } from '../core/utils';
+import { articleTextOf, postElements, tweetIdOf } from '../core/dom';
+import { getNetworkHookStatus, onNetworkHookStatus } from '../core/network';
 import { renderPostsView } from './posts-view';
 import { renderCustomJsView, renderSettingsView } from './settings-view';
 
@@ -125,7 +127,7 @@ export function toast(message: string, ms = 2200): void {
   el.textContent = message;
   // Stack above existing toasts instead of covering them.
   const existing = (root || document.body).querySelectorAll('.omx-toast').length;
-  if (existing > 0) el.style.bottom = `${204 + existing * 52}px`;
+  if (existing > 0) el.style.bottom = `${282 + existing * 52}px`;
   // Inside #omx-root so the glass/theme CSS variables resolve
   // (position:fixed keeps it viewport-anchored regardless).
   (root || document.body).appendChild(el);
@@ -136,14 +138,13 @@ function applyBadgePos(): void {
   if (!root) return;
   const b = getSettings().badge;
   if (b.left < 0 || b.top < 0) {
-    // Default: top-right corner (CSS), which never covers the account box
-    // at the bottom-left or X's floating buttons at the bottom-right.
+    // Default: right-edge stack above back-to-top (bottom:168) and
+    // X's Grok/messages buttons. Top-right sat on the search box /
+    // Premium card; mid-edge halved the panel height (avail cap).
     root.style.left = '';
-    // Below X's right-column search box (~53px tall at the top):
-    // at top:18px the badge sat on the search input's right end.
-    root.style.top = '76px';
+    root.style.top = '';
     root.style.right = '18px';
-    root.style.bottom = '';
+    root.style.bottom = '222px';
   } else {
     // Clamp into the viewport: a badge dragged on a large screen
     // must not be lost off-screen on a smaller window.
@@ -159,16 +160,17 @@ function applyBadgePos(): void {
 /** Open the panel on the side/vertical direction with more room. */
 function positionPanel(): void {
   if (!panel || !root) return;
-  const r = root.getBoundingClientRect();
+  // Measure the badge, not root: root's rect can include the open
+  // panel, which shrank avail to the 240px floor and clipped the
+  // settings list to a sliver (live 2026-12-14).
+  const badge = root.querySelector('.omx-badge');
+  const r = (badge || root).getBoundingClientRect();
   panel.dataset.side = r.left + r.width / 2 < window.innerWidth / 2 ? 'left' : 'right';
-  panel.dataset.vert = r.top + r.height / 2 < window.innerHeight / 2 ? 'down' : 'up';
-  // Cap panel height to the space on the opening side, or a badge
-  // mid-screen pushes half the panel off-viewport.
-  const avail =
-    panel.dataset.vert === 'down'
-      ? window.innerHeight - r.bottom - 16
-      : r.top - 16;
-  panel.style.maxHeight = `${Math.max(240, Math.min(window.innerHeight * 0.74, 720, avail))}px`;
+  const availDown = window.innerHeight - r.bottom - 72;
+  const availUp = r.top - 72;
+  panel.dataset.vert = availDown >= availUp ? 'down' : 'up';
+  const avail = Math.max(availDown, availUp);
+  panel.style.maxHeight = `${Math.max(280, Math.min(window.innerHeight * 0.8, 760, avail))}px`;
 }
 
 export function togglePanel(force?: boolean): void {
@@ -198,21 +200,48 @@ export function togglePanel(force?: boolean): void {
 function installHealthCheck(): void {
   const check = (): void => {
     if (!panel) return;
-    const ok =
+    const anchorsOk =
       !!document.querySelector('[role="article"], article[data-testid="tweet"]') ||
       (!!document.querySelector('main') && !!document.querySelector('nav a'));
-    const existing = panel.querySelector('.omx-health');
-    if (ok) {
-      existing?.remove();
-    } else if (!existing) {
-      const warn = document.createElement('div');
-      warn.className = 'omx-health';
-      warn.textContent = t('health.warning');
-      panel.insertBefore(warn, panel.firstChild);
+    // Half-failure probe (v0.9.32, audit #4): anchors can exist
+    // while body-text extraction is dead after an X class rename,
+    // which silently kills filtering/popup/copy. Sample real
+    // posts (status link + timestamp) and actually extract.
+    let textOk = true;
+    const samples = postElements()
+      .filter((a) => tweetIdOf(a) && a.querySelector('time'))
+      .slice(0, 8);
+    if (samples.length >= 3) {
+      textOk = samples.some((a) => articleTextOf(a).trim().length > 0);
     }
+    const hookFailed = getNetworkHookStatus().status === 'failed';
+    const problems: string[] = [];
+    if (!anchorsOk) problems.push(t('health.warning'));
+    if (!textOk) problems.push(t('health.warningText'));
+    if (hookFailed) problems.push(t('health.warningHook'));
+    const existing = panel.querySelector('.omx-health');
+    if (problems.length === 0) {
+      existing?.remove();
+    } else {
+      const text = problems.join(' ');
+      if (existing) {
+        if (existing.textContent !== text) existing.textContent = text;
+      } else {
+        const warn = document.createElement('div');
+        warn.className = 'omx-health';
+        warn.textContent = text;
+        panel.insertBefore(warn, panel.firstChild);
+      }
+    }
+    // Prominent signal without opening the panel.
+    root
+      ?.querySelector('.omx-badge')
+      ?.classList.toggle('omx-badge-warn', problems.length > 0);
   };
   window.setTimeout(check, 3000);
   window.setTimeout(check, 10000);
+  window.setTimeout(check, 30000);
+  onNetworkHookStatus(() => check());
 }
 
 export function mountOverlay(): void {

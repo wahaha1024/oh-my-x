@@ -11,6 +11,7 @@ import {
 import { t } from '../core/i18n';
 import type { EyeCareMode, LayoutSettings } from '../core/types';
 import { runCustomJs, type CustomJsResult } from '../features/customJs';
+import { getNetworkHookStatus, onNetworkHookStatus } from '../core/network';
 import { createLayoutEditor } from './layout-editor';
 
 function applyPreset(name: 'reading' | 'minimal' | 'default'): void {
@@ -533,6 +534,38 @@ export function renderSettingsView(): HTMLElement {
     ], (v) => patchSection('filter', { minEngagement: Number(v) })),
   );
 
+  // Network hook status (v0.9.32): success/failure is explicit,
+  // never a silent dead GraphQL path.
+  const hookRow = document.createElement('div');
+  hookRow.className = 'omx-row';
+  const hookLabel = document.createElement('span');
+  hookLabel.className = 'omx-row-label';
+  hookLabel.textContent = t('settings.hook.label');
+  const hookValue = document.createElement('span');
+  hookValue.className = 'omx-hook-status';
+  const renderHookStatus = (): void => {
+    const { status, payloads } = getNetworkHookStatus();
+    hookValue.textContent =
+      status === 'ok'
+        ? t('settings.hook.ok', { n: payloads })
+        : status === 'failed'
+          ? t('settings.hook.failed')
+          : t('settings.hook.pending');
+    hookValue.dataset.state = status;
+  };
+  renderHookStatus();
+  const offHook = onNetworkHookStatus(renderHookStatus);
+  // Settings view is rebuilt on open; drop the listener when the
+  // row leaves the document so listeners don't accumulate.
+  const hookCleanup = window.setInterval(() => {
+    if (!hookRow.isConnected) {
+      offHook();
+      window.clearInterval(hookCleanup);
+    }
+  }, 5000);
+  hookRow.append(hookLabel, hookValue);
+  filter.append(hookRow);
+
   const download = section(t('settings.section.download'));
   download.append(
     switchRow(t('settings.download.enabled'), s.download.enabled, (v) => patchSection('download', { enabled: v })),
@@ -547,6 +580,7 @@ export function renderSettingsView(): HTMLElement {
   const popup = section(t('settings.section.popup'));
   popup.append(
     switchRow(t('settings.popup.enabled'), s.popup?.enabled !== false, (v) => patchSection('popup', { enabled: v })),
+    switchRow(t('settings.popup.autoExpand'), s.popup?.autoExpandShowMore === true, (v) => patchSection('popup', { autoExpandShowMore: v })),
   );
 
   const screenshot = section(t('settings.section.screenshot'));

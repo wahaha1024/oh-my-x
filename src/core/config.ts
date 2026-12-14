@@ -60,7 +60,10 @@ export const DEFAULT_SETTINGS: Settings = {
     videos: true,
     gifs: true,
     zip: false,
-    longPressSelect: true,
+    // Default off (v0.9.32): long-press auto-download collides
+    // with drag-select / native long-press save gestures.
+    // Stored settings keep their saved value either way.
+    longPressSelect: false,
     lightbox: true,
     filenameTemplate: '{author}_{postId}_{index}',
     silent: false,
@@ -98,6 +101,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   popup: {
     enabled: true,
+    autoExpandShowMore: false,
   },
   customJs: {
     enabled: false,

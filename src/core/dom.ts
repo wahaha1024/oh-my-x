@@ -100,11 +100,11 @@ export function handleOf(article: Element): string {
     }
   }
   const nameNode = article.querySelector<HTMLElement>('[data-testid="User-Name"]');
-  const fromName = nameNode?.innerText.match(/@([A-Za-z0-9_]+)/)?.[1];
+  const fromName = (nameNode?.innerText || nameNode?.textContent || '').match(/@([A-Za-z0-9_]+)/)?.[1];
   if (fromName) return fromName;
   // New DOM: the header block carries "@handle" text.
   const head = contentRootOf(article).firstElementChild as HTMLElement | null;
-  return head?.innerText.match(/@([A-Za-z0-9_]+)/)?.[1] ?? '';
+  return (head?.innerText || head?.textContent || '').match(/@([A-Za-z0-9_]+)/)?.[1] ?? '';
 }
 
 /**
@@ -113,12 +113,41 @@ export function handleOf(article: Element): string {
  * pinned by .font-normal (nickname is .font-semibold); the
  * :not(.font-semibold) fallback covers a weight-class rename.
  */
-export function articleTextOf(article: Element): string {
-  const node =
+export function articleTextNodeOf(article: Element): HTMLElement | null {
+  const direct =
     article.querySelector<HTMLElement>('[data-testid="tweetText"]') ||
     article.querySelector<HTMLElement>('div[dir="auto"].text-body.font-normal') ||
     article.querySelector<HTMLElement>('div[dir="auto"][class~="whitespace-pre-wrap"].font-normal') ||
     article.querySelector<HTMLElement>('div[dir="auto"].text-body:not(.font-semibold)');
+  if (direct) return direct;
+  // Structural fallback (v0.9.32): if X renames the Tailwind
+  // classes, the selectors above return nothing and filtering /
+  // popup / copy silently die while the badge still shows. The
+  // body is the longest div[dir="auto"] that is not the nickname
+  // (semibold/truncate), not in the header block (author + time),
+  // not in the action bar and not inside a nested quoted post.
+  const root = contentRootOf(article);
+  const head = root.firstElementChild;
+  const bar = actionBarOf(article);
+  let best: HTMLElement | null = null;
+  let bestLen = 0;
+  for (const el of article.querySelectorAll<HTMLElement>('div[dir="auto"]')) {
+    if (el.closest(ARTICLE_SELECTOR) !== article) continue;
+    if (head && head.contains(el)) continue;
+    if (bar && bar.contains(el)) continue;
+    if (el.classList.contains('font-semibold') || el.classList.contains('truncate')) continue;
+    if (el.closest('a[href^="/"]:not([href*="/status/"])')) continue;
+    const len = (el.innerText || el.textContent || '').trim().length;
+    if (len > bestLen) {
+      best = el;
+      bestLen = len;
+    }
+  }
+  return best;
+}
+
+export function articleTextOf(article: Element): string {
+  const node = articleTextNodeOf(article);
   return node?.innerText ?? node?.textContent ?? '';
 }
 

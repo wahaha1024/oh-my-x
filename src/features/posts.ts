@@ -1,4 +1,4 @@
-import { getSettings } from '../core/config';
+import { getSettings, onSettingsChange } from '../core/config';
 import { articleTextOf, handleOf, postElements, postImagesOf, statusLinkOf, tweetIdOf } from '../core/dom';
 import { onTweet } from '../core/network';
 import { autoClean, getPost, putPost, trimPosts } from '../core/store';
@@ -7,6 +7,24 @@ import type { HarvestedTweet, PostRecord } from '../core/types';
 
 const seen = new Map<string, { firstSeen: number; lastSeen: number }>();
 const pending = new Map<string, PostRecord>();
+const SEEN_CAP = 10000;
+
+/** Bounded seen-set (audit #2): evicting an id only means a
+ *  re-seen post is re-captured, and capture merges user marks. */
+function markSeen(id: string): void {
+  const now = Date.now();
+  const state = seen.get(id);
+  if (state) {
+    state.lastSeen = now;
+    return;
+  }
+  seen.set(id, { firstSeen: now, lastSeen: now });
+  while (seen.size > SEEN_CAP) {
+    const oldest = seen.keys().next().value;
+    if (oldest === undefined) break;
+    seen.delete(oldest);
+  }
+}
 
 function sourceOfPath(): string {
   const path = location.pathname;
@@ -99,7 +117,7 @@ function captureFromDom(): void {
       if (!time) continue;
       const createdAt = time?.dateTime ? Date.parse(time.dateTime) : NaN;
       const handle = handleOf(article);
-      seen.set(id, { firstSeen: Date.now(), lastSeen: Date.now() });
+      markSeen(id);
       pending.set(id, {
         id,
         author: handle,
@@ -129,22 +147,36 @@ function captureFromDom(): void {
 
 export function startPostCapture(): void {
   const domScan = debounce(captureFromDom, 600);
-  domScan();
+  // Observer only while recording is on (v0.9.32): previously it
+  // watched the whole document and debounced a scan even with
+  // recording disabled (the default).
   const observer = new MutationObserver(domScan);
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  let observing = false;
+  const syncObserver = (): void => {
+    const s = getSettings();
+    const active = s.enabled && s.posts.enabled;
+    if (active && !observing) {
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      observing = true;
+      domScan();
+    } else if (!active && observing) {
+      observer.disconnect();
+      observing = false;
+    }
+  };
+  syncObserver();
+  onSettingsChange(syncObserver);
   onTweet((tweet) => {
     const settings = getSettings();
     if (!settings.enabled || !settings.posts.enabled) return;
     if (settings.filter.ads && tweet.isPromoted) return;
     if (settings.filter.adultSpam && tweet.isAdultSpam) return;
     if (sourceOfPath() === 'detail' && !settings.posts.recordDetailPage) return;
-    const now = Date.now();
-    const state = seen.get(tweet.id);
-    if (state) {
-      state.lastSeen = now;
+    if (seen.has(tweet.id)) {
+      markSeen(tweet.id);
       return;
     }
-    seen.set(tweet.id, { firstSeen: now, lastSeen: now });
+    markSeen(tweet.id);
     if (!pending.has(tweet.id)) pending.set(tweet.id, toRecord(tweet));
     flush();
 

@@ -306,16 +306,39 @@ function apply(): void {
   }
 }
 
+/** Anything the mutation tick actually needs to maintain? */
+function tweaksNeedObserver(): boolean {
+  const s = getSettings();
+  return Boolean(
+    s.layout.navDensity !== 'default' ||
+    s.reading.focusMode ||
+    s.layout.hideMetrics ||
+    s.filter.hideForYouTimeline,
+  );
+}
+
 export function startXTweaks(): void {
   installCss();
   apply();
-  onSettingsChange(apply);
 
   const tick = throttle(() => {
-    tagMainNav();
-    tagMetricCounts();
-    if (getSettings().filter.hideForYouTimeline) switchToFollowing();
+    const s = getSettings();
+    if (s.layout.navDensity !== 'default' || s.reading.focusMode) tagMainNav();
+    if (s.layout.hideMetrics) tagMetricCounts();
+    if (s.filter.hideForYouTimeline) switchToFollowing();
   }, 700);
   const observer = new MutationObserver(tick);
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  let observing = false;
+  const syncObserver = (): void => {
+    apply();
+    if (tweaksNeedObserver() && !observing) {
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      observing = true;
+    } else if (!tweaksNeedObserver() && observing) {
+      observer.disconnect();
+      observing = false;
+    }
+  };
+  syncObserver();
+  onSettingsChange(syncObserver);
 }

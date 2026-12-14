@@ -10,6 +10,7 @@ import {
   tweetIdOf as domTweetIdOf,
 } from '../core/dom';
 import { matchesCustomBlock, onTweet } from '../core/network';
+import { t } from '../core/i18n';
 import { debounce } from '../core/utils';
 import type { HarvestedTweet } from '../core/types';
 
@@ -27,6 +28,18 @@ const normLabel = (s: string): string =>
   s.replace(/[​-‍﻿]/g, '').replace(/\s+/g, ' ')
     .replace(/^[·•|]\s*|\s*[·•|]$/g, '').trim();
 const FILTERED_IDS = new Map<string, string>();
+const FILTERED_IDS_CAP = 2000;
+
+/** Bounded insert: long sessions harvested ids forever (audit #2). */
+function setFilteredId(id: string, reason: string): void {
+  if (FILTERED_IDS.has(id)) FILTERED_IDS.delete(id);
+  FILTERED_IDS.set(id, reason);
+  while (FILTERED_IDS.size > FILTERED_IDS_CAP) {
+    const oldest = FILTERED_IDS.keys().next().value;
+    if (oldest === undefined) break;
+    FILTERED_IDS.delete(oldest);
+  }
+}
 // cell -> tweet id it was hidden for. X recycles DOM nodes in the
 // virtual timeline: a node hidden for post A can be reused for
 // post B, and a WeakSet-only record left B hidden forever with no
@@ -141,14 +154,91 @@ function cellOf(article: Element): HTMLElement | null {
   return post;
 }
 
+// Placeholder bars (v0.9.32, audit #3): a hidden post leaves a
+// low-key bar instead of vanishing silently, so a false positive
+// is visible and one click expands the original post.
+const HIDDEN_BARS = new Map<HTMLElement, HTMLButtonElement>();
+// Cells the user manually expanded, keyed to the tweet id they
+// expanded; a recycled cell showing a different post re-hides.
+const EXPANDED_CELLS = new Map<HTMLElement, string>();
+
+const REASON_LABEL_KEYS: Record<string, string> = {
+  ad: 'filter.reason.ad',
+  'adult-spam': 'filter.reason.adultSpam',
+  'custom-word': 'filter.reason.customWord',
+  retweet: 'filter.reason.retweet',
+  quote: 'filter.reason.quote',
+  grok: 'filter.reason.grok',
+  'low-engagement': 'filter.reason.lowEngagement',
+};
+
+function barLabel(reason: string, expanded: boolean): string {
+  const label = t(REASON_LABEL_KEYS[reason] || 'filter.reason.other');
+  return expanded
+    ? t('filter.hiddenBarCollapse', { label })
+    : t('filter.hiddenBar', { label });
+}
+
+function ensureBar(cell: HTMLElement, reason: string, id: string): void {
+  let bar = HIDDEN_BARS.get(cell);
+  if (!bar) {
+    bar = document.createElement('button');
+    bar.type = 'button';
+    bar.className = 'omx-hidden-bar';
+    bar.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const cellId = HIDDEN_CELLS.get(cell) ?? id;
+      if (EXPANDED_CELLS.get(cell) === cellId && !cell.classList.contains('omx-cell-hidden')) {
+        EXPANDED_CELLS.delete(cell);
+        cell.classList.add('omx-cell-hidden');
+        bar!.textContent = barLabel(cell.getAttribute(HIDDEN_ATTR) || reason, false);
+      } else {
+        EXPANDED_CELLS.set(cell, cellId);
+        cell.classList.remove('omx-cell-hidden');
+        bar!.textContent = barLabel(cell.getAttribute(HIDDEN_ATTR) || reason, true);
+      }
+    });
+    HIDDEN_BARS.set(cell, bar);
+  }
+  const expanded = EXPANDED_CELLS.get(cell) === id && id !== '';
+  bar.textContent = barLabel(reason, expanded);
+  // Inside the cell, first child: as a sibling the bar reserved no
+  // space in X's virtual-list layout and the next post overlapped
+  // it (live 2026-12-14). Inside, the cell collapses to bar height
+  // and X remeasures it like any other cell.
+  if (bar.parentNode !== cell) {
+    cell.insertBefore(bar, cell.firstChild);
+  }
+}
+
+function removeBar(cell: HTMLElement): void {
+  const bar = HIDDEN_BARS.get(cell);
+  if (bar) {
+    bar.remove();
+    HIDDEN_BARS.delete(cell);
+  }
+  EXPANDED_CELLS.delete(cell);
+}
+
 function hideCell(cell: HTMLElement, reason: string, id = ''): void {
   const prev = HIDDEN_CELLS.get(cell);
+  const expanded = id !== '' && EXPANDED_CELLS.get(cell) === id;
   // React re-render can wipe our display:none; trusting the Map
   // alone meant the ad resurfaced and was never re-hidden.
-  if (prev !== undefined && prev === id && cell.style.getPropertyValue('display') === 'none') return;
+  if (
+    prev !== undefined && prev === id &&
+    (expanded || cell.classList.contains('omx-cell-hidden')) &&
+    HIDDEN_BARS.get(cell)?.parentNode === cell
+  ) return;
   HIDDEN_CELLS.set(cell, id);
   cell.setAttribute(HIDDEN_ATTR, reason);
-  cell.style.setProperty('display', 'none', 'important');
+  // Hide the cell's contents, not the cell: .omx-cell-hidden keeps
+  // the placeholder bar visible inside the cell (see ensureBar).
+  cell.style.removeProperty('display');
+  if (!expanded) cell.classList.add('omx-cell-hidden');
+  else cell.classList.remove('omx-cell-hidden');
+  ensureBar(cell, reason, id);
   if (prev === undefined) hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
 }
 
@@ -156,7 +246,9 @@ function unhideCell(cell: HTMLElement): void {
   if (!HIDDEN_CELLS.has(cell)) return;
   HIDDEN_CELLS.delete(cell);
   cell.removeAttribute(HIDDEN_ATTR);
+  cell.classList.remove('omx-cell-hidden');
   cell.style.removeProperty('display');
+  removeBar(cell);
 }
 
 export function tweetIdOf(article: Element): string {
@@ -327,9 +419,9 @@ function shouldHide(article: Element): string {
   return '';
 }
 
-function scan(root: ParentNode): void {
-  const articles = postElements(root);
+function scanArticles(articles: Iterable<HTMLElement>): void {
   for (const article of articles) {
+    if (!article.isConnected) continue;
     const cell = cellOf(article);
     if (!cell) continue;
     const reason = shouldHide(article);
@@ -341,51 +433,128 @@ function scan(root: ParentNode): void {
       unhideCell(cell);
     }
   }
-  // Prune cells no longer in the document so the map stays bounded.
+  // Prune cells no longer in the document so the maps stay bounded.
   for (const cell of Array.from(HIDDEN_CELLS.keys())) {
-    if (!cell.isConnected) HIDDEN_CELLS.delete(cell);
+    if (!cell.isConnected) {
+      HIDDEN_CELLS.delete(cell);
+      removeBar(cell);
+    }
   }
 }
 
+function scanAll(): void {
+  scanArticles(postElements(document));
+}
+
+/** Any filter that can hide a post currently switched on? */
+function filterActive(): boolean {
+  const s = getSettings();
+  if (!s.enabled) return false;
+  const f = s.filter;
+  return Boolean(
+    f.ads || f.adultSpam || f.hideGrokTweets ||
+    f.retweets === 'hide' || f.quoteTweets === 'hide' ||
+    f.minEngagement > 0 ||
+    f.customBlockWords.length > 0 || f.excludeWords.length > 0,
+  );
+}
+
 let observer: MutationObserver | null = null;
+let observing = false;
 
 export function startFiltering(): void {
-  const run = debounce(() => scan(document), 120);
-  run();
+  // Incremental scanning (v0.9.32, audit #2): only articles that
+  // actually changed are re-judged, instead of a full-document
+  // scan on every mutation batch. Our own injected nodes
+  // (placeholder bars, inline buttons) never queue work.
+  const dirty = new Set<HTMLElement>();
+  const flush = debounce(() => {
+    const batch = Array.from(dirty);
+    dirty.clear();
+    scanArticles(batch);
+  }, 120);
+  const queueArticle = (el: Element | null): void => {
+    const article = el?.closest?.<HTMLElement>(ARTICLE_SELECTOR);
+    if (article) {
+      dirty.add(article);
+      flush();
+    }
+  };
+  const isOwnNode = (node: Node): boolean =>
+    node instanceof Element &&
+    (node.classList.contains('omx-hidden-bar') ||
+      node.classList.contains('omx-inline-btn') ||
+      node.id === 'omx-root');
+
   if (observer) observer.disconnect();
   observer = new MutationObserver((mutations) => {
-    for (const m of mutations) {
-      if (m.addedNodes.length || m.type === 'attributes') {
-        run();
-        return;
+    // React can wipe our display:none on a hidden cell without a
+    // mutation inside that cell; re-assert hidden cells on any
+    // batch (the set is small) so ads never resurface for good.
+    for (const cell of HIDDEN_CELLS.keys()) {
+      if (!cell.isConnected) continue;
+      const article = cell.matches(ARTICLE_SELECTOR)
+        ? cell
+        : cell.querySelector<HTMLElement>(ARTICLE_SELECTOR);
+      if (article) {
+        dirty.add(article);
+        flush();
       }
     }
+    for (const m of mutations) {
+      if (m.type === 'attributes') {
+        // href change = virtual-list cell recycled for a new post.
+        queueArticle(m.target as Element);
+        continue;
+      }
+      for (const node of m.addedNodes) {
+        if (!(node instanceof Element) || isOwnNode(node)) continue;
+        if (node.matches(ARTICLE_SELECTOR)) dirty.add(node as HTMLElement);
+        for (const inner of node.querySelectorAll<HTMLElement>(ARTICLE_SELECTOR)) {
+          dirty.add(inner);
+        }
+        // Content arriving inside an existing post (promoted
+        // label, late text) re-judges that post.
+        queueArticle(node);
+      }
+      if (dirty.size > 0) flush();
+    }
   });
-  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
+
+  const syncObserver = (): void => {
+    // One full scan on every settings change: applies new rules
+    // and unhides cells that no longer match.
+    scanAll();
+    if (filterActive() && !observing) {
+      observer?.observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true, attributeFilter: ['href'],
+      });
+      observing = true;
+    } else if (!filterActive() && observing) {
+      observer?.disconnect();
+      observing = false;
+    }
+  };
+  syncObserver();
+  onSettingsChange(syncObserver);
 
   onTweet((tweet: HarvestedTweet) => {
     const settings = getSettings();
     if (!settings.enabled) return;
     if (tweet.isPromoted && settings.filter.ads) {
-      FILTERED_IDS.set(tweet.id, 'ad');
+      setFilteredId(tweet.id, 'ad');
       hideById(tweet.id, 'ad');
       return;
     }
     if (tweet.isAdultSpam && settings.filter.adultSpam) {
-      FILTERED_IDS.set(tweet.id, 'adult-spam');
+      setFilteredId(tweet.id, 'adult-spam');
       hideById(tweet.id, 'adult-spam');
       return;
     }
     if (matchesCustomBlock(tweet.text, tweet.handle)) {
-      FILTERED_IDS.set(tweet.id, 'custom-word');
+      setFilteredId(tweet.id, 'custom-word');
       hideById(tweet.id, 'custom-word');
     }
-  });
-
-  onSettingsChange(() => {
-    // Re-scan with current settings; scan() unhides cells that no
-    // longer match, so toggling a filter off restores posts.
-    run();
   });
 }
 
@@ -406,4 +575,5 @@ function hideById(id: string, reason: string): void {
 export function stopFiltering(): void {
   observer?.disconnect();
   observer = null;
+  observing = false;
 }

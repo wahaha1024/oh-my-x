@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.31
+// @version      0.9.32
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       YG
@@ -87,7 +87,10 @@
       videos: true,
       gifs: true,
       zip: false,
-      longPressSelect: true,
+      // Default off (v0.9.32): long-press auto-download collides
+      // with drag-select / native long-press save gestures.
+      // Stored settings keep their saved value either way.
+      longPressSelect: false,
       lightbox: true,
       filenameTemplate: "{author}_{postId}_{index}",
       silent: false
@@ -124,7 +127,8 @@
       defaultsMigrated: false
     },
     popup: {
-      enabled: true
+      enabled: true,
+      autoExpandShowMore: false
     },
     customJs: {
       enabled: false,
@@ -612,48 +616,190 @@ ${handle}`.toLowerCase();
   function pageWindow() {
     return typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
   }
+  var hookStatus = "pending";
+  var hookPayloads = 0;
+  var hookListeners = /* @__PURE__ */ new Set();
+  function getNetworkHookStatus() {
+    return { status: hookStatus, payloads: hookPayloads };
+  }
+  function onNetworkHookStatus(fn) {
+    hookListeners.add(fn);
+    return () => hookListeners.delete(fn);
+  }
+  function setHookStatus(next) {
+    if (hookStatus === next) return;
+    hookStatus = next;
+    for (const fn of hookListeners) {
+      try {
+        fn(next);
+      } catch {
+      }
+    }
+  }
+  function hookSource(channel) {
+    return `;(function(){
+  var CHANNEL = ${JSON.stringify(channel)};
+  if (window.__omxHooked) {
+    window.postMessage({ __omxBridge: CHANNEL, kind: 'ready' }, location.origin);
+    return;
+  }
+  window.__omxHooked = true;
+  function inspect(url) {
+    return url.indexOf('/graphql/') !== -1 || url.indexOf('/i/api/') !== -1 || url.indexOf('/2/timeline') !== -1;
+  }
+  function send(url, text) {
+    try {
+      if (!text || (text[0] !== '{' && text[0] !== '[')) return;
+      window.postMessage({ __omxBridge: CHANNEL, kind: 'payload', url: url, text: text }, location.origin);
+    } catch (e) { /* bridge closed */ }
+  }
+  var originalFetch = window.fetch;
+  window.fetch = function() {
+    var input = arguments[0];
+    var url = typeof input === 'string' ? input : (input && input.url) || String(input);
+    var promise = originalFetch.apply(this, arguments);
+    if (inspect(url)) {
+      promise.then(function(res) {
+        res.clone().text().then(function(text) { send(url, text); }).catch(function() {});
+      }).catch(function() {});
+    }
+    return promise;
+  };
+  var OrigXHR = window.XMLHttpRequest;
+  var origOpen = OrigXHR.prototype.open;
+  var origSend = OrigXHR.prototype.send;
+  // Plain assignment to prototype.open silently no-ops in
+  // Firefox (verified live: open stayed native while send
+  // patched), so defineProperty with assignment fallback.
+  function patch(obj, key, fn) {
+    try {
+      Object.defineProperty(obj, key, { value: fn, writable: true, configurable: true });
+    } catch (e) { /* fall through */ }
+    if (obj[key] !== fn) {
+      try { obj[key] = fn; } catch (e) { /* give up on this one */ }
+    }
+  }
+  patch(OrigXHR.prototype, 'open', function(method, url) {
+    this.__omxUrl = String(url);
+    return origOpen.apply(this, arguments);
+  });
+  patch(OrigXHR.prototype, 'send', function() {
+    var self = this;
+    this.addEventListener('load', function() {
+      var url = self.__omxUrl || '';
+      if (!inspect(url)) return;
+      try {
+        if (!self.responseType || self.responseType === 'text') send(url, self.responseText);
+      } catch (e) { /* ignore */ }
+    });
+    return origSend.apply(this, arguments);
+  });
+  window.postMessage({ __omxBridge: CHANNEL, kind: 'ready' }, location.origin);
+})();`;
+  }
+  var hooksInstalled = false;
   function installNetworkHooks() {
-    const win = pageWindow();
-    if (win.__omxHooked) return;
-    win.__omxHooked = true;
-    const originalFetch = win.fetch;
-    win.fetch = function patchedFetch(...args) {
-      const input = args[0];
-      const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
-      const promise = originalFetch.apply(this, args);
-      if (shouldInspect(url)) {
-        promise.then((res) => {
-          res.clone().text().then((text) => {
-            const data = tryParse(text);
-            if (data) harvestPayload(data);
+    if (hooksInstalled) return;
+    hooksInstalled = true;
+    const channel = "omx-" + Array.from(
+      crypto.getRandomValues(new Uint8Array(12)),
+      (b) => b.toString(16).padStart(2, "0")
+    ).join("");
+    window.addEventListener("message", (event) => {
+      if (event.origin !== location.origin) return;
+      const data = event.data;
+      if (!data || data.__omxBridge !== channel) return;
+      if (data.kind === "ready") {
+        setHookStatus("ok");
+        return;
+      }
+      if (data.kind === "payload" && typeof data.text === "string") {
+        hookPayloads += 1;
+        const parsed = tryParse(data.text);
+        if (parsed) harvestPayload(parsed);
+      }
+    });
+    const inject2 = () => {
+      try {
+        const script = document.createElement("script");
+        const nonceEl = document.querySelector("script[nonce]");
+        const nonce = nonceEl ? nonceEl.getAttribute("nonce") || nonceEl.nonce || "" : "";
+        if (nonce) {
+          script.nonce = nonce;
+          script.setAttribute("nonce", nonce);
+        }
+        script.textContent = hookSource(channel);
+        (document.head || document.documentElement).appendChild(script);
+        script.remove();
+      } catch {
+      }
+    };
+    inject2();
+    for (const delay of [300, 800, 1500]) {
+      window.setTimeout(() => {
+        if (hookStatus !== "ok") inject2();
+      }, delay);
+    }
+    window.setTimeout(() => {
+      if (hookStatus === "ok") return;
+      if (installDirectHooks(channel)) {
+        setHookStatus("ok");
+      } else {
+        setHookStatus("failed");
+        console.warn("[Oh My X] network hook failed; DOM-only filtering remains");
+      }
+    }, 3e3);
+  }
+  function installDirectHooks(channel) {
+    try {
+      const win = pageWindow();
+      if (win.__omxHooked) return true;
+      const originalFetch = win.fetch;
+      win.fetch = function patchedFetch(...args) {
+        const input = args[0];
+        const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+        const promise = originalFetch.apply(this, args);
+        if (shouldInspect(url)) {
+          promise.then((res) => {
+            res.clone().text().then((text) => {
+              hookPayloads += 1;
+              const data = tryParse(text);
+              if (data) harvestPayload(data);
+            }).catch(() => {
+            });
           }).catch(() => {
           });
-        }).catch(() => {
-        });
-      }
-      return promise;
-    };
-    const OrigXHR = win.XMLHttpRequest;
-    const origOpen = OrigXHR.prototype.open;
-    const origSend = OrigXHR.prototype.send;
-    OrigXHR.prototype.open = function patchedOpen(method, url, ...rest) {
-      this.__omxUrl = String(url);
-      return origOpen.call(this, method, url, ...rest);
-    };
-    OrigXHR.prototype.send = function patchedSend(...args) {
-      this.addEventListener("load", () => {
-        const url = this.__omxUrl || "";
-        if (!shouldInspect(url)) return;
-        try {
-          if (!this.responseType || this.responseType === "text") {
-            const data = tryParse(this.responseText);
-            if (data) harvestPayload(data);
-          }
-        } catch {
         }
-      });
-      return origSend.apply(this, args);
-    };
+        return promise;
+      };
+      const OrigXHR = win.XMLHttpRequest;
+      const origOpen = OrigXHR.prototype.open;
+      const origSend = OrigXHR.prototype.send;
+      OrigXHR.prototype.open = function patchedOpen(method, url, ...rest) {
+        this.__omxUrl = String(url);
+        return origOpen.call(this, method, url, ...rest);
+      };
+      OrigXHR.prototype.send = function patchedSend(...args) {
+        this.addEventListener("load", () => {
+          const url = this.__omxUrl || "";
+          if (!shouldInspect(url)) return;
+          try {
+            if (!this.responseType || this.responseType === "text") {
+              hookPayloads += 1;
+              const data = tryParse(this.responseText);
+              if (data) harvestPayload(data);
+            }
+          } catch {
+          }
+        });
+        return origSend.apply(this, args);
+      };
+      win.__omxHooked = true;
+      void channel;
+      return win.fetch !== originalFetch;
+    } catch {
+      return false;
+    }
   }
 
   // src/core/styles.ts
@@ -716,11 +862,14 @@ ${handle}`.toLowerCase();
   --omx-ok: #2f7d52;
   --omx-warn: #9a6b12;
   --omx-danger: #b3362f;
-  --omx-glass-bg: rgba(255, 255, 255, .92);
-  --omx-glass-bg-soft: rgba(255, 255, 255, .78);
+  /* .92 let ~8% of black timeline text ghost through the panel
+     (live 2026-12-14); .99 + stronger blur keeps the glass hint
+     without readable bleed-through. Dark theme keeps its tint. */
+  --omx-glass-bg: rgba(255, 255, 255, .99);
+  --omx-glass-bg-soft: rgba(255, 255, 255, .92);
   /* saturate(1.5) amplified green timeline content through the
      light glass (read as a green tint with eye-care off). */
-  --omx-glass-blur: blur(10.25px) saturate(1.05);
+  --omx-glass-blur: blur(16px) saturate(1.1);
   --omx-glass-btn: rgba(255, 255, 255, .25);
   --omx-glass-border: rgba(0, 0, 0, .15);
   --omx-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, .65);
@@ -748,7 +897,7 @@ ${handle}`.toLowerCase();
   user-select: none;
   touch-action: none;
   box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
-  opacity: .55;
+  opacity: .85;
   transition: opacity .22s var(--omx-glass-ease), border-color .22s var(--omx-glass-ease), transform .22s var(--omx-glass-ease);
 }
 .omx-badge:hover,
@@ -913,7 +1062,9 @@ ${handle}`.toLowerCase();
 .omx-backtop {
   position: fixed;
   right: 18px;
-  bottom: 150px;
+  /* Sit in the same right-edge stack as X's Grok/messages buttons
+     with a clear gap above them instead of overlapping. */
+  bottom: 168px;
   width: 40px;
   height: 40px;
   display: grid;
@@ -926,7 +1077,7 @@ ${handle}`.toLowerCase();
   color: var(--omx-accent);
   font-size: 18px;
   cursor: pointer;
-  opacity: .7;
+  opacity: .85;
   box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
   z-index: 2147482999;
   transition: opacity .15s ease;
@@ -997,8 +1148,8 @@ ${handle}`.toLowerCase();
   overflow: hidden;
   box-shadow: 0 16px 48px rgba(0, 0, 0, .45);
   font-family: var(--omx-font);
-  backdrop-filter: blur(10.25px) saturate(1.5);
-  -webkit-backdrop-filter: blur(10.25px) saturate(1.5);
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
 }
 @keyframes omx-tp-rise {
   from { transform: scale(.92); opacity: 0; }
@@ -1032,15 +1183,18 @@ ${handle}`.toLowerCase();
   border: 0;
   background: transparent;
   color: inherit;
-  opacity: .65;
-  font-size: 18px;
+  opacity: .75;
+  font-size: 22px;
   line-height: 1;
-  padding: 4px 8px;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 9999px;
   cursor: pointer;
   flex: none;
 }
-.omx-tp-close:hover { opacity: 1; }
-.omx-tp-body { overflow-y: auto; flex: 1; min-height: 0; }
+.omx-tp-close:hover { opacity: 1; background: rgba(127, 127, 127, .16); }
+.omx-tp-body { overflow-y: auto; flex: 1; min-height: 0; padding-bottom: 8px; }
 /* The cloned post must size to its content: X's article carries
    height:100% of its virtual-list cell, and in the popup that
    resolves against the body height, stretching the thread
@@ -1149,6 +1303,10 @@ ${handle}`.toLowerCase();
   padding: 10px 14px;
   border-top: 1px solid rgba(128, 128, 128, .35);
   flex: none;
+  /* Solid bar (inherits the modal tint set inline at open via
+     --omx-tp-bg): the translucent bar let image captions bleed
+     through and read as covering the photo (live 2026-12-14). */
+  background: var(--omx-tp-bg, var(--omx-surface));
 }
 .omx-tp-open {
   appearance: none;
@@ -1323,7 +1481,7 @@ ${handle}`.toLowerCase();
   right: 18px;
   /* Above the back-to-top button (bottom:150px) and X's chat
      button, which the old bottom:74px overlapped. */
-  bottom: 204px;
+  bottom: 282px;
   max-width: min(420px, calc(100vw - 36px));
   background: var(--omx-glass-bg);
   -webkit-backdrop-filter: var(--omx-glass-blur);
@@ -1348,32 +1506,68 @@ ${handle}`.toLowerCase();
   border-bottom: 1px solid var(--omx-line);
 }
 
-.omx-hidden-placeholder {
-  padding: 6px 16px;
-  font-size: 12px;
-  color: #71767b;
-  background: rgba(127, 127, 127, .08);
+/* Filter placeholder bar: replaces a silently-hidden post. It
+   lives INSIDE the virtual-list cell (v0.9.32 style fix): as a
+   sibling it reserved no space in X's transformed cell layout,
+   so the next post overlapped it. The cell keeps its place in
+   the list, everything except the bar is hidden. */
+.omx-cell-hidden > *:not(.omx-hidden-bar) { display: none !important; }
+.omx-hidden-bar {
+  display: block;
+  width: 100%;
+  appearance: none;
+  border: 0;
   border-bottom: 1px solid rgba(127, 127, 127, .2);
+  background: rgba(127, 127, 127, .06);
+  color: #71767b;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  padding: 6px 16px;
   cursor: pointer;
 }
-.omx-hidden-placeholder:hover { color: #1d9bf0; }
+.omx-hidden-bar:hover { color: var(--omx-accent, #1d9bf0); background: rgba(127, 127, 127, .12); }
+
+/* Health warning dot on the floating badge. */
+.omx-badge { position: relative; }
+.omx-badge.omx-badge-warn::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--omx-warn, #d8a03d);
+  border: 1.5px solid rgba(255, 255, 255, .85);
+}
 
 .omx-inline-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 3px;
   appearance: none;
   border: 0;
   background: transparent;
-  color: var(--omx-faint, #71767b);
+  /* Match X's native action-bar icon colour/size (18px glyph in a
+     ~34px round hit area) instead of 12px text glyphs. */
+  color: #71767b;
   font: inherit;
-  font-size: 12px;
-  padding: 3px 6px;
+  font-size: 13px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  margin: -4px 0;
   border-radius: 9999px;
   cursor: pointer;
+  flex: none;
 }
+.omx-inline-btn svg { width: 18px; height: 18px; display: block; }
+.omx-inline-btn[data-active="true"] { color: var(--omx-accent, #f0a04b); }
 .omx-inline-btn { border-radius: 9999px; transition: transform .22s var(--omx-glass-ease), color .22s var(--omx-glass-ease), background .22s var(--omx-glass-ease); }
-.omx-inline-btn:hover { color: var(--omx-accent, #f0a04b); background: rgba(127, 127, 127, .16); transform: scale(1.02); }
+.omx-inline-btn:hover { color: var(--omx-accent, #f0a04b); background: rgba(240, 160, 75, .12); }
 
 .omx-load-more { display: block; width: 100%; margin-top: 10px; }
 @media (max-width: 700px) {
@@ -2250,6 +2444,23 @@ ${handle}`.toLowerCase();
     "settings.io.import": "导入设置",
     "settings.io.failed": "设置文件无效",
     "health.warning": "X 界面可能已改版，部分布局或排版未生效。",
+    "health.warningText": "帖子正文提取失效：过滤、弹窗、复制可能不工作（X 可能改版）。",
+    "health.warningHook": "网络钩子未生效：仅 DOM 过滤在工作，网络层过滤与帖子抓取不可用。",
+    "filter.hiddenBar": "已隐藏 · {label}，点击查看",
+    "filter.hiddenBarCollapse": "已展开 · {label}，点击收起",
+    "filter.reason.ad": "广告过滤",
+    "filter.reason.adultSpam": "黄推过滤",
+    "filter.reason.customWord": "屏蔽词",
+    "filter.reason.retweet": "转推过滤",
+    "filter.reason.quote": "引用过滤",
+    "filter.reason.grok": "Grok 过滤",
+    "filter.reason.lowEngagement": "低互动过滤",
+    "filter.reason.other": "过滤",
+    "settings.popup.autoExpand": "弹窗前自动展开「显示更多」",
+    "settings.hook.label": "网络钩子",
+    "settings.hook.ok": "已生效（已抓取 {n} 个响应）",
+    "settings.hook.pending": "检测中…",
+    "settings.hook.failed": "未生效（仅 DOM 过滤）",
     "settings.section.filter": "过滤净化",
     "settings.section.download": "媒体下载",
     "settings.section.popup": "帖子弹窗",
@@ -2457,6 +2668,23 @@ ${handle}`.toLowerCase();
     "settings.io.import": "Import settings",
     "settings.io.failed": "Invalid settings file",
     "health.warning": "The X UI may have changed; some layout or typography is inactive.",
+    "health.warningText": "Post text extraction is broken: filtering, popup and copy may not work (X may have changed).",
+    "health.warningHook": "Network hook inactive: DOM-only filtering; network filtering and harvesting unavailable.",
+    "filter.hiddenBar": "Hidden · {label}, click to view",
+    "filter.hiddenBarCollapse": "Expanded · {label}, click to hide",
+    "filter.reason.ad": "ad filter",
+    "filter.reason.adultSpam": "adult-spam filter",
+    "filter.reason.customWord": "blocked word",
+    "filter.reason.retweet": "retweet filter",
+    "filter.reason.quote": "quote filter",
+    "filter.reason.grok": "Grok filter",
+    "filter.reason.lowEngagement": "low-engagement filter",
+    "filter.reason.other": "filter",
+    "settings.popup.autoExpand": 'Auto-expand "Show more" before popup',
+    "settings.hook.label": "Network hook",
+    "settings.hook.ok": "Active ({n} responses captured)",
+    "settings.hook.pending": "Checking…",
+    "settings.hook.failed": "Inactive (DOM filtering only)",
     "settings.section.filter": "Filtering",
     "settings.section.download": "Downloads",
     "settings.section.popup": "Tweet popup",
@@ -2656,13 +2884,35 @@ ${handle}`.toLowerCase();
       }
     }
     const nameNode = article.querySelector('[data-testid="User-Name"]');
-    const fromName = nameNode?.innerText.match(/@([A-Za-z0-9_]+)/)?.[1];
+    const fromName = (nameNode?.innerText || nameNode?.textContent || "").match(/@([A-Za-z0-9_]+)/)?.[1];
     if (fromName) return fromName;
     const head = contentRootOf(article).firstElementChild;
-    return head?.innerText.match(/@([A-Za-z0-9_]+)/)?.[1] ?? "";
+    return (head?.innerText || head?.textContent || "").match(/@([A-Za-z0-9_]+)/)?.[1] ?? "";
+  }
+  function articleTextNodeOf(article) {
+    const direct = article.querySelector('[data-testid="tweetText"]') || article.querySelector('div[dir="auto"].text-body.font-normal') || article.querySelector('div[dir="auto"][class~="whitespace-pre-wrap"].font-normal') || article.querySelector('div[dir="auto"].text-body:not(.font-semibold)');
+    if (direct) return direct;
+    const root2 = contentRootOf(article);
+    const head = root2.firstElementChild;
+    const bar = actionBarOf(article);
+    let best = null;
+    let bestLen = 0;
+    for (const el of article.querySelectorAll('div[dir="auto"]')) {
+      if (el.closest(ARTICLE_SELECTOR) !== article) continue;
+      if (head && head.contains(el)) continue;
+      if (bar && bar.contains(el)) continue;
+      if (el.classList.contains("font-semibold") || el.classList.contains("truncate")) continue;
+      if (el.closest('a[href^="/"]:not([href*="/status/"])')) continue;
+      const len = (el.innerText || el.textContent || "").trim().length;
+      if (len > bestLen) {
+        best = el;
+        bestLen = len;
+      }
+    }
+    return best;
   }
   function articleTextOf(article) {
-    const node = article.querySelector('[data-testid="tweetText"]') || article.querySelector('div[dir="auto"].text-body.font-normal') || article.querySelector('div[dir="auto"][class~="whitespace-pre-wrap"].font-normal') || article.querySelector('div[dir="auto"].text-body:not(.font-semibold)');
+    const node = articleTextNodeOf(article);
     return node?.innerText ?? node?.textContent ?? "";
   }
   function actionBarOf(article) {
@@ -2904,6 +3154,16 @@ ${handle}`.toLowerCase();
   var PROMOTED_ATTRIBUTION_RE = /^(promoted|sponsored)\s+by\s+\S|由\s*.{1,40}?\s*(推广|推廣|赞助|贊助)$/i;
   var normLabel = (s) => s.replace(/[​-‍﻿]/g, "").replace(/\s+/g, " ").replace(/^[·•|]\s*|\s*[·•|]$/g, "").trim();
   var FILTERED_IDS = /* @__PURE__ */ new Map();
+  var FILTERED_IDS_CAP = 2e3;
+  function setFilteredId(id, reason) {
+    if (FILTERED_IDS.has(id)) FILTERED_IDS.delete(id);
+    FILTERED_IDS.set(id, reason);
+    while (FILTERED_IDS.size > FILTERED_IDS_CAP) {
+      const oldest = FILTERED_IDS.keys().next().value;
+      if (oldest === void 0) break;
+      FILTERED_IDS.delete(oldest);
+    }
+  }
   var HIDDEN_CELLS = /* @__PURE__ */ new Map();
   var hiddenStats = {};
   function getHiddenStats() {
@@ -2977,19 +3237,76 @@ ${handle}`.toLowerCase();
     }
     return post;
   }
+  var HIDDEN_BARS = /* @__PURE__ */ new Map();
+  var EXPANDED_CELLS = /* @__PURE__ */ new Map();
+  var REASON_LABEL_KEYS = {
+    ad: "filter.reason.ad",
+    "adult-spam": "filter.reason.adultSpam",
+    "custom-word": "filter.reason.customWord",
+    retweet: "filter.reason.retweet",
+    quote: "filter.reason.quote",
+    grok: "filter.reason.grok",
+    "low-engagement": "filter.reason.lowEngagement"
+  };
+  function barLabel(reason, expanded) {
+    const label = t(REASON_LABEL_KEYS[reason] || "filter.reason.other");
+    return expanded ? t("filter.hiddenBarCollapse", { label }) : t("filter.hiddenBar", { label });
+  }
+  function ensureBar(cell, reason, id) {
+    let bar = HIDDEN_BARS.get(cell);
+    if (!bar) {
+      bar = document.createElement("button");
+      bar.type = "button";
+      bar.className = "omx-hidden-bar";
+      bar.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const cellId = HIDDEN_CELLS.get(cell) ?? id;
+        if (EXPANDED_CELLS.get(cell) === cellId && !cell.classList.contains("omx-cell-hidden")) {
+          EXPANDED_CELLS.delete(cell);
+          cell.classList.add("omx-cell-hidden");
+          bar.textContent = barLabel(cell.getAttribute(HIDDEN_ATTR) || reason, false);
+        } else {
+          EXPANDED_CELLS.set(cell, cellId);
+          cell.classList.remove("omx-cell-hidden");
+          bar.textContent = barLabel(cell.getAttribute(HIDDEN_ATTR) || reason, true);
+        }
+      });
+      HIDDEN_BARS.set(cell, bar);
+    }
+    const expanded = EXPANDED_CELLS.get(cell) === id && id !== "";
+    bar.textContent = barLabel(reason, expanded);
+    if (bar.parentNode !== cell) {
+      cell.insertBefore(bar, cell.firstChild);
+    }
+  }
+  function removeBar(cell) {
+    const bar = HIDDEN_BARS.get(cell);
+    if (bar) {
+      bar.remove();
+      HIDDEN_BARS.delete(cell);
+    }
+    EXPANDED_CELLS.delete(cell);
+  }
   function hideCell(cell, reason, id = "") {
     const prev = HIDDEN_CELLS.get(cell);
-    if (prev !== void 0 && prev === id && cell.style.getPropertyValue("display") === "none") return;
+    const expanded = id !== "" && EXPANDED_CELLS.get(cell) === id;
+    if (prev !== void 0 && prev === id && (expanded || cell.classList.contains("omx-cell-hidden")) && HIDDEN_BARS.get(cell)?.parentNode === cell) return;
     HIDDEN_CELLS.set(cell, id);
     cell.setAttribute(HIDDEN_ATTR, reason);
-    cell.style.setProperty("display", "none", "important");
+    cell.style.removeProperty("display");
+    if (!expanded) cell.classList.add("omx-cell-hidden");
+    else cell.classList.remove("omx-cell-hidden");
+    ensureBar(cell, reason, id);
     if (prev === void 0) hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
   }
   function unhideCell(cell) {
     if (!HIDDEN_CELLS.has(cell)) return;
     HIDDEN_CELLS.delete(cell);
     cell.removeAttribute(HIDDEN_ATTR);
+    cell.classList.remove("omx-cell-hidden");
     cell.style.removeProperty("display");
+    removeBar(cell);
   }
   function tweetIdOf2(article) {
     return tweetIdOf(article);
@@ -3108,9 +3425,9 @@ ${handle}`.toLowerCase();
     if (settings.filter.adultSpam && domAdultSpam(text, handle)) return "adult-spam";
     return "";
   }
-  function scan(root2) {
-    const articles = postElements(root2);
+  function scanArticles(articles) {
     for (const article of articles) {
+      if (!article.isConnected) continue;
       const cell = cellOf(article);
       if (!cell) continue;
       const reason = shouldHide(article);
@@ -3121,43 +3438,100 @@ ${handle}`.toLowerCase();
       }
     }
     for (const cell of Array.from(HIDDEN_CELLS.keys())) {
-      if (!cell.isConnected) HIDDEN_CELLS.delete(cell);
+      if (!cell.isConnected) {
+        HIDDEN_CELLS.delete(cell);
+        removeBar(cell);
+      }
     }
   }
+  function scanAll() {
+    scanArticles(postElements(document));
+  }
+  function filterActive() {
+    const s = getSettings();
+    if (!s.enabled) return false;
+    const f = s.filter;
+    return Boolean(
+      f.ads || f.adultSpam || f.hideGrokTweets || f.retweets === "hide" || f.quoteTweets === "hide" || f.minEngagement > 0 || f.customBlockWords.length > 0 || f.excludeWords.length > 0
+    );
+  }
   var observer = null;
+  var observing = false;
   function startFiltering() {
-    const run = debounce(() => scan(document), 120);
-    run();
+    const dirty = /* @__PURE__ */ new Set();
+    const flush2 = debounce(() => {
+      const batch = Array.from(dirty);
+      dirty.clear();
+      scanArticles(batch);
+    }, 120);
+    const queueArticle = (el) => {
+      const article = el?.closest?.(ARTICLE_SELECTOR);
+      if (article) {
+        dirty.add(article);
+        flush2();
+      }
+    };
+    const isOwnNode = (node) => node instanceof Element && (node.classList.contains("omx-hidden-bar") || node.classList.contains("omx-inline-btn") || node.id === "omx-root");
     if (observer) observer.disconnect();
     observer = new MutationObserver((mutations) => {
-      for (const m of mutations) {
-        if (m.addedNodes.length || m.type === "attributes") {
-          run();
-          return;
+      for (const cell of HIDDEN_CELLS.keys()) {
+        if (!cell.isConnected) continue;
+        const article = cell.matches(ARTICLE_SELECTOR) ? cell : cell.querySelector(ARTICLE_SELECTOR);
+        if (article) {
+          dirty.add(article);
+          flush2();
         }
       }
+      for (const m of mutations) {
+        if (m.type === "attributes") {
+          queueArticle(m.target);
+          continue;
+        }
+        for (const node of m.addedNodes) {
+          if (!(node instanceof Element) || isOwnNode(node)) continue;
+          if (node.matches(ARTICLE_SELECTOR)) dirty.add(node);
+          for (const inner of node.querySelectorAll(ARTICLE_SELECTOR)) {
+            dirty.add(inner);
+          }
+          queueArticle(node);
+        }
+        if (dirty.size > 0) flush2();
+      }
     });
-    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["href"] });
+    const syncObserver = () => {
+      scanAll();
+      if (filterActive() && !observing) {
+        observer?.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["href"]
+        });
+        observing = true;
+      } else if (!filterActive() && observing) {
+        observer?.disconnect();
+        observing = false;
+      }
+    };
+    syncObserver();
+    onSettingsChange(syncObserver);
     onTweet((tweet) => {
       const settings = getSettings();
       if (!settings.enabled) return;
       if (tweet.isPromoted && settings.filter.ads) {
-        FILTERED_IDS.set(tweet.id, "ad");
+        setFilteredId(tweet.id, "ad");
         hideById(tweet.id, "ad");
         return;
       }
       if (tweet.isAdultSpam && settings.filter.adultSpam) {
-        FILTERED_IDS.set(tweet.id, "adult-spam");
+        setFilteredId(tweet.id, "adult-spam");
         hideById(tweet.id, "adult-spam");
         return;
       }
       if (matchesCustomBlock(tweet.text, tweet.handle)) {
-        FILTERED_IDS.set(tweet.id, "custom-word");
+        setFilteredId(tweet.id, "custom-word");
         hideById(tweet.id, "custom-word");
       }
-    });
-    onSettingsChange(() => {
-      run();
     });
   }
   function hideById(id, reason) {
@@ -4467,6 +4841,28 @@ ${handle}`.toLowerCase();
         ["100", "100+"]
       ], (v) => patchSection("filter", { minEngagement: Number(v) }))
     );
+    const hookRow = document.createElement("div");
+    hookRow.className = "omx-row";
+    const hookLabel = document.createElement("span");
+    hookLabel.className = "omx-row-label";
+    hookLabel.textContent = t("settings.hook.label");
+    const hookValue = document.createElement("span");
+    hookValue.className = "omx-hook-status";
+    const renderHookStatus = () => {
+      const { status, payloads } = getNetworkHookStatus();
+      hookValue.textContent = status === "ok" ? t("settings.hook.ok", { n: payloads }) : status === "failed" ? t("settings.hook.failed") : t("settings.hook.pending");
+      hookValue.dataset.state = status;
+    };
+    renderHookStatus();
+    const offHook = onNetworkHookStatus(renderHookStatus);
+    const hookCleanup = window.setInterval(() => {
+      if (!hookRow.isConnected) {
+        offHook();
+        window.clearInterval(hookCleanup);
+      }
+    }, 5e3);
+    hookRow.append(hookLabel, hookValue);
+    filter2.append(hookRow);
     const download = section(t("settings.section.download"));
     download.append(
       switchRow(t("settings.download.enabled"), s.download.enabled, (v) => patchSection("download", { enabled: v })),
@@ -4479,7 +4875,8 @@ ${handle}`.toLowerCase();
     );
     const popup = section(t("settings.section.popup"));
     popup.append(
-      switchRow(t("settings.popup.enabled"), s.popup?.enabled !== false, (v) => patchSection("popup", { enabled: v }))
+      switchRow(t("settings.popup.enabled"), s.popup?.enabled !== false, (v) => patchSection("popup", { enabled: v })),
+      switchRow(t("settings.popup.autoExpand"), s.popup?.autoExpandShowMore === true, (v) => patchSection("popup", { autoExpandShowMore: v }))
     );
     const screenshot = section(t("settings.section.screenshot"));
     screenshot.append(
@@ -4762,7 +5159,7 @@ ${handle}`.toLowerCase();
     el.className = "omx-toast";
     el.textContent = message;
     const existing = (root || document.body).querySelectorAll(".omx-toast").length;
-    if (existing > 0) el.style.bottom = `${204 + existing * 52}px`;
+    if (existing > 0) el.style.bottom = `${282 + existing * 52}px`;
     (root || document.body).appendChild(el);
     setTimeout(() => el.remove(), ms);
   }
@@ -4771,9 +5168,9 @@ ${handle}`.toLowerCase();
     const b = getSettings().badge;
     if (b.left < 0 || b.top < 0) {
       root.style.left = "";
-      root.style.top = "76px";
+      root.style.top = "";
       root.style.right = "18px";
-      root.style.bottom = "";
+      root.style.bottom = "222px";
     } else {
       const left = Math.min(Math.max(0, b.left), Math.max(0, window.innerWidth - 56));
       const top = Math.min(Math.max(0, b.top), Math.max(0, window.innerHeight - 56));
@@ -4785,11 +5182,14 @@ ${handle}`.toLowerCase();
   }
   function positionPanel() {
     if (!panel || !root) return;
-    const r = root.getBoundingClientRect();
+    const badge = root.querySelector(".omx-badge");
+    const r = (badge || root).getBoundingClientRect();
     panel.dataset.side = r.left + r.width / 2 < window.innerWidth / 2 ? "left" : "right";
-    panel.dataset.vert = r.top + r.height / 2 < window.innerHeight / 2 ? "down" : "up";
-    const avail = panel.dataset.vert === "down" ? window.innerHeight - r.bottom - 16 : r.top - 16;
-    panel.style.maxHeight = `${Math.max(240, Math.min(window.innerHeight * 0.74, 720, avail))}px`;
+    const availDown = window.innerHeight - r.bottom - 72;
+    const availUp = r.top - 72;
+    panel.dataset.vert = availDown >= availUp ? "down" : "up";
+    const avail = Math.max(availDown, availUp);
+    panel.style.maxHeight = `${Math.max(280, Math.min(window.innerHeight * 0.8, 760, avail))}px`;
   }
   function togglePanel(force) {
     if (!panel || !root) return;
@@ -4806,19 +5206,37 @@ ${handle}`.toLowerCase();
   function installHealthCheck() {
     const check = () => {
       if (!panel) return;
-      const ok = !!document.querySelector('[role="article"], article[data-testid="tweet"]') || !!document.querySelector("main") && !!document.querySelector("nav a");
-      const existing = panel.querySelector(".omx-health");
-      if (ok) {
-        existing?.remove();
-      } else if (!existing) {
-        const warn = document.createElement("div");
-        warn.className = "omx-health";
-        warn.textContent = t("health.warning");
-        panel.insertBefore(warn, panel.firstChild);
+      const anchorsOk = !!document.querySelector('[role="article"], article[data-testid="tweet"]') || !!document.querySelector("main") && !!document.querySelector("nav a");
+      let textOk = true;
+      const samples = postElements().filter((a) => tweetIdOf(a) && a.querySelector("time")).slice(0, 8);
+      if (samples.length >= 3) {
+        textOk = samples.some((a) => articleTextOf(a).trim().length > 0);
       }
+      const hookFailed = getNetworkHookStatus().status === "failed";
+      const problems = [];
+      if (!anchorsOk) problems.push(t("health.warning"));
+      if (!textOk) problems.push(t("health.warningText"));
+      if (hookFailed) problems.push(t("health.warningHook"));
+      const existing = panel.querySelector(".omx-health");
+      if (problems.length === 0) {
+        existing?.remove();
+      } else {
+        const text = problems.join(" ");
+        if (existing) {
+          if (existing.textContent !== text) existing.textContent = text;
+        } else {
+          const warn = document.createElement("div");
+          warn.className = "omx-health";
+          warn.textContent = text;
+          panel.insertBefore(warn, panel.firstChild);
+        }
+      }
+      root?.querySelector(".omx-badge")?.classList.toggle("omx-badge-warn", problems.length > 0);
     };
     window.setTimeout(check, 3e3);
     window.setTimeout(check, 1e4);
+    window.setTimeout(check, 3e4);
+    onNetworkHookStatus(() => check());
   }
   function mountOverlay() {
     if (document.getElementById(ROOT_ID)) {
@@ -5081,8 +5499,19 @@ ${handle}`.toLowerCase();
     }
     return { ok: true, ran: false };
   }
+  function unexposeDebugHandle() {
+    try {
+      const w = pageWindow2();
+      if (w.__omx) delete w.__omx;
+    } catch {
+    }
+  }
   function startCustomJs() {
-    exposeDebugHandle();
+    if (getSettings().customJs.enabled) exposeDebugHandle();
+    onSettingsChange((settings) => {
+      if (settings.customJs.enabled) exposeDebugHandle();
+      else unexposeDebugHandle();
+    });
     void runCustomJs();
   }
 
@@ -5174,7 +5603,7 @@ ${handle}`.toLowerCase();
     }
     return { chain, frame, shells };
   }
-  function classifyMediaFrames() {
+  function classifyMediaFrames(onlyArticles) {
     try {
       const frames = /* @__PURE__ */ new Map();
       const caps = /* @__PURE__ */ new Set();
@@ -5193,7 +5622,10 @@ ${handle}`.toLowerCase();
         const frameMulti = multi || frameMediaCount > 1;
         mark(frame, frameMulti);
       };
-      for (const photo of document.querySelectorAll(PHOTO_SELECTOR)) {
+      const photoRoots = onlyArticles ? Array.from(onlyArticles) : [document];
+      for (const photo of photoRoots.flatMap(
+        (r) => Array.from(r.querySelectorAll(PHOTO_SELECTOR))
+      )) {
         try {
           const frame = photo.closest(OLD_FRAME_SELECTOR);
           if (!frame) continue;
@@ -5205,7 +5637,7 @@ ${handle}`.toLowerCase();
         } catch {
         }
       }
-      for (const article of postElements()) {
+      for (const article of onlyArticles ?? postElements()) {
         try {
           const images = postImagesOf(article);
           const multi = images.length > 1;
@@ -5239,9 +5671,11 @@ ${handle}`.toLowerCase();
         } catch {
         }
       }
-      for (const el of document.querySelectorAll(
-        `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}`
-      )) {
+      const taggedSelector = `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}`;
+      const tagged = onlyArticles ? Array.from(onlyArticles).flatMap(
+        (a) => Array.from(a.querySelectorAll(taggedSelector))
+      ) : Array.from(document.querySelectorAll(taggedSelector));
+      for (const el of tagged) {
         try {
           if (el.closest(".omx-tweet-popup")) continue;
           if (!frames.has(el)) {
@@ -5334,11 +5768,40 @@ ${handle}`.toLowerCase();
     applyLayout(getSettings().layout);
     markLayoutRoot();
     classifyMediaFrames();
+    const dirty = /* @__PURE__ */ new Set();
+    let shellDirty = true;
     const refresh = throttle(() => {
-      if (getSettings().layout.enabled || getSettings().reading.focusMode) markLayoutRoot();
-      classifyMediaFrames();
+      if (shellDirty && (getSettings().layout.enabled || getSettings().reading.focusMode)) {
+        markLayoutRoot();
+      }
+      shellDirty = false;
+      if (dirty.size > 0) {
+        const batch = new Set(dirty);
+        dirty.clear();
+        classifyMediaFrames(batch);
+      }
     }, 400);
-    const observer2 = new MutationObserver(refresh);
+    const observer2 = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        const target = m.target;
+        if (target instanceof Element) {
+          const article = target.closest?.(ARTICLE_SELECTOR);
+          if (article) dirty.add(article);
+          else if (m.type === "childList") shellDirty = true;
+        }
+        if (m.type === "childList") {
+          for (const node of m.addedNodes) {
+            if (!(node instanceof Element)) continue;
+            if (node.classList?.contains("omx-hidden-bar")) continue;
+            if (node.matches?.(ARTICLE_SELECTOR)) dirty.add(node);
+            for (const inner of node.querySelectorAll?.(ARTICLE_SELECTOR) ?? []) {
+              dirty.add(inner);
+            }
+          }
+        }
+      }
+      if (dirty.size > 0 || shellDirty) refresh();
+    });
     observer2.observe(document.documentElement, {
       childList: true,
       subtree: true,
@@ -5360,6 +5823,21 @@ ${handle}`.toLowerCase();
   // src/features/posts.ts
   var seen = /* @__PURE__ */ new Map();
   var pending = /* @__PURE__ */ new Map();
+  var SEEN_CAP = 1e4;
+  function markSeen(id) {
+    const now = Date.now();
+    const state = seen.get(id);
+    if (state) {
+      state.lastSeen = now;
+      return;
+    }
+    seen.set(id, { firstSeen: now, lastSeen: now });
+    while (seen.size > SEEN_CAP) {
+      const oldest = seen.keys().next().value;
+      if (oldest === void 0) break;
+      seen.delete(oldest);
+    }
+  }
   function sourceOfPath() {
     const path = location.pathname;
     if (path === "/" || path === "/home") return "home";
@@ -5432,7 +5910,7 @@ ${handle}`.toLowerCase();
         if (!time) continue;
         const createdAt = time?.dateTime ? Date.parse(time.dateTime) : NaN;
         const handle = handleOf2(article);
-        seen.set(id, { firstSeen: Date.now(), lastSeen: Date.now() });
+        markSeen(id);
         pending.set(id, {
           id,
           author: handle,
@@ -5460,22 +5938,33 @@ ${handle}`.toLowerCase();
   }
   function startPostCapture() {
     const domScan = debounce(captureFromDom, 600);
-    domScan();
     const observer2 = new MutationObserver(domScan);
-    observer2.observe(document.documentElement, { childList: true, subtree: true });
+    let observing2 = false;
+    const syncObserver = () => {
+      const s = getSettings();
+      const active = s.enabled && s.posts.enabled;
+      if (active && !observing2) {
+        observer2.observe(document.documentElement, { childList: true, subtree: true });
+        observing2 = true;
+        domScan();
+      } else if (!active && observing2) {
+        observer2.disconnect();
+        observing2 = false;
+      }
+    };
+    syncObserver();
+    onSettingsChange(syncObserver);
     onTweet((tweet) => {
       const settings = getSettings();
       if (!settings.enabled || !settings.posts.enabled) return;
       if (settings.filter.ads && tweet.isPromoted) return;
       if (settings.filter.adultSpam && tweet.isAdultSpam) return;
       if (sourceOfPath() === "detail" && !settings.posts.recordDetailPage) return;
-      const now = Date.now();
-      const state = seen.get(tweet.id);
-      if (state) {
-        state.lastSeen = now;
+      if (seen.has(tweet.id)) {
+        markSeen(tweet.id);
         return;
       }
-      seen.set(tweet.id, { firstSeen: now, lastSeen: now });
+      markSeen(tweet.id);
       if (!pending.has(tweet.id)) pending.set(tweet.id, toRecord(tweet));
       flush();
       if (sourceOfPath() === "home") {
@@ -5784,17 +6273,35 @@ ${handle}`.toLowerCase();
       switchToFollowing();
     }
   }
+  function tweaksNeedObserver() {
+    const s = getSettings();
+    return Boolean(
+      s.layout.navDensity !== "default" || s.reading.focusMode || s.layout.hideMetrics || s.filter.hideForYouTimeline
+    );
+  }
   function startXTweaks() {
     installCss();
     apply();
-    onSettingsChange(apply);
     const tick = throttle(() => {
-      tagMainNav();
-      tagMetricCounts();
-      if (getSettings().filter.hideForYouTimeline) switchToFollowing();
+      const s = getSettings();
+      if (s.layout.navDensity !== "default" || s.reading.focusMode) tagMainNav();
+      if (s.layout.hideMetrics) tagMetricCounts();
+      if (s.filter.hideForYouTimeline) switchToFollowing();
     }, 700);
     const observer2 = new MutationObserver(tick);
-    observer2.observe(document.documentElement, { childList: true, subtree: true });
+    let observing2 = false;
+    const syncObserver = () => {
+      apply();
+      if (tweaksNeedObserver() && !observing2) {
+        observer2.observe(document.documentElement, { childList: true, subtree: true });
+        observing2 = true;
+      } else if (!tweaksNeedObserver() && observing2) {
+        observer2.disconnect();
+        observing2 = false;
+      }
+    };
+    syncObserver();
+    onSettingsChange(syncObserver);
   }
 
   // node_modules/fflate/esm/browser.js
@@ -8062,7 +8569,14 @@ ${handle}`.toLowerCase();
   // src/ui/inline.ts
   var DOWNLOAD_ATTR = "data-omx-download";
   var SHOT_ATTR = "data-omx-shot";
-  function makeButton(attr, label, title, handler) {
+  var ICONS = {
+    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+    link: '<path d="M10.5 13.5a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 1 0-6.4-6.4l-1.7 1.7"/><path d="M13.5 10.5a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 1 0 6.4 6.4l1.7-1.7"/>',
+    download: '<path d="M12 4v11"/><path d="m6.5 10.5 5.5 5.5 5.5-5.5"/><path d="M4.5 20h15"/>',
+    camera: '<path d="M4 8h2.5l2-2.5h7L17.5 8H20v11H4z"/><circle cx="12" cy="13.5" r="3.5"/>'
+  };
+  function makeButton(attr, icon, title, handler) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "omx-inline-btn";
@@ -8070,7 +8584,7 @@ ${handle}`.toLowerCase();
     btn.setAttribute("data-omx-skip-capture", "1");
     btn.title = title;
     btn.setAttribute("aria-label", title);
-    btn.textContent = label;
+    btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[icon] || ""}</svg>`;
     btn.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -8159,16 +8673,16 @@ ${handle}`.toLowerCase();
     const bar = actionBarOf(article);
     if (!bar) return;
     if (!bar.querySelector("[data-omx-save]")) {
-      const saveBtn = makeButton("data-omx-save", "⏱", t("action.readLater"), () => void toggleReadLater(article, saveBtn));
+      const saveBtn = makeButton("data-omx-save", "clock", t("action.readLater"), () => void toggleReadLater(article, saveBtn));
       bar.appendChild(saveBtn);
-      bar.appendChild(makeButton("data-omx-copytext", "⧉", t("action.copyText"), () => copyToClipboard(articleMeta(article).text, "text")));
-      bar.appendChild(makeButton("data-omx-copylink", "🔗", t("action.copyLink"), () => copyToClipboard(articleMeta(article).url, "link")));
+      bar.appendChild(makeButton("data-omx-copytext", "copy", t("action.copyText"), () => copyToClipboard(articleMeta(article).text, "text")));
+      bar.appendChild(makeButton("data-omx-copylink", "link", t("action.copyLink"), () => copyToClipboard(articleMeta(article).url, "link")));
     }
     const existingDownload = bar.querySelector(`[${DOWNLOAD_ATTR}]`);
     const hasMedia = settings.download.enabled && mediaFromArticle(article).length > 0;
     if (hasMedia && !existingDownload) {
       bar.appendChild(
-        makeButton(DOWNLOAD_ATTR, "⤓", t("action.download"), () => {
+        makeButton(DOWNLOAD_ATTR, "download", t("action.download"), () => {
           void downloadWithToast(article);
         })
       );
@@ -8179,7 +8693,7 @@ ${handle}`.toLowerCase();
     if (!settings.screenshot.enabled && existingShot) existingShot.remove();
     if (settings.screenshot.enabled && !existingShot) {
       bar.appendChild(
-        makeButton(SHOT_ATTR, "⎙", t("action.screenshot"), async () => {
+        makeButton(SHOT_ATTR, "camera", t("action.screenshot"), async () => {
           toast(t("action.capturing"));
           try {
             await captureArticle(article);
@@ -8261,25 +8775,53 @@ ${handle}`.toLowerCase();
     document.addEventListener("wheel", clear, true);
   }
   function startInlineButtons() {
+    const dirty = /* @__PURE__ */ new Set();
     let queued = false;
-    const scan2 = () => {
+    const flush2 = () => {
       queued = false;
-      for (const article of document.querySelectorAll(ARTICLE_SELECTOR)) {
+      const batch = Array.from(dirty);
+      dirty.clear();
+      for (const article of batch) {
+        if (!article.isConnected) continue;
         try {
           inject(article);
         } catch {
         }
       }
     };
-    const queueScan = () => {
-      if (queued) return;
-      queued = true;
-      requestAnimationFrame(scan2);
+    const queue = (article) => {
+      if (!article) return;
+      dirty.add(article);
+      if (!queued) {
+        queued = true;
+        requestAnimationFrame(flush2);
+      }
     };
-    scan2();
-    const observer2 = new MutationObserver(queueScan);
+    const scanAll2 = () => {
+      for (const article of document.querySelectorAll(ARTICLE_SELECTOR)) {
+        queue(article);
+      }
+    };
+    scanAll2();
+    const observer2 = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        const target = m.target;
+        if (target instanceof Element) {
+          queue(target.closest?.(ARTICLE_SELECTOR));
+        }
+        for (const node of m.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          if (node.classList?.contains("omx-inline-btn")) continue;
+          if (node.classList?.contains("omx-hidden-bar")) continue;
+          if (node.matches?.(ARTICLE_SELECTOR)) queue(node);
+          for (const inner of node.querySelectorAll?.(ARTICLE_SELECTOR) ?? []) {
+            queue(inner);
+          }
+        }
+      }
+    });
     observer2.observe(document.documentElement, { childList: true, subtree: true });
-    onSettingsChange(queueScan);
+    onSettingsChange(scanAll2);
   }
 
   // src/ui/lightbox.ts
@@ -9189,7 +9731,10 @@ ${handle}`.toLowerCase();
       const m = (cs.backgroundColor || "").match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
       if (m && tpModal) {
         const glass = typeof CSS !== "undefined" && CSS.supports && CSS.supports("backdrop-filter", "blur(10px)");
-        tpModal.style.backgroundColor = `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${glass ? 0.92 : 1})`;
+        const lum = (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255;
+        const alpha = glass ? lum > 0.4 ? 0.99 : 0.97 : 1;
+        tpModal.style.backgroundColor = `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${alpha})`;
+        tpModal.style.setProperty("--omx-tp-bg", `rgb(${m[1]}, ${m[2]}, ${m[3]})`);
         tpModal.style.color = cs.color || "";
       }
     } catch {
@@ -9201,7 +9746,7 @@ ${handle}`.toLowerCase();
       attachComments(article, tpBody, clone, statusUrl);
       tpOverlay.hidden = false;
     };
-    if (expandShowMore(article)) {
+    if (getSettings().popup.autoExpandShowMore && expandShowMore(article)) {
       window.setTimeout(show2, 120);
     } else {
       show2();

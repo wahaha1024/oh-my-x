@@ -455,8 +455,15 @@ function videoRegionAncestors(article: Element): Set<Element> {
 }
 
 function isPromotedCell(article: Element): boolean {
-  if (article.querySelector('[data-testid="placementTracking"]')) return true;
-  // Heuristic (new DOM has no placementTracking marker): promoted
+  // NOTE: [data-testid="placementTracking"] is NOT a promoted
+  // signal. X wraps every video player in it (view/placement
+  // tracking, live 2026-12-14 phaseJ: ordinary video post
+  // @GothicOrnate carried placementTracking>videoPlayer and was
+  // hidden as an ad; clicking play inserted it and the whole
+  // post vanished). Promoted detection relies on the exact
+  // label leaf / attribution below plus network-level
+  // promotedMetadata / entryId markers (core/network.ts).
+  // Heuristic: promoted
   // posts carry an exact label leaf ("广告" / "Promoted" / ...) in
   // the header/meta area. The previous rule also required NO <time>
   // and only scanned the first 60 candidate leaves; live promoted

@@ -973,6 +973,12 @@ test('promoted: label with timestamp and deep label hide, body mention stays', a
       <a href="/xbusiness/status/304"><time>1h</time></a><span>· 广告</span>`, 'grow your business')}
     ${post(305, `<a href="/xbusiness"><span>X Business</span></a>
       <a href="/xbusiness/status/305"><time>1h</time></a><span><svg></svg>广告</span>`, 'grow more')}
+    ${post(306, `<a href="/vid"><span>Vid</span></a>
+      <a href="/vid/status/306"><time>1h</time></a>`,
+      'ordinary video post<div data-testid="placementTracking"><div data-testid="videoPlayer"><video src="https://video.twimg.com/v306.mp4"></video></div></div>')}
+    ${post(307, `<a href="/advid"><span>AdVid</span></a>
+      <a href="/advid/status/307"><time>1h</time></a><span>广告</span>`,
+      'promoted video post<div data-testid="placementTracking"><div data-testid="videoPlayer"><video src="https://video.twimg.com/v307.mp4"></video></div></div>')}
   </ul></main>`);
   const { window } = dom;
   // Deep label: pad the Grok post with many leaves before the label
@@ -995,6 +1001,12 @@ test('promoted: label with timestamp and deep label hide, body mention stays', a
   assert.ok(!items[2].classList.contains('omx-cell-hidden'), 'body mention must stay visible');
   assert.ok(items[3].classList.contains('omx-cell-hidden'), 'separator-prefixed label should hide');
   assert.ok(items[4].classList.contains('omx-cell-hidden'), 'icon+label leaf should hide');
+  // placementTracking wraps every video player (view tracking),
+  // not just ads: an ordinary video post carrying it must stay
+  // visible (live 2026-12-14: clicking play hid the whole post),
+  // while a promoted video post (label leaf) still hides.
+  assert.ok(!items[5].classList.contains('omx-cell-hidden'), 'ordinary video with placementTracking must stay visible');
+  assert.ok(items[6].classList.contains('omx-cell-hidden'), 'promoted video with label should hide');
 });
 
 test('image click opens lightbox only, not popup', async () => {
@@ -1072,7 +1084,10 @@ test('video play click passes through and post survives poster->video swap', asy
   // promoted-looking label inside the player); filter/media
   // rescans must not hide or cap the whole post.
   const inner = shell.querySelector('.relative');
-  inner.innerHTML = `<video src="https://video.twimg.com/v401.mp4"></video>
+  // X inserts placementTracking around the player on play (view
+  // tracking for ALL video posts, not an ad marker).
+  inner.innerHTML = `<div data-testid="placementTracking"><div data-testid="videoPlayer">
+    <video src="https://video.twimg.com/v401.mp4"></video></div></div>
     <span aria-label="广告">广告</span><span>0:42</span>
     <button aria-label="暂停">pause</button>`;
   await new Promise((r) => setTimeout(r, 800));

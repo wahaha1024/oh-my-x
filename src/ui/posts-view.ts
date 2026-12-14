@@ -268,10 +268,25 @@ export async function renderPostsView(): Promise<HTMLElement> {
         shown.length > page.length
           ? t('posts.showing', { n: shown.length, m: page.length })
           : t('posts.count', { n: shown.length });
+      // No records at all: collapse the search/filter chrome (it
+      // filters nothing) and centre an explained empty state
+      // instead of chips + one line over a blank panel half
+      // (visual audit 2026-12-14). Import stays reachable in the
+      // sort row. A filter with no matches keeps the chrome.
+      const noRecords = cachedAll.length === 0;
+      toolbar.style.display = noRecords ? 'none' : '';
+      chips.style.display = noRecords ? 'none' : '';
       if (shown.length === 0) {
         const empty = document.createElement('div');
-        empty.className = 'omx-empty';
-        empty.textContent = t('posts.empty');
+        empty.className = 'omx-empty-state';
+        empty.innerHTML =
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" ' +
+          'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<path d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v3H4z"/><path d="M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/>' +
+          '<path d="M10 12h4"/></svg>' +
+          '<div class="omx-empty-title"></div><div class="omx-empty-desc"></div>';
+        empty.querySelector('.omx-empty-title')!.textContent = t('posts.emptyTitle');
+        empty.querySelector('.omx-empty-desc')!.textContent = t('posts.empty');
         list.appendChild(empty);
         return;
       }

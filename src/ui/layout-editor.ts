@@ -3,7 +3,7 @@ import { t } from '../core/i18n';
 import { clamp } from '../core/utils';
 import type { LayoutSettings } from '../core/types';
 
-type Lane = { el: HTMLElement; val: HTMLElement; num?: HTMLInputElement };
+type Lane = { el: HTMLElement; val?: HTMLElement; num?: HTMLInputElement };
 
 // Column widths are viewport percentages (three sum to 100). The px
 // bounds below are usability floors/ceilings converted to % against
@@ -136,15 +136,23 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       }
       event.stopPropagation();
     });
-    const val = document.createElement('div');
-    val.className = 'omx-lane-val';
-    el.append(name, num, val);
+    // One number only: the input IS the percentage (suffix shown
+    // beside it). The old read-only "16%" under the editable "16"
+    // duplicated the same value (visual audit 2026-12-14).
+    const numWrap = document.createElement('div');
+    numWrap.className = 'omx-lane-numwrap';
+    const pct = document.createElement('span');
+    pct.className = 'omx-lane-pct';
+    pct.textContent = '%';
+    numWrap.append(num, pct);
+    el.append(name, numWrap);
     if (canHide) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'omx-lane-hide';
       btn.textContent = '⊘';
       btn.title = key === 'left' ? t('settings.layout.hideLeft') : t('settings.layout.hideSidebar');
+      btn.setAttribute('aria-label', btn.title);
       btn.addEventListener('click', (event) => {
         event.stopPropagation();
         if (key === 'left') patchSection('layout', { hideLeft: !getSettings().layout.hideLeft });
@@ -154,19 +162,20 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       });
       el.append(btn);
     }
-    return { el, val, num };
+    return { el, num };
   };
 
   const left = makeLane('left', '左', true);
   const center = makeLane('center', '中', false);
   const right = makeLane('right', '右', true);
-  const gap: Lane = { el: document.createElement('div'), val: document.createElement('div') };
+  const gapVal = document.createElement('div');
+  gapVal.className = 'omx-lane-val';
+  const gap: Lane = { el: document.createElement('div'), val: gapVal };
   gap.el.className = 'omx-lane omx-lane-gap';
   const gapName = document.createElement('div');
   gapName.className = 'omx-lane-name';
   gapName.textContent = '边距';
-  gap.val.className = 'omx-lane-val';
-  gap.el.append(gapName, gap.val);
+  gap.el.append(gapName, gapVal);
 
   const d1 = document.createElement('div');
   d1.className = 'omx-divider';
@@ -292,7 +301,6 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
     // Don't overwrite a number box the user is typing in.
     const setLane = (lane: Lane, v: number): void => {
       if (lane.num && document.activeElement !== lane.num) lane.num.value = String(Math.round(v));
-      lane.val.textContent = `${Math.round(v)}%`;
     };
     if (showRight) {
       const sum = (showLeft ? l : 0) + c + r || 1;
@@ -315,7 +323,7 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       center.el.style.flex = '1 1 auto';
       setLane(left, l);
       setLane(center, c);
-      gap.val.textContent = `${Math.round(g)}px`;
+      if (gap.val) gap.val.textContent = `${Math.round(g)}px`;
     }
     totalEl.textContent = `合计 ${Math.round(l + c + r)}%`;
     d1.setAttribute('aria-valuenow', String(Math.round(l)));

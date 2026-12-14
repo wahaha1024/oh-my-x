@@ -46,6 +46,21 @@ function makeDom(bodyHtml, seedSettings) {
   return dom;
 }
 
+
+// v0.9.33: read-later/copy-link/screenshot live in the action-bar
+// overflow menu; open it and click the item with the given label.
+function clickOverflowItem(window, label) {
+  const more = window.document.querySelector('[data-omx-more]');
+  assert.ok(more, 'overflow button should exist');
+  more.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const item = [...window.document.querySelectorAll('.omx-inline-menu-item')]
+    .find((el) => el.textContent.includes(label));
+  assert.ok(item, `overflow item ${label} should exist`);
+  item.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  return item;
+}
+const clickShot = (window) => clickOverflowItem(window, '保存帖子截图');
+
 test('bundle boots and mounts the badge and panel', async () => {
   const dom = makeDom();
   const { window } = dom;
@@ -62,10 +77,13 @@ test('bundle boots and mounts the badge and panel', async () => {
   root.querySelector('.omx-badge').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   assert.equal(root.querySelector('.omx-panel').hidden, false);
 
-  // Inline buttons: screenshot always; download only with media
-  // (this fixture is text-only, so no download button).
+  // Inline buttons: copy + overflow resident; download only with
+  // media (this fixture is text-only, so no download button);
+  // screenshot lives in the overflow menu (v0.9.33).
   assert.equal(window.document.querySelector('[data-omx-download]'), null, 'text-only post: no download button');
-  assert.ok(window.document.querySelector('[data-omx-shot]'), 'screenshot button should exist');
+  assert.ok(window.document.querySelector('[data-omx-copytext]'), 'copy button should exist');
+  assert.ok(window.document.querySelector('[data-omx-more]'), 'overflow button should exist');
+  assert.equal(window.document.querySelector('[data-omx-shot]'), null, 'no resident screenshot button');
 });
 
 test('theme switching updates the root data attribute', async () => {
@@ -228,9 +246,7 @@ test('screenshot capture runs end to end (no TDZ at any layer)', async () => {
   window.eval(bundle);
   await new Promise((r) => setTimeout(r, 50));
 
-  const shot = window.document.querySelector('[data-omx-shot]');
-  assert.ok(shot, 'screenshot button should exist');
-  shot.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  clickShot(window);
 
   const deadline = Date.now() + 5000;
   let toastText = '';
@@ -325,8 +341,7 @@ test('screenshot degrades a hanging image fetch to placeholder', async () => {
 
   window.eval(bundle);
   await new Promise((r) => setTimeout(r, 50));
-  window.document.querySelector('[data-omx-shot]')
-    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  clickShot(window);
 
   const toastText = await waitForToastOrDownload(window, downloads, 5000);
   assert.doesNotMatch(toastText, /截图失败/);
@@ -344,8 +359,7 @@ test('screenshot overall timeout fails with reason instead of hanging', async ()
   window.eval(bundle);
   await new Promise((r) => setTimeout(r, 50));
   const started = Date.now();
-  window.document.querySelector('[data-omx-shot]')
-    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  clickShot(window);
 
   const toastText = await waitForToastOrDownload(window, downloads, 5000);
   assert.match(toastText, /截图失败: 截图超时/);
@@ -1143,7 +1157,7 @@ test('download button only on posts with media', async () => {
   window.eval(bundle);
   await wait(60);
   assert.ok(window.document.querySelector('[data-omx-download]'), 'image post gets download button');
-  assert.ok(window.document.querySelector('[data-omx-shot]'));
+  assert.ok(window.document.querySelector('[data-omx-more]'));
 });
 
 test('read-later toggles add/remove with distinct toasts', async () => {
@@ -1152,17 +1166,20 @@ test('read-later toggles add/remove with distinct toasts', async () => {
   window.eval(bundle);
   await wait(60);
   const doc = window.document;
-  const btn = doc.querySelector('[data-omx-save]');
-  assert.ok(btn);
-  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  clickOverflowItem(window, '稍后读');
   await wait(80);
   assert.match(doc.querySelector('.omx-toast')?.textContent || '', /已加入稍后读/);
-  assert.equal(btn.dataset.active, 'true');
-  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  // Reopen the menu: the item reflects the active state.
+  const more = doc.querySelector('[data-omx-more]');
+  more.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await wait(30);
+  const item = [...doc.querySelectorAll('.omx-inline-menu-item')]
+    .find((el) => el.textContent.includes('稍后读'));
+  assert.equal(item.dataset.active, 'true');
+  item.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
   await wait(80);
   const toasts = [...doc.querySelectorAll('.omx-toast')].map((el) => el.textContent);
   assert.ok(toasts.some((x) => x.includes('已移除稍后读')), `toasts: ${toasts}`);
-  assert.equal(btn.dataset.active, 'false');
 });
 
 test('copy text and copy link toasts are distinguishable', async () => {
@@ -1177,7 +1194,7 @@ test('copy text and copy link toasts are distinguishable', async () => {
   const doc = window.document;
   doc.querySelector('[data-omx-copytext]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   await wait(30);
-  doc.querySelector('[data-omx-copylink]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  clickOverflowItem(window, '复制链接');
   await wait(30);
   const toasts = [...doc.querySelectorAll('.omx-toast')].map((el) => el.textContent);
   assert.ok(toasts.includes('已复制文本'), `toasts: ${toasts}`);
@@ -1368,8 +1385,8 @@ test('detail focal post nested in thread container gets inline buttons', async (
   const bars = [...doc.querySelectorAll('[role="group"]')];
   assert.equal(bars.length, 2);
   for (const bar of bars) {
-    assert.equal(bar.querySelectorAll('[data-omx-save]').length, 1, 'each bar injected once');
-    assert.equal(bar.querySelectorAll('[data-omx-shot]').length, 1);
+    assert.equal(bar.querySelectorAll('[data-omx-copytext]').length, 1, 'each bar injected once');
+    assert.equal(bar.querySelectorAll('[data-omx-more]').length, 1);
   }
 });
 
@@ -1385,7 +1402,7 @@ test('malformed stored settings cannot brick the script', async () => {
   await wait(60);
   const doc = window.document;
   assert.ok(doc.getElementById('omx-root'), 'panel mounts despite malformed settings');
-  assert.ok(doc.querySelector('[data-omx-save]'), 'inline buttons injected');
+  assert.ok(doc.querySelector('[data-omx-copytext]'), 'inline buttons injected');
   const stored = window.__gmStore.get('ohmyx.settings.v1');
   assert.equal(typeof stored, 'object');
 });
@@ -1421,8 +1438,7 @@ test('jpeg screenshot downloads instead of throwing on data URL', async () => {
   window.fetch = async () => ({ blob: async () => new window.Blob(['jpg']) });
   window.eval(bundle);
   await wait(60);
-  window.document.querySelector('[data-omx-shot]')
-    .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  clickShot(window);
   const toastText = await waitForToastOrDownload(window, downloads, 5000);
   assert.doesNotMatch(toastText, /截图失败/);
   assert.deepEqual(downloads, ['x_alice_111.jpg']);
@@ -1737,4 +1753,76 @@ test('v0.9.32: body text extraction survives Tailwind class rename', async () =>
   const cell = window.document.getElementById('cell1');
   assert.ok(cell.classList.contains('omx-cell-hidden'), 'custom-word filter still hides via fallback text');
   assert.ok(window.document.querySelector('.omx-hidden-bar'), 'placeholder bar shown');
+});
+
+test('v0.9.33: adjacent hidden cells merge into one placeholder bar', async () => {
+  const ad = (id) => `<li id="ad${id}"><div role="article"><article role="none">
+    <div><span>Author</span><a href="/a/status/${id}"><time>1h</time></a><span>广告</span></div>
+    <div dir="auto" class="text-body font-normal">buy stuff ${id}</div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li>`;
+  const dom = makeDom(`<main><ul>${ad(7101)}${ad(7102)}${ad(7103)}
+    <li id="normal"><div role="article"><article role="none">
+    <div><span>Alice</span><a href="/alice/status/7104"><time>1h</time></a></div>
+    <div dir="auto" class="text-body font-normal">hello</div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li></ul></main>`, { filter: { ads: true } });
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 500));
+  const groupBar = doc.querySelector('.omx-hidden-group-bar');
+  assert.ok(groupBar, 'merged group bar exists');
+  assert.match(groupBar.textContent, /已隐藏 3 条/);
+  assert.equal(groupBar.parentNode, doc.getElementById('ad7101'), 'group bar on first cell');
+  assert.ok(doc.getElementById('ad7102').classList.contains('omx-cell-merged-away'));
+  assert.ok(doc.getElementById('ad7103').classList.contains('omx-cell-merged-away'));
+  assert.ok(!doc.getElementById('normal').classList.contains('omx-cell-hidden'), 'normal post untouched');
+  // Expand to per-post bars, then expand one original post.
+  groupBar.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.match(groupBar.textContent, /收起合并/);
+  assert.ok(!doc.getElementById('ad7102').classList.contains('omx-cell-merged-away'));
+  const bar2 = doc.getElementById('ad7102').querySelector('.omx-hidden-bar:not(.omx-hidden-group-bar)');
+  assert.ok(bar2 && !bar2.classList.contains('omx-bar-merged-away'), 'per-post bar visible');
+  bar2.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.ok(!doc.getElementById('ad7102').classList.contains('omx-cell-hidden'), 'original post expands');
+  // Collapse the post again, then merge back.
+  bar2.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 200));
+  const groupBar2 = doc.querySelector('.omx-hidden-group-bar');
+  assert.ok(groupBar2, 'group bar still present after per-post toggle');
+  groupBar2.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.match(doc.querySelector('.omx-hidden-group-bar').textContent, /已隐藏 3 条/);
+  assert.ok(doc.getElementById('ad7103').classList.contains('omx-cell-merged-away'));
+});
+
+test('v0.9.33: records empty state centres explanation, hides filter chrome', async () => {
+  // fake-indexeddb is shared across this file; earlier tests seeded
+  // records, so clear the store to reach a true zero-record state.
+  await new Promise((resolve) => {
+    const req = indexedDB.open('oh-my-x', 2);
+    req.onsuccess = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('posts')) return resolve();
+      const tx = db.transaction('posts', 'readwrite');
+      tx.objectStore('posts').clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    };
+    req.onerror = () => resolve();
+  });
+  const dom = makeDom(postFixture(), { posts: { enabled: false } });
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(60);
+  const root = window.document.getElementById('omx-root');
+  root.querySelector('.omx-badge').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(150);
+  const empty = root.querySelector('.omx-empty-state');
+  assert.ok(empty, 'empty state block exists');
+  assert.match(empty.textContent, /暂无记录/);
+  const chips = root.querySelector('.omx-chips');
+  assert.equal(chips.style.display, 'none', 'filter chips collapsed with no records');
 });

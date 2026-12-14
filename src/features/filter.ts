@@ -161,6 +161,17 @@ const HIDDEN_BARS = new Map<HTMLElement, HTMLButtonElement>();
 // Cells the user manually expanded, keyed to the tweet id they
 // expanded; a recycled cell showing a different post re-hides.
 const EXPANDED_CELLS = new Map<HTMLElement, string>();
+// Merged placeholder bars (v0.9.33): a run of adjacent hidden
+// cells collapses to ONE bar on the first cell ("已隐藏 N 条…"),
+// the rest collapse to zero height. Clicking expands to the
+// per-post bars (each still expandable to the original post);
+// the group bar then reads 收起合并 and merges back. Group state
+// is recomputed from the live DOM on every scan, so virtual-list
+// recycling cannot leave stale counts: a recycled cell leaves
+// HIDDEN_CELLS (unhideCell) and the next regroup recounts.
+const GROUP_BARS = new Map<HTMLElement, HTMLButtonElement>();
+// Members of groups the user expanded to per-post bars.
+const EXPANDED_GROUPS = new Set<HTMLElement>();
 
 const REASON_LABEL_KEYS: Record<string, string> = {
   ad: 'filter.reason.ad',
@@ -198,6 +209,7 @@ function ensureBar(cell: HTMLElement, reason: string, id: string): void {
         cell.classList.remove('omx-cell-hidden');
         bar!.textContent = barLabel(cell.getAttribute(HIDDEN_ATTR) || reason, true);
       }
+      scheduleRegroup();
     });
     HIDDEN_BARS.set(cell, bar);
   }
@@ -218,7 +230,151 @@ function removeBar(cell: HTMLElement): void {
     bar.remove();
     HIDDEN_BARS.delete(cell);
   }
+  const groupBar = GROUP_BARS.get(cell);
+  if (groupBar) {
+    groupBar.remove();
+    GROUP_BARS.delete(cell);
+  }
+  cell.classList.remove('omx-cell-merged-away');
   EXPANDED_CELLS.delete(cell);
+  EXPANDED_GROUPS.delete(cell);
+}
+
+function isExpandedCell(cell: HTMLElement): boolean {
+  const id = HIDDEN_CELLS.get(cell);
+  return id !== undefined && id !== '' && EXPANDED_CELLS.get(cell) === id &&
+    !cell.classList.contains('omx-cell-hidden');
+}
+
+/** Adjacent in the timeline: same parent, nothing but empty
+ *  spacer siblings between them. */
+function areAdjacent(a: HTMLElement, b: HTMLElement): boolean {
+  if (a.parentElement !== b.parentElement || !a.parentElement) return false;
+  let node = a.nextElementSibling;
+  while (node && node !== b) {
+    if (node.querySelector(ARTICLE_SELECTOR)) return false;
+    if ((node as HTMLElement).offsetHeight > 0) return false;
+    node = node.nextElementSibling;
+  }
+  return node === b;
+}
+
+/** Runs of >=2 adjacent hidden (not user-expanded) cells. */
+function hiddenGroups(): HTMLElement[][] {
+  const cells = Array.from(HIDDEN_CELLS.keys())
+    .filter((cell) => cell.isConnected && !isExpandedCell(cell))
+    .sort((a, b) => {
+      const pos = a.compareDocumentPosition(b);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      return 0;
+    });
+  const groups: HTMLElement[][] = [];
+  let run: HTMLElement[] = [];
+  for (const cell of cells) {
+    if (run.length > 0 && areAdjacent(run[run.length - 1], cell)) {
+      run.push(cell);
+    } else {
+      if (run.length >= 2) groups.push(run);
+      run = [cell];
+    }
+  }
+  if (run.length >= 2) groups.push(run);
+  return groups;
+}
+
+function mergedReasonLabel(group: HTMLElement[]): string {
+  const reasons = new Set(group.map((cell) => cell.getAttribute(HIDDEN_ATTR) || ''));
+  if (reasons.size === 1) {
+    const [only] = reasons;
+    return t(REASON_LABEL_KEYS[only] || 'filter.reason.other');
+  }
+  if ([...reasons].every((r) => r === 'ad' || r === 'adult-spam')) {
+    return t('filter.reason.mixed');
+  }
+  return t('filter.reason.other');
+}
+
+function ensureGroupBar(cell: HTMLElement): HTMLButtonElement {
+  let bar = GROUP_BARS.get(cell);
+  if (!bar) {
+    bar = document.createElement('button');
+    bar.type = 'button';
+    bar.className = 'omx-hidden-bar omx-hidden-group-bar';
+    bar.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const group = hiddenGroups().find((g) => g[0] === cell) || [cell];
+      if (group.some((c) => EXPANDED_GROUPS.has(c))) {
+        for (const c of group) EXPANDED_GROUPS.delete(c);
+      } else {
+        for (const c of group) EXPANDED_GROUPS.add(c);
+      }
+      regroupBars();
+    });
+    GROUP_BARS.set(cell, bar);
+  }
+  if (bar.parentNode !== cell) cell.insertBefore(bar, cell.firstChild);
+  return bar;
+}
+
+function setBarText(bar: HTMLButtonElement, text: string): void {
+  // Guarded: setting textContent replaces the node and would
+  // retrigger our own mutation observer into a regroup loop.
+  if (bar.textContent !== text) bar.textContent = text;
+}
+
+/** Recompute merged/expanded placeholder presentation. Idempotent:
+ *  a regroup with no state change mutates nothing. */
+function regroupBars(): void {
+  const groups = hiddenGroups();
+  const grouped = new Set<HTMLElement>();
+  for (const group of groups) {
+    const expanded = group.some((cell) => EXPANDED_GROUPS.has(cell));
+    if (expanded) for (const cell of group) EXPANDED_GROUPS.add(cell);
+    const first = group[0];
+    const groupBar = ensureGroupBar(first);
+    groupBar.dataset.state = expanded ? 'expanded' : 'merged';
+    setBarText(
+      groupBar,
+      expanded
+        ? t('filter.hiddenBarMergeBack', { n: group.length })
+        : t('filter.hiddenBarMerged', { n: group.length, label: mergedReasonLabel(group) }),
+    );
+    for (const cell of group) {
+      grouped.add(cell);
+      const bar = HIDDEN_BARS.get(cell);
+      if (expanded) {
+        bar?.classList.remove('omx-bar-merged-away');
+        cell.classList.remove('omx-cell-merged-away');
+      } else {
+        bar?.classList.add('omx-bar-merged-away');
+        if (cell !== first) cell.classList.add('omx-cell-merged-away');
+        else cell.classList.remove('omx-cell-merged-away');
+      }
+    }
+  }
+  // Cells no longer in a run: drop group presentation entirely.
+  for (const cell of Array.from(HIDDEN_CELLS.keys())) {
+    if (grouped.has(cell)) continue;
+    const groupBar = GROUP_BARS.get(cell);
+    if (groupBar) {
+      groupBar.remove();
+      GROUP_BARS.delete(cell);
+    }
+    HIDDEN_BARS.get(cell)?.classList.remove('omx-bar-merged-away');
+    cell.classList.remove('omx-cell-merged-away');
+    if (!cell.isConnected) EXPANDED_GROUPS.delete(cell);
+  }
+}
+
+let regroupTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleRegroup(): void {
+  if (regroupTimer) return;
+  regroupTimer = setTimeout(() => {
+    regroupTimer = null;
+    regroupBars();
+  }, 60);
 }
 
 function hideCell(cell: HTMLElement, reason: string, id = ''): void {
@@ -240,6 +396,7 @@ function hideCell(cell: HTMLElement, reason: string, id = ''): void {
   else cell.classList.remove('omx-cell-hidden');
   ensureBar(cell, reason, id);
   if (prev === undefined) hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
+  scheduleRegroup();
 }
 
 function unhideCell(cell: HTMLElement): void {
@@ -249,6 +406,7 @@ function unhideCell(cell: HTMLElement): void {
   cell.classList.remove('omx-cell-hidden');
   cell.style.removeProperty('display');
   removeBar(cell);
+  scheduleRegroup();
 }
 
 export function tweetIdOf(article: Element): string {
@@ -440,6 +598,7 @@ function scanArticles(articles: Iterable<HTMLElement>): void {
       removeBar(cell);
     }
   }
+  scheduleRegroup();
 }
 
 function scanAll(): void {

@@ -28,7 +28,7 @@ const BASE_CSS = `
   --omx-line-strong: #3a3e48;
   --omx-text: #e8e9ec;
   --omx-muted: #9aa0ab;
-  --omx-faint: #6c727d;
+  --omx-faint: #7d838f;
   --omx-accent: #f0a04b;
   --omx-accent-ink: #1a1206;
   --omx-ok: #56b980;
@@ -69,7 +69,7 @@ const BASE_CSS = `
   --omx-line-strong: #cfcfcf;
   --omx-text: #1b1b19;
   --omx-muted: #66665f;
-  --omx-faint: #8a8a82;
+  --omx-faint: #6f6f68;
   --omx-accent: #b45309;
   --omx-accent-ink: #fff7ed;
   --omx-ok: #2f7d52;
@@ -556,6 +556,18 @@ const BASE_CSS = `
 .omx-icon-btn[data-active="true"] { color: var(--omx-accent); }
 
 .omx-empty { color: var(--omx-faint); font-size: 12px; padding: 28px 8px; text-align: center; }
+.omx-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 44px 24px 36px;
+  text-align: center;
+  color: var(--omx-faint);
+}
+.omx-empty-state svg { width: 36px; height: 36px; opacity: .55; margin-bottom: 4px; }
+.omx-empty-title { font-size: 13px; font-weight: 600; color: var(--omx-muted); }
+.omx-empty-desc { font-size: 12px; line-height: 1.6; max-width: 260px; }
 
 .omx-section { margin-bottom: 14px; }
 .omx-section-title {
@@ -596,7 +608,11 @@ const BASE_CSS = `
 
 .omx-range { width: 120px; accent-color: var(--omx-accent); }
 .omx-range-value { font-family: var(--omx-mono); font-size: 11px; color: var(--omx-muted); min-width: 42px; text-align: right; }
-.omx-range:disabled { opacity: .4; }
+/* Disabled sliders were nearly invisible at .4 over the light
+   glass (visual audit 2026-12-14); .55 keeps the track/thumb and
+   value readable while still reading as disabled. */
+.omx-range:disabled { opacity: .55; }
+.omx-row:has(.omx-range:disabled) .omx-range-value { color: var(--omx-text); opacity: .65; }
 /* Typeable number next to a range slider (image scale): narrow, mono,
    right-aligned so an exact percentage can be typed in. */
 .omx-number { width: 58px; flex: none; background: var(--omx-surface); color: var(--omx-text); border: 1px solid var(--omx-line); border-radius: var(--omx-radius); font-family: var(--omx-mono); font-size: 11px; padding: 4px 6px; text-align: right; }
@@ -630,9 +646,11 @@ const BASE_CSS = `
 .omx-lane[data-lane="center"] { background: var(--omx-surface); }
 .omx-lane-name { font-weight: 700; letter-spacing: .04em; color: var(--omx-text); font-size: 11px; }
 .omx-lane-val { font-family: var(--omx-mono); font-size: 10px; color: var(--omx-faint); }
-/* Manual width entry: click the number, type px, Enter/blur to apply. */
+/* Manual width entry: click the number, type %, Enter/blur to apply. */
+.omx-lane-numwrap { display: flex; align-items: baseline; gap: 1px; }
+.omx-lane-pct { font-family: var(--omx-mono); font-size: 11px; color: var(--omx-faint); }
 .omx-lane-num {
-  width: 58px;
+  width: 40px;
   padding: 1px 2px;
   border: 1px solid transparent;
   border-radius: 3px;
@@ -651,9 +669,11 @@ const BASE_CSS = `
 .omx-layout-editor-total { font-family: var(--omx-mono); font-size: 10px; color: var(--omx-faint); }
 .omx-lane-hide {
   position: absolute; top: 4px; right: 4px;
-  width: 18px; height: 18px; padding: 0; line-height: 1;
-  border: 1px solid var(--omx-line); background: transparent; color: var(--omx-faint);
-  border-radius: 3px; cursor: pointer; font-size: 11px;
+  /* 26px hit area (was 18px, ~14px glyph): easy to tap, tooltip
+     + aria-label carry the meaning. */
+  width: 26px; height: 26px; padding: 0; line-height: 1;
+  border: 1px solid var(--omx-line); background: var(--omx-surface); color: var(--omx-muted);
+  border-radius: 6px; cursor: pointer; font-size: 14px;
 }
 .omx-lane-hide:hover { color: var(--omx-danger); border-color: var(--omx-danger); }
 .omx-divider {
@@ -741,6 +761,27 @@ const BASE_CSS = `
   cursor: pointer;
 }
 .omx-hidden-bar:hover { color: var(--omx-accent, #1d9bf0); background: rgba(127, 127, 127, .12); }
+/* Merged runs (v0.9.33): adjacent hidden cells share one group bar
+   on the first cell; the other cells collapse to zero height so a
+   stack of ads costs one bar, not five. */
+.omx-hidden-bar.omx-bar-merged-away { display: none; }
+.omx-cell-merged-away {
+  height: 0 !important;
+  min-height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border-top: 0 !important;
+  border-bottom: 0 !important;
+  overflow: hidden !important;
+}
+.omx-hidden-group-bar { font-weight: 600; }
+.omx-hidden-group-bar[data-state="expanded"] {
+  padding-top: 2px;
+  padding-bottom: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  opacity: .75;
+}
 
 /* Health warning dot on the floating badge. */
 .omx-badge { position: relative; }
@@ -781,6 +822,44 @@ const BASE_CSS = `
 .omx-inline-btn[data-active="true"] { color: var(--omx-accent, #f0a04b); }
 .omx-inline-btn { border-radius: 9999px; transition: transform .22s var(--omx-glass-ease), color .22s var(--omx-glass-ease), background .22s var(--omx-glass-ease); }
 .omx-inline-btn:hover { color: var(--omx-accent, #f0a04b); background: rgba(240, 160, 75, .12); }
+
+/* Overflow menu behind the action-bar "···" button (v0.9.33). */
+.omx-inline-menu {
+  position: fixed;
+  z-index: 2147483002;
+  width: 176px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--omx-glass-bg, rgba(255, 255, 255, .99));
+  -webkit-backdrop-filter: var(--omx-glass-blur);
+  backdrop-filter: var(--omx-glass-blur);
+  border: 1px solid var(--omx-glass-border, rgba(127, 127, 127, .3));
+  border-radius: 16px;
+  box-shadow: var(--omx-glass-shadow, 0 8px 32px rgba(0, 0, 0, .18)), var(--omx-glass-highlight);
+  animation: omx-in .14s ease-out;
+  font-family: var(--omx-font);
+}
+.omx-inline-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--omx-text, inherit);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.omx-inline-menu-item svg { width: 18px; height: 18px; flex: none; color: #71767b; }
+.omx-inline-menu-item:hover { background: rgba(240, 160, 75, .12); }
+.omx-inline-menu-item[data-active="true"] { color: var(--omx-accent, #f0a04b); }
+.omx-inline-menu-item[data-active="true"] svg { color: var(--omx-accent, #f0a04b); }
 
 .omx-load-more { display: block; width: 100%; margin-top: 10px; }
 @media (max-width: 700px) {

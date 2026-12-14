@@ -8,7 +8,6 @@ import { captureArticle } from '../features/screenshot';
 import { toast } from './overlay';
 
 const DOWNLOAD_ATTR = 'data-omx-download';
-const SHOT_ATTR = 'data-omx-shot';
 
 // 18px stroke SVG icons matching X's native action-bar set
 // (the old 12px text glyphs ⏱⧉🔗⤓⎙ read as a different, smaller
@@ -19,6 +18,7 @@ const ICONS: Record<string, string> = {
   link: '<path d="M10.5 13.5a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 1 0-6.4-6.4l-1.7 1.7"/><path d="M13.5 10.5a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 1 0 6.4 6.4l1.7-1.7"/>',
   download: '<path d="M12 4v11"/><path d="m6.5 10.5 5.5 5.5 5.5-5.5"/><path d="M4.5 20h15"/>',
   camera: '<path d="M4 8h2.5l2-2.5h7L17.5 8H20v11H4z"/><circle cx="12" cy="13.5" r="3.5"/>',
+  more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
 };
 
 function makeButton(attr: string, icon: string, title: string, handler: () => void): HTMLButtonElement {
@@ -134,49 +134,142 @@ function copyToClipboard(value: string, kind: 'text' | 'link'): void {
 }
 
 
+// Overflow menu (v0.9.33): native 6 + script 5 icons crowded the
+// action bar and squeezed the views count, worse at narrow widths.
+// Resident script buttons are now copy-text and (with media)
+// download; read-later / copy-link / screenshot live behind one
+// "···" button. One shared menu element, fixed-positioned from the
+// button rect, closed on outside click / scroll / Escape.
+let overflowMenu: HTMLElement | null = null;
+let overflowAnchor: HTMLElement | null = null;
+
+function closeOverflowMenu(): void {
+  overflowMenu?.remove();
+  overflowMenu = null;
+  overflowAnchor = null;
+}
+
+function openOverflowMenu(article: HTMLElement, anchor: HTMLButtonElement): void {
+  if (overflowAnchor === anchor) {
+    closeOverflowMenu();
+    return;
+  }
+  closeOverflowMenu();
+  const settings = getSettings();
+  const menu = document.createElement('div');
+  menu.className = 'omx-inline-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('data-omx-skip-capture', '1');
+
+  const addItem = (icon: string, label: string, handler: () => void): HTMLButtonElement => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'omx-inline-menu-item';
+    item.setAttribute('role', 'menuitem');
+    item.innerHTML =
+      `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ` +
+      `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[icon] || ''}</svg>` +
+      `<span></span>`;
+    item.querySelector('span')!.textContent = label;
+    item.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      closeOverflowMenu();
+      handler();
+    });
+    menu.appendChild(item);
+    return item;
+  };
+
+  const saveItem = addItem('clock', t('action.readLater'), () => {
+    // toggleReadLater flips data-active on a button; the menu item
+    // is gone by then, so pass a detached stand-in.
+    void toggleReadLater(article, document.createElement('button'));
+  });
+  // Reflect current read-later state once known.
+  void getPost(articleMeta(article).id)
+    .then((post) => {
+      if (post?.readLater) saveItem.dataset.active = 'true';
+    })
+    .catch(() => undefined);
+  addItem('link', t('action.copyLink'), () => copyToClipboard(articleMeta(article).url, 'link'));
+  if (settings.screenshot.enabled) {
+    addItem('camera', t('action.screenshot'), () => {
+      toast(t('action.capturing'));
+      captureArticle(article)
+        .then(() => toast(t('toast.saved')))
+        .catch((err) => {
+          console.error('[Oh My X] screenshot failed', err);
+          const reason = err instanceof Error ? err.message : String(err);
+          toast(`${t('action.captureFailed')}: ${reason.slice(0, 120)}`);
+        });
+    });
+  }
+
+  // Inside #omx-root so theme/glass variables resolve; fixed
+  // positioning keeps it anchored to the button in the viewport.
+  const root = document.getElementById('omx-root') || document.body;
+  root.appendChild(menu);
+  const rect = anchor.getBoundingClientRect();
+  const menuWidth = 176;
+  menu.style.left = `${Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8))}px`;
+  // Open upward when the bar is near the viewport bottom.
+  if (rect.bottom + 160 > window.innerHeight) {
+    menu.style.bottom = `${window.innerHeight - rect.top + 6}px`;
+  } else {
+    menu.style.top = `${rect.bottom + 6}px`;
+  }
+  overflowMenu = menu;
+  overflowAnchor = anchor;
+}
+
+let overflowListenersInstalled = false;
+function installOverflowListeners(): void {
+  if (overflowListenersInstalled) return;
+  overflowListenersInstalled = true;
+  document.addEventListener('pointerdown', (event) => {
+    if (!overflowMenu) return;
+    const target = event.target as Element;
+    if (overflowMenu.contains(target) || overflowAnchor?.contains(target)) return;
+    closeOverflowMenu();
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeOverflowMenu();
+  }, true);
+  window.addEventListener('scroll', () => closeOverflowMenu(), { capture: true, passive: true });
+  window.addEventListener('resize', () => closeOverflowMenu());
+}
+
 function inject(article: HTMLElement): void {
   const settings = getSettings();
   // Action bar via .x-engagement-button (new DOM); a video post's
   // player group must not receive the buttons.
   const bar = actionBarOf(article);
   if (!bar) return;
-  if (!bar.querySelector('[data-omx-save]')) {
-    const saveBtn = makeButton('data-omx-save', 'clock', t('action.readLater'), () => void toggleReadLater(article, saveBtn));
-    bar.appendChild(saveBtn);
+  installOverflowListeners();
+  if (!bar.querySelector('[data-omx-copytext]')) {
     bar.appendChild(makeButton('data-omx-copytext', 'copy', t('action.copyText'), () => copyToClipboard(articleMeta(article).text, 'text')));
-    bar.appendChild(makeButton('data-omx-copylink', 'link', t('action.copyLink'), () => copyToClipboard(articleMeta(article).url, 'link')));
   }
   // Download only where there is media to download; text-only
-  // posts keep the screenshot button but not a dead download one.
+  // posts keep copy + overflow but not a dead download button.
   // Re-checked on every scan, so late-loading media gains the
   // button and recycled nodes lose it.
   const existingDownload = bar.querySelector(`[${DOWNLOAD_ATTR}]`);
   const hasMedia = settings.download.enabled && mediaFromArticle(article).length > 0;
   if (hasMedia && !existingDownload) {
-    bar.appendChild(
-      makeButton(DOWNLOAD_ATTR, 'download', t('action.download'), () => {
-        void downloadWithToast(article);
-      }),
-    );
+    const more = bar.querySelector('[data-omx-more]');
+    const btn = makeButton(DOWNLOAD_ATTR, 'download', t('action.download'), () => {
+      void downloadWithToast(article);
+    });
+    if (more) bar.insertBefore(btn, more);
+    else bar.appendChild(btn);
   } else if (!hasMedia && existingDownload) {
     existingDownload.remove();
   }
-  const existingShot = bar.querySelector(`[${SHOT_ATTR}]`);
-  if (!settings.screenshot.enabled && existingShot) existingShot.remove();
-  if (settings.screenshot.enabled && !existingShot) {
-    bar.appendChild(
-      makeButton(SHOT_ATTR, 'camera', t('action.screenshot'), async () => {
-        toast(t('action.capturing'));
-        try {
-          await captureArticle(article);
-          toast(t('toast.saved'));
-        } catch (err) {
-          console.error('[Oh My X] screenshot failed', err);
-          const reason = err instanceof Error ? err.message : String(err);
-          toast(`${t('action.captureFailed')}: ${reason.slice(0, 120)}`);
-        }
-      }),
-    );
+  if (!bar.querySelector('[data-omx-more]')) {
+    const moreBtn = makeButton('data-omx-more', 'more', t('action.more'), () => openOverflowMenu(article, moreBtn));
+    moreBtn.setAttribute('aria-haspopup', 'menu');
+    bar.appendChild(moreBtn);
   }
 }
 

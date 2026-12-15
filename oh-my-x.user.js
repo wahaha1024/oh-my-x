@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.35
+// @version      0.9.36
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -128,7 +128,7 @@
     },
     popup: {
       enabled: true,
-      autoExpandShowMore: false
+      autoExpandShowMore: true
     },
     customJs: {
       enabled: false,
@@ -1213,6 +1213,46 @@ ${handle}`.toLowerCase();
 /* ...but links inside it (e.g. the views/analytics link) still
    open with the browser's default behaviour. */
 .omx-tp-body [role="group"] a { pointer-events: auto; }
+/* Popup media caps (live 2026-12-15): clone frames are sized for
+   the widened timeline column; at 66.7vw they upscale past natural
+   size and fill the first screen. Cap width at natural/680px and
+   height at 52vh; nested frames fill the capped outer frame. */
+.omx-tp-body .omx-media-frame,
+.omx-tp-body .omx-media-shell {
+  /* Definite vw-based width (never %): tall frames sit in
+     shrink-to-fit wrappers where % width collapses to 0. */
+  width: min(64vw, var(--omx-natural-w, 680px), 680px) !important;
+  max-width: min(64vw, var(--omx-natural-w, 680px), 680px) !important;
+  max-height: 52vh !important;
+  margin-inline: auto !important;
+}
+.omx-tp-body .omx-media-frame .omx-media-frame,
+.omx-tp-body .omx-media-shell .omx-media-frame {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+.omx-tp-body img[src*="pbs.twimg.com/media/"],
+.omx-tp-body img[src*="pbs.twimg.com/card_img/"],
+.omx-tp-body video {
+  max-width: 100% !important;
+  max-height: 52vh !important;
+  object-fit: contain !important;
+}
+/* Cloned X video overlays (poster, play badge, gradient) cover the
+   video and its native controls; make them click-through. */
+.omx-tp-body .omx-media-frame:has(video) :not(video),
+.omx-tp-body .omx-media-shell:has(video) :not(video) {
+  pointer-events: none !important;
+}
+.omx-tp-body video { pointer-events: auto !important; }
+/* Old-DOM photo paint is a background div (img opacity 0) with
+   cover; contain so the capped frame shows the whole photo. */
+.omx-tp-body [data-testid="tweetPhoto"] div[style*="background-image"] {
+  background-size: contain !important;
+  background-repeat: no-repeat !important;
+  background-position: center !important;
+}
+.omx-tp-comment[data-depth] { border-left: 2px solid rgba(128, 128, 128, .35); }
 .omx-tp-body [data-omx-quote-url],
 .omx-tp-body [data-omx-article-url] { cursor: pointer; }
 /* Comments (API, v0.9.11): replies fetched via TweetDetail and
@@ -9572,7 +9612,8 @@ ${handle}`.toLowerCase();
       likes: counts.favorite_count ?? legacy.favorite_count,
       retweets: counts.retweet_count ?? legacy.retweet_count,
       replies: counts.reply_count ?? legacy.reply_count,
-      inReplyTo: replyTo?.rest_id || legacy.in_reply_to_status_id_str || null
+      inReplyTo: replyTo?.rest_id || legacy.in_reply_to_status_id_str || null,
+      depth: 0
     };
   }
   function normalizeStatusPermalink(value, focalTweetId) {
@@ -9685,6 +9726,37 @@ ${handle}`.toLowerCase();
     }
     return null;
   }
+  function videoUrlFromResult(result) {
+    const stack = [result];
+    const seen2 = /* @__PURE__ */ new WeakSet();
+    let visited = 0;
+    let best = null;
+    while (stack.length > 0 && visited < 4e3) {
+      const value = stack.pop();
+      if (!value || typeof value !== "object" || seen2.has(value)) continue;
+      seen2.add(value);
+      visited++;
+      if (Array.isArray(value)) {
+        for (const v of value) stack.push(v);
+        continue;
+      }
+      const record = value;
+      const variants = record.variants;
+      if (Array.isArray(variants)) {
+        for (const v of variants) {
+          if (v?.content_type === "video/mp4" && typeof v.url === "string") {
+            const bitrate = typeof v.bitrate === "number" ? v.bitrate : 0;
+            if (!best || bitrate > best.bitrate) best = { url: v.url, bitrate };
+          }
+        }
+      }
+      for (const [key, v] of Object.entries(record)) {
+        if (key === "quoted_status_result" || key === "quoted_status") continue;
+        stack.push(v);
+      }
+    }
+    return best?.url ?? null;
+  }
   function extractReplies(data, focalTweetId) {
     const instructions = findInstructions(data);
     const collected = [];
@@ -9694,7 +9766,7 @@ ${handle}`.toLowerCase();
       const tw = parseTweetResult(result);
       if (!tw || seenIds.has(tw.id)) return;
       seenIds.add(tw.id);
-      collected.push({ tweet: tw, entryId });
+      collected.push({ tweet: tw, entryId, raw: result });
     };
     const walk = (node, entryId, depth) => {
       if (!node || typeof node !== "object" || depth > 12) return;
@@ -9704,7 +9776,9 @@ ${handle}`.toLowerCase();
       }
       const record = node;
       const ownEntryId = typeof record.entryId === "string" ? record.entryId : entryId;
-      if (ownEntryId.startsWith("promoted-") || ownEntryId.startsWith("promotedTweet-") || record.promotedMetadata) {
+      const ic0 = record.itemContent;
+      const ct0 = record.content;
+      if (/^promoted/i.test(ownEntryId) || record.promotedMetadata || record.promoted_metadata || ic0?.promotedMetadata || ic0?.promoted_metadata || ct0?.promotedMetadata || ct0?.promoted_metadata) {
         return;
       }
       const content = record.content;
@@ -9757,10 +9831,31 @@ ${handle}`.toLowerCase();
         (c) => c.tweet.id !== focalTweetId
       );
     }
+    const collectedIds = new Set(collected.map((c) => c.tweet.id));
+    if (sawFocal) {
+      replyEntries = replyEntries.filter((c) => {
+        const parent = c.tweet.inReplyTo;
+        return !parent || parent === focalTweetId || collectedIds.has(parent);
+      });
+    }
+    const depthById = /* @__PURE__ */ new Map();
+    for (const c of replyEntries) {
+      const parent = c.tweet.inReplyTo;
+      let depth = 0;
+      if (parent && parent !== focalTweetId) {
+        depth = depthById.has(parent) ? depthById.get(parent) + 1 : 1;
+      }
+      c.tweet.depth = Math.min(depth, 4);
+      depthById.set(c.tweet.id, c.tweet.depth);
+    }
+    const focal = sawFocal ? collected[focalIndex] : null;
     return {
       replies: replyEntries.map((c) => c.tweet),
       nextCursor,
       quotedPermalink: extractQuotedPermalink(data, focalTweetId),
+      focalText: focal?.tweet.text || null,
+      focalVideoUrl: focal ? videoUrlFromResult(focal.raw) : null,
+      focalReplyCount: typeof focal?.tweet.replies === "number" ? focal.tweet.replies : null,
       recognized: instructions !== null,
       sawFocal,
       instructionCount: instructions?.length ?? 0
@@ -9797,7 +9892,10 @@ ${handle}`.toLowerCase();
     return {
       replies: page.replies,
       nextCursor: page.nextCursor,
-      quotedPermalink: page.quotedPermalink
+      quotedPermalink: page.quotedPermalink,
+      focalText: page.focalText,
+      focalVideoUrl: page.focalVideoUrl,
+      focalReplyCount: page.focalReplyCount
     };
   }
   async function callTweetDetail(op, tweetId, cursor) {
@@ -9907,7 +10005,10 @@ ${handle}`.toLowerCase();
               ...page.replies.filter((r) => !seenIds.has(r.id))
             ],
             nextCursor: page.nextCursor,
-            quotedPermalink: prev.quotedPermalink ?? page.quotedPermalink
+            quotedPermalink: prev.quotedPermalink ?? page.quotedPermalink,
+            focalText: prev.focalText ?? page.focalText,
+            focalVideoUrl: prev.focalVideoUrl ?? page.focalVideoUrl,
+            focalReplyCount: prev.focalReplyCount ?? page.focalReplyCount
           };
           repliesCache.set(tweetId, { page: merged, at: Date.now() });
         }
@@ -10039,6 +10140,7 @@ ${handle}`.toLowerCase();
       const clone = cloneArticleIntoPopup(article, tpBody, statusUrl);
       attachComments(article, tpBody, clone, statusUrl);
       tpOverlay.hidden = false;
+      tpBody.scrollTop = 0;
     };
     if (getSettings().popup.autoExpandShowMore && expandShowMore(article)) {
       window.setTimeout(show2, 120);
@@ -10090,6 +10192,22 @@ ${handle}`.toLowerCase();
     }
     let cursor = null;
     let loading = false;
+    const shownIds = /* @__PURE__ */ new Set();
+    const renderPage = (replies) => {
+      let added = 0;
+      for (const reply of replies) {
+        if (shownIds.has(reply.id)) continue;
+        shownIds.add(reply.id);
+        list.appendChild(renderReply(reply));
+        added++;
+      }
+      return added;
+    };
+    const syncLoadMore = (added, prevCursor) => {
+      const done = !cursor || cursor === prevCursor || added === 0;
+      if (done) loadMoreBtn.remove();
+      else if (!loadMoreBtn.isConnected) comments.appendChild(loadMoreBtn);
+    };
     const loadMoreBtn = document.createElement("button");
     loadMoreBtn.type = "button";
     loadMoreBtn.className = "omx-tp-comments-more";
@@ -10099,16 +10217,14 @@ ${handle}`.toLowerCase();
       loading = true;
       loadMoreBtn.disabled = true;
       loadMoreBtn.textContent = t("settings.popup.commentsLoading");
+      const prevCursor = cursor;
       fetchTweetReplies(id, cursor).then((page) => {
         loading = false;
         cursor = page.nextCursor;
-        for (const reply of page.replies) list.appendChild(renderReply(reply));
-        if (cursor) {
-          loadMoreBtn.disabled = false;
-          loadMoreBtn.textContent = t("settings.popup.commentsLoadMore");
-        } else {
-          loadMoreBtn.remove();
-        }
+        const added = renderPage(page.replies);
+        loadMoreBtn.disabled = false;
+        loadMoreBtn.textContent = t("settings.popup.commentsLoadMore");
+        syncLoadMore(added, prevCursor);
       }).catch(() => {
         loading = false;
         loadMoreBtn.disabled = false;
@@ -10123,6 +10239,7 @@ ${handle}`.toLowerCase();
       if (!note.isConnected) comments.appendChild(note);
       fetchTweetReplies(id).then((page) => {
         updatePendingCardUrls(clone, page.quotedPermalink);
+        applyFocalContent(clone, page.focalText, page.focalVideoUrl);
         note.remove();
         cursor = page.nextCursor;
         if (page.replies.length === 0) {
@@ -10132,8 +10249,8 @@ ${handle}`.toLowerCase();
           comments.appendChild(empty);
           return;
         }
-        for (const reply of page.replies) list.appendChild(renderReply(reply));
-        if (cursor) comments.appendChild(loadMoreBtn);
+        const added = renderPage(page.replies);
+        syncLoadMore(added, null);
       }).catch(() => {
         clearRepliesCache(id);
         showError(loadFirst);
@@ -10144,6 +10261,10 @@ ${handle}`.toLowerCase();
   function renderReply(reply) {
     const link = document.createElement("a");
     link.className = "omx-tp-comment";
+    if (reply.depth > 0) {
+      link.dataset.depth = String(reply.depth);
+      link.style.marginLeft = `${Math.min(reply.depth, 4) * 28}px`;
+    }
     link.href = `https://x.com/${reply.author}/status/${reply.id}`;
     link.target = "_blank";
     link.rel = "noopener";
@@ -10200,6 +10321,85 @@ ${handle}`.toLowerCase();
     if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
     return String(n);
   }
+  function prepareCloneMedia(clone) {
+    clone.querySelectorAll("img").forEach((img) => {
+      if (!/pbs\.twimg\.com\/(media|card_img|amplify_video_thumb|ext_tw_video_thumb)\//.test(img.src)) return;
+      const natural = img.naturalWidth;
+      if (natural > 0) {
+        let node = img;
+        while (node && node !== clone) {
+          node.style.setProperty("--omx-natural-w", `${natural}px`);
+          node = node.parentElement;
+        }
+      }
+    });
+    clone.querySelectorAll("video").forEach((video) => {
+      video.removeAttribute("autoplay");
+      video.controls = true;
+      video.preload = "metadata";
+      if ((video.src || "").startsWith("blob:")) video.removeAttribute("src");
+      video.querySelectorAll("source").forEach((src) => {
+        if ((src.src || "").startsWith("blob:")) src.remove();
+      });
+      const frame = video.closest(".omx-media-frame, .omx-media-shell");
+      const container = frame?.parentElement ?? frame;
+      if (container) {
+        container.querySelectorAll("*").forEach((el) => {
+          if (el === video || el.contains(video)) return;
+          el.style.pointerEvents = "none";
+        });
+      }
+      video.addEventListener("click", (event) => {
+        const rect = video.getBoundingClientRect();
+        if (event.clientY > rect.bottom - 44) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (video.paused) void video.play().catch(() => {
+        });
+        else video.pause();
+      });
+    });
+  }
+  function applyFocalContent(clone, focalText, focalVideoUrl) {
+    if (focalVideoUrl) {
+      const video = clone.querySelector("video");
+      if (video && !video.src) {
+        video.src = focalVideoUrl;
+        video.controls = true;
+        video.preload = "metadata";
+      }
+    }
+    if (!focalText) return;
+    const textEl = clone.querySelector(POST_TEXT_SELECTOR);
+    if (!textEl) return;
+    const showMore = findShowMoreControl(clone);
+    const current = (textEl.textContent || "").trim();
+    if (!showMore && focalText.trim().length <= current.length) return;
+    textEl.textContent = focalText;
+    showMore?.remove();
+  }
+  function findShowMoreControl(root2) {
+    for (const el of root2.querySelectorAll("*")) {
+      if (el.children.length !== 0) continue;
+      const text = (el.textContent || "").trim();
+      if (!SHOW_MORE_LABELS.includes(text)) continue;
+      const btn = el.closest('button, [role="button"]');
+      if (!btn) continue;
+      const art = btn.closest(ARTICLE_SELECTOR);
+      if (art && art !== root2) continue;
+      return btn;
+    }
+    return null;
+  }
+  function wireCloneShowMore(clone, statusUrl) {
+    const btn = findShowMoreControl(clone);
+    if (!btn) return;
+    btn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      window.open(statusUrl, "_blank", "noopener");
+    });
+  }
   function cloneArticleIntoPopup(article, body2, statusUrl) {
     const clone = article.cloneNode(true);
     clone.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
@@ -10207,6 +10407,8 @@ ${handle}`.toLowerCase();
     const mainId = tweetIdOf(article);
     markArticleCards(article, clone, mainId, statusUrl);
     markQuotedCard(clone, mainId, statusUrl);
+    prepareCloneMedia(clone);
+    wireCloneShowMore(clone, statusUrl);
     body2.replaceChildren(clone);
     return clone;
   }
@@ -10508,7 +10710,10 @@ ${handle}`.toLowerCase();
   }
   function closeTweetPopup() {
     if (tpOverlay) tpOverlay.hidden = true;
-    if (tpBody) tpBody.replaceChildren();
+    if (tpBody) {
+      tpBody.replaceChildren();
+      tpBody.scrollTop = 0;
+    }
   }
   function startTweetPopup() {
     document.addEventListener(

@@ -346,7 +346,7 @@ const BASE_CSS = `
 }
 .omx-tweet-popup[hidden] { display: none; }
 .omx-tp-modal {
-  width: 50vw;
+  width: 66.7vw;
   max-width: 92vw;
   /* Height follows content up to 75vh: a fixed 75vh left a huge
      dead blank under short posts / while comments load. */

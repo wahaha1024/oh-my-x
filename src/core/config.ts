@@ -101,7 +101,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   popup: {
     enabled: true,
-    autoExpandShowMore: false,
+    autoExpandShowMore: true,
   },
   customJs: {
     enabled: false,

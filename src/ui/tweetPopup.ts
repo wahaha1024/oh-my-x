@@ -168,9 +168,14 @@ function openTweetPopup(article: Element): void {
     const clone = cloneArticleIntoPopup(article, tpBody, statusUrl);
     attachComments(article, tpBody, clone, statusUrl);
     tpOverlay.hidden = false;
+    // tpBody is reused across popups; without this the new popup
+    // opens at the previous popup's scroll position with the
+    // author/body offscreen (live 2026-12-15, 5/7 popups).
+    tpBody.scrollTop = 0;
   };
-  // v0.9.32: auto-expanding clicks X's own control on the user's
-  // behalf; only do it when the user opted in (default off).
+  // Auto-expand clicks X's own control before cloning (default on
+  // since 0.9.36; saved opt-out respected — the TweetDetail full
+  // text swap in applyFocalContent still fills the popup).
   if (getSettings().popup.autoExpandShowMore && expandShowMore(article)) {
     window.setTimeout(show, 120);
   } else {
@@ -238,6 +243,27 @@ function attachComments(
   }
   let cursor: string | null = null;
   let loading = false;
+  const shownIds = new Set<string>();
+  const renderPage = (replies: ReplyTweet[]): number => {
+    let added = 0;
+    for (const reply of replies) {
+      if (shownIds.has(reply.id)) continue;
+      shownIds.add(reply.id);
+      list.appendChild(renderReply(reply));
+      added++;
+    }
+    return added;
+  };
+  // Hide load-more when the cursor is exhausted/repeating, a page
+  // added nothing new, or every direct reply is already shown.
+  const syncLoadMore = (added: number, prevCursor: string | null): void => {
+    // Not reply-count based: focalReplyCount can be 0/stale while a
+    // live cursor still has pages (comprehensive fixture, live
+    // 2026-12-15). Cursor exhaustion / repeat / empty page only.
+    const done = !cursor || cursor === prevCursor || added === 0;
+    if (done) loadMoreBtn.remove();
+    else if (!loadMoreBtn.isConnected) comments.appendChild(loadMoreBtn);
+  };
   const loadMoreBtn = document.createElement('button');
   loadMoreBtn.type = 'button';
   loadMoreBtn.className = 'omx-tp-comments-more';
@@ -247,17 +273,15 @@ function attachComments(
     loading = true;
     loadMoreBtn.disabled = true;
     loadMoreBtn.textContent = t('settings.popup.commentsLoading');
+    const prevCursor = cursor;
     fetchTweetReplies(id, cursor)
       .then((page) => {
         loading = false;
         cursor = page.nextCursor;
-        for (const reply of page.replies) list.appendChild(renderReply(reply));
-        if (cursor) {
-          loadMoreBtn.disabled = false;
-          loadMoreBtn.textContent = t('settings.popup.commentsLoadMore');
-        } else {
-          loadMoreBtn.remove();
-        }
+        const added = renderPage(page.replies);
+        loadMoreBtn.disabled = false;
+        loadMoreBtn.textContent = t('settings.popup.commentsLoadMore');
+        syncLoadMore(added, prevCursor);
       })
       .catch(() => {
         loading = false;
@@ -279,6 +303,7 @@ function attachComments(
         // Scope to this popup's clone: if the user already opened
         // another post, this late response must not retarget its cards.
         updatePendingCardUrls(clone, page.quotedPermalink);
+        applyFocalContent(clone, page.focalText, page.focalVideoUrl);
         note.remove();
         cursor = page.nextCursor;
         if (page.replies.length === 0) {
@@ -288,8 +313,8 @@ function attachComments(
           comments.appendChild(empty);
           return;
         }
-        for (const reply of page.replies) list.appendChild(renderReply(reply));
-        if (cursor) comments.appendChild(loadMoreBtn);
+        const added = renderPage(page.replies);
+        syncLoadMore(added, null);
       })
       .catch(() => {
         clearRepliesCache(id);
@@ -304,6 +329,10 @@ function attachComments(
 function renderReply(reply: ReplyTweet): HTMLElement {
   const link = document.createElement('a');
   link.className = 'omx-tp-comment';
+  if (reply.depth > 0) {
+    link.dataset.depth = String(reply.depth);
+    link.style.marginLeft = `${Math.min(reply.depth, 4) * 28}px`;
+  }
   link.href = `https://x.com/${reply.author}/status/${reply.id}`;
   link.target = '_blank';
   link.rel = 'noopener';
@@ -362,6 +391,120 @@ function formatCount(n: number): string {
   return String(n);
 }
 
+
+// Popup media caps: the clone inherits timeline frames sized for
+// the widened centre column, so at 66.7vw a 679px-natural photo
+// rendered 852px (upscaled, filling the first screen, live
+// 2026-12-15). Tag each frame with its image's natural width; CSS
+// caps frame width at min(100%, natural, 680px) and height 52vh.
+function prepareCloneMedia(clone: Element): void {
+  clone.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
+    if (!/pbs\.twimg\.com\/(media|card_img|amplify_video_thumb|ext_tw_video_thumb)\//.test(img.src)) return;
+    const natural = img.naturalWidth;
+    if (natural > 0) {
+      // Tag every ancestor: mediaFrames may (re)tag the frame only
+      // after cloning, and CSS vars inherit downward, so the frame
+      // must carry the value itself whenever it gets its class.
+      let node: HTMLElement | null = img;
+      while (node && node !== clone) {
+        node.style.setProperty('--omx-natural-w', `${natural}px`);
+        node = node.parentElement;
+      }
+    }
+  });
+  // Cloned <video> carries a dead blob: MSE source. Drop it (poster
+  // shows), enable native controls; applyFocalContent swaps in the
+  // direct mp4 once TweetDetail answers.
+  clone.querySelectorAll<HTMLVideoElement>('video').forEach((video) => {
+    video.removeAttribute('autoplay');
+    video.controls = true;
+    video.preload = 'metadata';
+    if ((video.src || '').startsWith('blob:')) video.removeAttribute('src');
+    video.querySelectorAll('source').forEach((src) => {
+      if ((src.src || '').startsWith('blob:')) src.remove();
+    });
+    // X's cloned overlay layers cover the video + native controls
+    // (CSS makes them click-through); a click on the video body
+    // itself toggles playback, clicks on the controls bar are left
+    // to the native controls.
+    // Overlay branches (poster img, play badge) can sit outside the
+    // tagged frame, beyond the CSS :has(video) rule: walk the media
+    // container and make everything except the video + its
+    // ancestors click-through.
+    const frame = video.closest('.omx-media-frame, .omx-media-shell');
+    const container = frame?.parentElement ?? frame;
+    if (container) {
+      container.querySelectorAll<HTMLElement>('*').forEach((el) => {
+        if (el === video || el.contains(video)) return;
+        el.style.pointerEvents = 'none';
+      });
+    }
+    video.addEventListener('click', (event) => {
+      const rect = video.getBoundingClientRect();
+      if (event.clientY > rect.bottom - 44) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (video.paused) void video.play().catch(() => {});
+      else video.pause();
+    });
+  });
+}
+
+// Full focal text + playable video from TweetDetail. Long posts
+// clone truncated with a dead 显示更多 (React never wires the
+// clone); when the API full text is longer, swap it in and remove
+// the control. Plain-text swap loses entity links, so only when
+// the clone is actually truncated (show-more present or shorter).
+function applyFocalContent(
+  clone: Element,
+  focalText: string | null,
+  focalVideoUrl: string | null,
+): void {
+  if (focalVideoUrl) {
+    const video = clone.querySelector<HTMLVideoElement>('video');
+    if (video && !video.src) {
+      video.src = focalVideoUrl;
+      video.controls = true;
+      video.preload = 'metadata';
+    }
+  }
+  if (!focalText) return;
+  const textEl = clone.querySelector(POST_TEXT_SELECTOR);
+  if (!textEl) return;
+  const showMore = findShowMoreControl(clone);
+  const current = (textEl.textContent || '').trim();
+  if (!showMore && focalText.trim().length <= current.length) return;
+  textEl.textContent = focalText;
+  showMore?.remove();
+}
+
+function findShowMoreControl(root: Element): HTMLElement | null {
+  for (const el of root.querySelectorAll('*')) {
+    if (el.children.length !== 0) continue;
+    const text = (el.textContent || '').trim();
+    if (!SHOW_MORE_LABELS.includes(text)) continue;
+    const btn = el.closest<HTMLElement>('button, [role="button"]');
+    if (!btn) continue;
+    // A quoted post's control belongs to the quote, not the focal.
+    const art = btn.closest(ARTICLE_SELECTOR);
+    if (art && art !== root) continue;
+    return btn;
+  }
+  return null;
+}
+
+// Until full text arrives (or if the fetch fails), the cloned
+// 显示更多 must not be dead: clicking opens the original post.
+function wireCloneShowMore(clone: Element, statusUrl: string): void {
+  const btn = findShowMoreControl(clone);
+  if (!btn) return;
+  btn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    window.open(statusUrl, '_blank', 'noopener');
+  });
+}
+
 // Clone the article into the popup body. Cloned buttons are inert
 // (React never wires them up outside its root), so the action bar is
 // made non-interactive via CSS.
@@ -373,6 +516,8 @@ function cloneArticleIntoPopup(article: Element, body: HTMLElement, statusUrl: s
   const mainId = tweetIdOf(article);
   markArticleCards(article, clone, mainId, statusUrl);
   markQuotedCard(clone, mainId, statusUrl);
+  prepareCloneMedia(clone);
+  wireCloneShowMore(clone, statusUrl);
   body.replaceChildren(clone);
   return clone;
 }
@@ -766,7 +911,10 @@ function expandShowMore(article: Element): boolean {
 
 function closeTweetPopup(): void {
   if (tpOverlay) tpOverlay.hidden = true;
-  if (tpBody) tpBody.replaceChildren();
+  if (tpBody) {
+    tpBody.replaceChildren();
+    tpBody.scrollTop = 0;
+  }
 }
 
 export function startTweetPopup(): void {

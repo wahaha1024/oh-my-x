@@ -49,6 +49,8 @@ export interface ReplyTweet {
   retweets: number | undefined;
   replies: number | undefined;
   inReplyTo: string | null;
+  /** 0 = direct reply to focal, >0 = nested under another reply. */
+  depth: number;
 }
 
 export interface RepliesPage {
@@ -60,6 +62,11 @@ export interface RepliesPage {
    * whose target is absent from the timeline DOM anchors.
    */
   quotedPermalink: string | null;
+  /** Focal post full text (note_tweet/full_text) for popup expansion. */
+  focalText: string | null;
+  /** Focal post mp4 variant URL so the popup clone can play video. */
+  focalVideoUrl: string | null;
+  focalReplyCount: number | null;
 }
 
 // Public X web-client bearer token, identical for all web clients.
@@ -480,6 +487,7 @@ function parseTweetResult(result: unknown): ReplyTweet | null {
       replyTo?.rest_id ||
       (legacy.in_reply_to_status_id_str as string | undefined) ||
       null,
+    depth: 0,
   };
 }
 
@@ -669,9 +677,46 @@ function findInstructions(
 // entries/entry/items/item/content/moduleItems only, and stops at
 // itemContent.tweet_results, so a quoted post nested inside a
 // tweet result is never collected as a reply.
+
+// Best mp4 variant of the focal post's video, if any. The popup
+// clone's <video> carries X's blob: MSE source, which is dead
+// outside the original element; the direct mp4 plays natively.
+function videoUrlFromResult(result: unknown): string | null {
+  const stack: unknown[] = [result];
+  const seen = new WeakSet<object>();
+  let visited = 0;
+  let best: { url: string; bitrate: number } | null = null;
+  while (stack.length > 0 && visited < 4000) {
+    const value = stack.pop();
+    if (!value || typeof value !== 'object' || seen.has(value)) continue;
+    seen.add(value);
+    visited++;
+    if (Array.isArray(value)) {
+      for (const v of value) stack.push(v);
+      continue;
+    }
+    const record = value as Record<string, unknown>;
+    const variants = record.variants;
+    if (Array.isArray(variants)) {
+      for (const v of variants as Array<Record<string, unknown>>) {
+        if (v?.content_type === 'video/mp4' && typeof v.url === 'string') {
+          const bitrate = typeof v.bitrate === 'number' ? v.bitrate : 0;
+          if (!best || bitrate > best.bitrate) best = { url: v.url, bitrate };
+        }
+      }
+    }
+    // Do not descend into quoted posts: their video is not focal.
+    for (const [key, v] of Object.entries(record)) {
+      if (key === 'quoted_status_result' || key === 'quoted_status') continue;
+      stack.push(v);
+    }
+  }
+  return best?.url ?? null;
+}
+
 export function extractReplies(data: unknown, focalTweetId: string): ExtractedReplies {
   const instructions = findInstructions(data);
-  const collected: Array<{ tweet: ReplyTweet; entryId: string }> = [];
+  const collected: Array<{ tweet: ReplyTweet; entryId: string; raw: unknown }> = [];
   const seenIds = new Set<string>();
   let nextCursor: string | null = null;
 
@@ -679,7 +724,7 @@ export function extractReplies(data: unknown, focalTweetId: string): ExtractedRe
     const tw = parseTweetResult(result);
     if (!tw || seenIds.has(tw.id)) return;
     seenIds.add(tw.id);
-    collected.push({ tweet: tw, entryId });
+    collected.push({ tweet: tw, entryId, raw: result });
   };
 
   const walk = (node: unknown, entryId: string, depth: number): void => {
@@ -691,10 +736,16 @@ export function extractReplies(data: unknown, focalTweetId: string): ExtractedRe
     const record = node as Record<string, unknown>;
     const ownEntryId =
       typeof record.entryId === 'string' ? record.entryId : entryId;
+    const ic0 = record.itemContent as Record<string, unknown> | undefined;
+    const ct0 = record.content as Record<string, unknown> | undefined;
     if (
-      ownEntryId.startsWith('promoted-') ||
-      ownEntryId.startsWith('promotedTweet-') ||
-      record.promotedMetadata
+      /^promoted/i.test(ownEntryId) ||
+      record.promotedMetadata ||
+      record.promoted_metadata ||
+      ic0?.promotedMetadata ||
+      ic0?.promoted_metadata ||
+      ct0?.promotedMetadata ||
+      ct0?.promoted_metadata
     ) {
       return;
     }
@@ -751,7 +802,7 @@ export function extractReplies(data: unknown, focalTweetId: string): ExtractedRe
 
   const focalIndex = collected.findIndex((c) => c.tweet.id === focalTweetId);
   const sawFocal = focalIndex >= 0;
-  let replyEntries: Array<{ tweet: ReplyTweet; entryId: string }>;
+  let replyEntries: Array<{ tweet: ReplyTweet; entryId: string; raw: unknown }>;
   if (sawFocal) {
     // Ancestors precede the focal tweet; replies follow it.
     replyEntries = collected
@@ -773,10 +824,39 @@ export function extractReplies(data: unknown, focalTweetId: string): ExtractedRe
     );
   }
 
+  // Drop unrelated injections: on a focal page, a reply whose
+  // inReplyTo points at a tweet that is neither the focal post nor
+  // another collected reply is not part of this conversation
+  // (promoted/related entries TweetDetail mixes in, live
+  // 2026-12-15). Null inReplyTo is kept (new shapes omit it).
+  const collectedIds = new Set(collected.map((c) => c.tweet.id));
+  if (sawFocal) {
+    replyEntries = replyEntries.filter((c) => {
+      const parent = c.tweet.inReplyTo;
+      return !parent || parent === focalTweetId || collectedIds.has(parent);
+    });
+  }
+  // Depth from the inReplyTo chain (parents precede children in
+  // thread modules); unknown parent on cursor pages counts nested.
+  const depthById = new Map<string, number>();
+  for (const c of replyEntries) {
+    const parent = c.tweet.inReplyTo;
+    let depth = 0;
+    if (parent && parent !== focalTweetId) {
+      depth = depthById.has(parent) ? (depthById.get(parent) as number) + 1 : 1;
+    }
+    c.tweet.depth = Math.min(depth, 4);
+    depthById.set(c.tweet.id, c.tweet.depth);
+  }
+  const focal = sawFocal ? collected[focalIndex] : null;
   return {
     replies: replyEntries.map((c) => c.tweet),
     nextCursor,
     quotedPermalink: extractQuotedPermalink(data, focalTweetId),
+    focalText: focal?.tweet.text || null,
+    focalVideoUrl: focal ? videoUrlFromResult(focal.raw) : null,
+    focalReplyCount:
+      typeof focal?.tweet.replies === 'number' ? focal.tweet.replies : null,
     recognized: instructions !== null,
     sawFocal,
     instructionCount: instructions?.length ?? 0,
@@ -836,6 +916,9 @@ function parseTweetDetailPayload(
     replies: page.replies,
     nextCursor: page.nextCursor,
     quotedPermalink: page.quotedPermalink,
+    focalText: page.focalText,
+    focalVideoUrl: page.focalVideoUrl,
+    focalReplyCount: page.focalReplyCount,
   };
 }
 
@@ -981,6 +1064,9 @@ async function fetchTweetRepliesUncached(
           ],
           nextCursor: page.nextCursor,
           quotedPermalink: prev.quotedPermalink ?? page.quotedPermalink,
+          focalText: prev.focalText ?? page.focalText,
+          focalVideoUrl: prev.focalVideoUrl ?? page.focalVideoUrl,
+          focalReplyCount: prev.focalReplyCount ?? page.focalReplyCount,
         };
         repliesCache.set(tweetId, { page: merged, at: Date.now() });
       }

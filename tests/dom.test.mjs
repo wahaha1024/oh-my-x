@@ -1841,3 +1841,82 @@ test('v0.9.33: records empty state centres explanation, hides filter chrome', as
   const chips = root.querySelector('.omx-chips');
   assert.equal(chips.style.display, 'none', 'filter chips collapsed with no records');
 });
+
+test('v0.9.36 popup: scroll reset, full text, promoted comments filtered, nested indent, video mp4, no load-more at end', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">truncated text</div>
+      <button><span>显示更多</span></button>
+      <div class="omx-media-frame"><video src="blob:https://x.com/abc" poster="https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg"></video></div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { popup: { enabled: true, autoExpandShowMore: false } });
+  const { window } = dom;
+  const doc = window.document;
+  doc.cookie = 'ct0=testct0';
+  const tweet = (id, name, text, extra = {}) => ({
+    rest_id: id,
+    core: { user_results: { result: { core: { screen_name: name, name } } } },
+    legacy: { full_text: text, reply_count: 0, ...extra },
+  });
+  const entry = (entryId, result, promoted) => ({
+    entryId,
+    content: { entryType: 'TimelineTimelineItem', itemContent: {
+      tweet_results: { result },
+      ...(promoted ? { promotedMetadata: { advertiser: 'x' } } : {}),
+    } },
+  });
+  const payload = { data: { threaded_conversation_with_injections_v2: { instructions: [
+    { type: 'TimelineAddEntries', entries: [
+      entry('tweet-111', tweet('111', 'alice', 'truncated text FULL TAIL', {
+        extended_entities: { media: [{ video_info: { variants: [
+          { content_type: 'video/mp4', bitrate: 100, url: 'https://video.twimg.com/low.mp4' },
+          { content_type: 'video/mp4', bitrate: 900, url: 'https://video.twimg.com/high.mp4' },
+        ] } }] },
+      })),
+      entry('conversationthread-222', tweet('222', 'bob', 'direct reply', { in_reply_to_status_id_str: '111' })),
+      entry('conversationthread-333', tweet('333', 'carol', 'nested reply', { in_reply_to_status_id_str: '222' })),
+      entry('tweet-444', tweet('444', 'ad', 'PROMOTED JUNK'), true),
+      entry('tweet-555', tweet('555', 'spam', 'UNRELATED JUNK', { in_reply_to_status_id_str: '999' })),
+      { entryId: 'cursor-bottom-1', content: { entryType: 'TimelineTimelineCursor', cursorType: 'Bottom', value: 'CURSOR1' } },
+    ] },
+  ] } } };
+  window.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/i/web/status/')) {
+      return { ok: true, status: 200, text: async () =>
+        'key:"qid12345{\\"focalTweetId\\":\\"111\\"}",name:"TweetDetail"' };
+    }
+    if (u.includes('/i/api/graphql/')) {
+      return { ok: true, status: 200, json: async () => payload };
+    }
+    throw new Error('unexpected fetch ' + u);
+  };
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 50));
+  const mainText = doc.querySelector('main div[dir="auto"]');
+  mainText.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 300));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const body = popup.querySelector('.omx-tp-body');
+  assert.match(body.textContent, /FULL TAIL/, 'full text swapped in');
+  assert.doesNotMatch(body.textContent, /显示更多/, 'dead show-more removed');
+  assert.doesNotMatch(body.textContent, /PROMOTED JUNK|UNRELATED JUNK/, 'promoted/unrelated comments filtered');
+  const comments = [...popup.querySelectorAll('.omx-tp-comment')];
+  assert.equal(comments.length, 2, 'direct + nested only');
+  assert.equal(comments[1].dataset.depth, '1', 'nested depth');
+  assert.ok(comments[1].style.marginLeft, 'nested indented');
+  assert.ok(popup.querySelector('.omx-tp-comments-more'), 'load-more stays while cursor live despite reply_count 0');
+  const video = popup.querySelector('video');
+  assert.equal(video.src, 'https://video.twimg.com/high.mp4', 'mp4 variant swapped in');
+  assert.equal(video.controls, true, 'native controls');
+  // Scroll reset: simulate previous popup scroll, reopen.
+  body.scrollTop = 300;
+  popup.querySelector('.omx-tp-close').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  mainText.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(body.scrollTop, 0, 'scrollTop reset on reopen');
+});

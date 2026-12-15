@@ -426,6 +426,46 @@ const BASE_CSS = `
 /* ...but links inside it (e.g. the views/analytics link) still
    open with the browser's default behaviour. */
 .omx-tp-body [role="group"] a { pointer-events: auto; }
+/* Popup media caps (live 2026-12-15): clone frames are sized for
+   the widened timeline column; at 66.7vw they upscale past natural
+   size and fill the first screen. Cap width at natural/680px and
+   height at 52vh; nested frames fill the capped outer frame. */
+.omx-tp-body .omx-media-frame,
+.omx-tp-body .omx-media-shell {
+  /* Definite vw-based width (never %): tall frames sit in
+     shrink-to-fit wrappers where % width collapses to 0. */
+  width: min(64vw, var(--omx-natural-w, 680px), 680px) !important;
+  max-width: min(64vw, var(--omx-natural-w, 680px), 680px) !important;
+  max-height: 52vh !important;
+  margin-inline: auto !important;
+}
+.omx-tp-body .omx-media-frame .omx-media-frame,
+.omx-tp-body .omx-media-shell .omx-media-frame {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+.omx-tp-body img[src*="pbs.twimg.com/media/"],
+.omx-tp-body img[src*="pbs.twimg.com/card_img/"],
+.omx-tp-body video {
+  max-width: 100% !important;
+  max-height: 52vh !important;
+  object-fit: contain !important;
+}
+/* Cloned X video overlays (poster, play badge, gradient) cover the
+   video and its native controls; make them click-through. */
+.omx-tp-body .omx-media-frame:has(video) :not(video),
+.omx-tp-body .omx-media-shell:has(video) :not(video) {
+  pointer-events: none !important;
+}
+.omx-tp-body video { pointer-events: auto !important; }
+/* Old-DOM photo paint is a background div (img opacity 0) with
+   cover; contain so the capped frame shows the whole photo. */
+.omx-tp-body [data-testid="tweetPhoto"] div[style*="background-image"] {
+  background-size: contain !important;
+  background-repeat: no-repeat !important;
+  background-position: center !important;
+}
+.omx-tp-comment[data-depth] { border-left: 2px solid rgba(128, 128, 128, .35); }
 .omx-tp-body [data-omx-quote-url],
 .omx-tp-body [data-omx-article-url] { cursor: pointer; }
 /* Comments (API, v0.9.11): replies fetched via TweetDetail and

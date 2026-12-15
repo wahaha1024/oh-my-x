@@ -2,10 +2,10 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.34
+// @version      0.9.35
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
-// @author       YG
+// @author       wahaha
 // @match        https://x.com/*
 // @match        https://m.x.com/*
 // @match        https://twitter.com/*
@@ -1133,7 +1133,7 @@ ${handle}`.toLowerCase();
 }
 .omx-tweet-popup[hidden] { display: none; }
 .omx-tp-modal {
-  width: 50vw;
+  width: 66.7vw;
   max-width: 92vw;
   /* Height follows content up to 75vh: a fixed 75vh left a huge
      dead blank under short posts / while comments load. */

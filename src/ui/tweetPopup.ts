@@ -1,7 +1,7 @@
 import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
 import { formatRelativeTime } from '../core/utils';
-import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, handleOf, isPostImage, isVideoTarget, statusLinkOf, tweetIdOf } from '../core/dom';
+import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, handleOf, isPostImage, isVideoTarget, scrollCarousel, statusLinkOf, tweetIdOf } from '../core/dom';
 import {
   clearRepliesCache,
   fetchTweetReplies,
@@ -178,6 +178,37 @@ function ensureTweetPopup(): void {
   tpOverlay.addEventListener('click', (event) => {
     if (event.target === tpOverlay) closeTweetPopup();
   });
+  // Carousel arrows in the clone: page on pointerup, not click.
+  // Real X (Camoucat, phaseW3 trace) delivered pointerdown+up on
+  // the wired arrow but NO click event at all, so every click
+  // handler (wired button + overlay capture) never ran and the
+  // clone never paged, while manual scrollLeft assignment worked.
+  // Suppress the click that follows in browsers that do fire it,
+  // so one press pages exactly once; keyboard/synthetic clicks
+  // (no preceding pointerup) still page via the click handler.
+  let carouselPointerBtn: HTMLElement | null = null;
+  let carouselPointerUntil = 0;
+  tpOverlay.addEventListener(
+    'pointerup',
+    (event) => {
+      if (event.button !== 0) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const arrowBtn = target.closest<HTMLElement>('button, [role="button"]');
+      if (!arrowBtn) return;
+      const root = arrowBtn.closest(ARTICLE_SELECTOR);
+      const arrow = root
+        ? carouselArrowsOf(root).find((a) => a.el === arrowBtn)
+        : undefined;
+      if (!root || !arrow) return;
+      event.preventDefault();
+      event.stopPropagation();
+      carouselPointerBtn = arrowBtn;
+      carouselPointerUntil = Date.now() + 700;
+      scrollCarousel(root, arrow.dir);
+    },
+    true,
+  );
   // Links inside the popup open with the browser's default
   // behaviour. The clone lives outside X's React root, so X's
   // delegated SPA click handling cannot route these clicks — and
@@ -200,10 +231,38 @@ function ensureTweetPopup(): void {
     (event) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
+      // Click trailing a pointerup-paged carousel arrow: swallow
+      // it so the carousel does not page twice.
+      if (
+        carouselPointerBtn &&
+        Date.now() < carouselPointerUntil &&
+        (target === carouselPointerBtn || carouselPointerBtn.contains(target))
+      ) {
+        carouselPointerBtn = null;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (target.closest('[data-omx-dead]')) {
         event.preventDefault();
         event.stopPropagation();
         return;
+      }
+      // Carousel arrows: page the clone here in capture too — the
+      // wired button handler alone did not move the clone on real
+      // X (phaseU: wired/pe-auto/hit, scrollLeft stayed 0).
+      const arrowBtn = target.closest<HTMLElement>('button, [role="button"]');
+      if (arrowBtn) {
+        const root = arrowBtn.closest(ARTICLE_SELECTOR);
+        const arrow = root
+          ? carouselArrowsOf(root).find((a) => a.el === arrowBtn)
+          : undefined;
+        if (root && arrow) {
+          event.preventDefault();
+          event.stopPropagation();
+          scrollCarousel(root, arrow.dir);
+          return;
+        }
       }
       const anchor = target.closest<HTMLAnchorElement>('a[href]');
       if (anchor) {
@@ -607,7 +666,10 @@ function prepareCloneMedia(clone: Element): void {
       // must carry the value itself whenever it gets its class.
       let node: HTMLElement | null = img;
       while (node && node !== clone) {
-        node.style.setProperty('--omx-natural-w', `${natural}px`);
+        // Shared ancestors (carousel track/frame) keep the MAX
+        // natural width, not the last photo's.
+        const prev = parseFloat(node.style.getPropertyValue('--omx-natural-w')) || 0;
+        if (natural > prev) node.style.setProperty('--omx-natural-w', `${natural}px`);
         node = node.parentElement;
       }
     }
@@ -1059,6 +1121,21 @@ function engagementGroupOf(root: Element): HTMLElement | null {
 }
 
 function wireCloneControls(clone: Element, ctx: PopupCtx): void {
+  // Multi-photo carousel arrows: page the clone's own snap
+  // container locally (forwarding would scroll the timeline post
+  // behind the popup). Arrows are pointer-events:none at rest in
+  // X's CSS, so force them clickable in the clone; horizontal /
+  // shift wheel already scrolls the cloned container natively.
+  for (const { el, dir } of carouselArrowsOf(clone)) {
+    markWired(el);
+    el.style.pointerEvents = 'auto';
+    el.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      scrollCarousel(clone, dir);
+    });
+  }
+
   // Translate toggle: forward to the original, then re-clone so
   // the popup shows the other language. No original → degrade
   // and keep the text as cloned.

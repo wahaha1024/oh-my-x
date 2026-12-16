@@ -218,6 +218,119 @@ export function postImagesOf(article: Element): HTMLImageElement[] {
   return out;
 }
 
+// --- Multi-photo carousel ---------------------------------------
+// X's multi-photo post is a horizontal scroll-snap container
+// (overflow-x:auto; scroll-snap-type:x mandatory, verified real X
+// 2026-12-16) with 36px prev/next arrow buttons
+// (aria-label 上一个/下一步) that sit at opacity:.5 +
+// pointer-events:none until hover — so a click on the arrow area
+// hit-tests to the photo underneath. Our lightbox capture handler
+// claimed that click and opened the lightbox instead of paging
+// the carousel ("多图无法左右浏览"), and in the popup clone the
+// arrows were dead-swept. Native paging: shift-wheel / horizontal
+// wheel / trackpad swipe scroll the container (vertical wheel
+// scrolls the page, script on or off — verified phaseT3).
+const CAROUSEL_PREV_RE =
+  /^(上一个|上一個|上一张|上一張|上一张幻灯片|previous|prev|前へ|이전|anterior|précédent|zurück|precedente|назад|السابق|önceki)/i;
+const CAROUSEL_NEXT_RE =
+  /^(下一个|下一個|下一步|下一张|下一張|下一张幻灯片|next|次へ|다음|siguiente|próximo|suivant|weiter|successivo|далее|التالي|sonraki)/i;
+
+export interface CarouselArrow {
+  el: HTMLElement;
+  dir: -1 | 1;
+}
+
+export function carouselArrowsOf(root: Element): CarouselArrow[] {
+  const out: CarouselArrow[] = [];
+  for (const el of root.querySelectorAll<HTMLElement>('button, [role="button"]')) {
+    const aria = (el.getAttribute('aria-label') || '').trim();
+    if (CAROUSEL_PREV_RE.test(aria)) out.push({ el, dir: -1 });
+    else if (CAROUSEL_NEXT_RE.test(aria)) out.push({ el, dir: 1 });
+  }
+  return out;
+}
+
+/** Arrow whose box contains the click point (arrows are
+ *  pointer-events:none at rest, so the event target is the photo). */
+export function carouselArrowAt(
+  root: Element,
+  clientX: number,
+  clientY: number,
+): CarouselArrow | null {
+  for (const arrow of carouselArrowsOf(root)) {
+    const r = arrow.el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    if (
+      clientX >= r.left - 4 && clientX <= r.right + 4 &&
+      clientY >= r.top - 4 && clientY <= r.bottom + 4
+    ) {
+      return arrow;
+    }
+  }
+  return null;
+}
+
+/** The horizontally scrollable snap container holding the photos. */
+export function carouselContainerOf(root: Element): HTMLElement | null {
+  const imgs = postImagesOf(root);
+  if (imgs.length < 2) return null;
+  const seen = new Set<HTMLElement>();
+  for (const img of imgs) {
+    for (let el = img.parentElement; el && el !== root; el = el.parentElement) {
+      if (seen.has(el)) break;
+      seen.add(el);
+      if (el.scrollWidth > el.clientWidth + 4) {
+        let ox = '';
+        try {
+          ox = getComputedStyle(el).overflowX;
+        } catch {
+          /* jsdom */
+        }
+        if (ox === 'auto' || ox === 'scroll' || el.scrollLeft > 0) return el;
+      }
+    }
+  }
+  return null;
+}
+
+/** Page the carousel one snap position; wraps at the ends.
+ *  Returns false when there is no scrollable carousel. */
+export function scrollCarousel(root: Element, dir: -1 | 1): boolean {
+  const container = carouselContainerOf(root);
+  if (!container) return false;
+  const max = container.scrollWidth - container.clientWidth;
+  if (max <= 4) return false;
+  // Snap targets from photo offsets (slides are not full-width:
+  // real X shows ~1.4 photos, step ≈ photo width + gap).
+  const containerLeft = container.getBoundingClientRect().left;
+  const raw = postImagesOf(root).map((img) => {
+    const slide = img.closest('a') || img;
+    return container.scrollLeft + slide.getBoundingClientRect().left - containerLeft;
+  });
+  // Normalise: the first slide sits at a padding/centring offset
+  // (~65px real X), not 0 — unnormalised, "next" targeted that
+  // offset and mandatory snap pulled straight back to 0.
+  const base = Math.min(...raw);
+  const targets = raw
+    .map((x) => Math.max(0, Math.min(max, x - base)))
+    .sort((a, b) => a - b);
+  const cur = container.scrollLeft;
+  let next: number | undefined;
+  // Ignore near-duplicate targets (extra/stray photos offset by
+  // a few px gave target=13, snap pulled back to 0 — phaseW).
+  if (dir > 0) {
+    next = targets.find((x) => x > cur + 80) ?? (cur >= max - 4 ? 0 : max);
+  } else {
+    next = [...targets].reverse().find((x) => x < cur - 80) ?? (cur <= 4 ? max : 0);
+  }
+  container.dataset.omxCarouselTarget = String(Math.round(next));
+  // Instant, not smooth: smooth scrolls in the popup clone were
+  // observed never to move (phaseU/V) while manual smooth from
+  // page JS worked; snap-mandatory lands on the same target.
+  container.scrollLeft = next;
+  return true;
+}
+
 const VIDEO_POSTER_ALT_RE =
   /嵌入式视频|嵌入式影片|embedded video|埋め込み動画|삽입된 동영상|video insertado|vídeo incorporado|vidéo intégrée|eingebettetes video|video incorporato|встроенное видео|فيديو مضمّن|gömülü video/i;
 const PLAY_LABEL_RE =

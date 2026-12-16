@@ -1,5 +1,13 @@
 import { getSettings, onSettingsChange } from '../core/config';
-import { ARTICLE_SELECTOR, isPostImage, isVideoPoster, isVideoTarget, postImagesOf } from '../core/dom';
+import {
+  ARTICLE_SELECTOR,
+  carouselArrowAt,
+  isPostImage,
+  isVideoPoster,
+  isVideoTarget,
+  postImagesOf,
+  scrollCarousel,
+} from '../core/dom';
 import { withMediaName } from '../core/utils';
 
 let overlay: HTMLElement | null = null;
@@ -11,6 +19,11 @@ let rot = 0;
 let tx = 0;
 let ty = 0;
 let drag: { x: number; y: number; tx: number; ty: number } | null = null;
+let prevBtn: HTMLButtonElement | null = null;
+let nextBtn: HTMLButtonElement | null = null;
+let counterEl: HTMLElement | null = null;
+let lastWheelStep = 0;
+let suppressClickUntil = 0;
 
 function applyTransform(): void {
   if (!imgEl) return;
@@ -20,6 +33,13 @@ function applyTransform(): void {
 function show(): void {
   if (!imgEl || urls.length === 0) return;
   imgEl.src = urls[index];
+  const multi = urls.length > 1;
+  if (prevBtn) prevBtn.hidden = !multi;
+  if (nextBtn) nextBtn.hidden = !multi;
+  if (counterEl) {
+    counterEl.hidden = !multi;
+    counterEl.textContent = `${index + 1} / ${urls.length}`;
+  }
 }
 
 function reset(): void {
@@ -45,27 +65,69 @@ function ensure(): void {
 
   imgEl = document.createElement('img');
   imgEl.className = 'omx-lb-img';
+  imgEl.draggable = false; // native image drag eats swipe pointermove
   overlay.appendChild(imgEl);
 
   const hint = document.createElement('div');
   hint.className = 'omx-lb-hint';
-  hint.textContent = '滚轮缩放 · 拖拽平移 · R 旋转 · ←/→ 切换 · Esc 关闭';
+  hint.textContent = '滚轮缩放 · 横滚/←/→ 切换 · 拖拽平移 · R 旋转 · Esc 关闭';
   overlay.appendChild(hint);
 
+  // Prev/next + counter: the lightbox replaces X's photo viewer,
+  // whose arrows users expect — keyboard-only paging read as
+  // "多图无法左右浏览" for mouse/touch (2026-12-16).
+  const makeNav = (cls: string, label: string, glyph: string, delta: number) => {
+    const btn = document.createElement('button');
+    btn.className = `omx-lb-nav ${cls}`;
+    btn.setAttribute('aria-label', label);
+    btn.textContent = glyph;
+    btn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      step(delta);
+    });
+    btn.addEventListener('pointerdown', (event) => event.stopPropagation());
+    overlay?.appendChild(btn);
+    return btn;
+  };
+  prevBtn = makeNav('omx-lb-prev', '上一张', '‹', -1);
+  nextBtn = makeNav('omx-lb-next', '下一张', '›', 1);
+  counterEl = document.createElement('div');
+  counterEl.className = 'omx-lb-counter';
+  overlay.appendChild(counterEl);
+
   overlay.addEventListener('click', (event) => {
+    if (Date.now() < suppressClickUntil) return;
     if (event.target === overlay) close();
   });
   overlay.addEventListener(
     'wheel',
     (event) => {
       event.preventDefault();
+      // Horizontal / shift wheel pages through photos (same
+      // gesture that scrolls X's carousel); vertical wheel zooms.
+      const dx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX;
+      if (urls.length > 1 && dx !== 0 && (event.shiftKey || Math.abs(dx) > Math.abs(event.deltaY))) {
+        const now = Date.now();
+        if (now - lastWheelStep >= 250) {
+          lastWheelStep = now;
+          step(dx > 0 ? 1 : -1);
+        }
+        return;
+      }
       scale = Math.min(6, Math.max(0.3, scale + (event.deltaY < 0 ? 0.15 : -0.15)));
+      // 1 + 0.15 - 0.15 = 0.9999999999999999 in floating point:
+      // without snapping, scale===1 swipe paging silently died
+      // after zooming in and back out (phaseX2).
+      scale = Math.round(scale * 100) / 100;
+      if (Math.abs(scale - 1) < 0.01) scale = 1;
       applyTransform();
     },
     { passive: false },
   );
   overlay.addEventListener('pointerdown', (event) => {
     if (!imgEl) return;
+    event.preventDefault();
     drag = { x: event.clientX, y: event.clientY, tx, ty };
     overlay?.setPointerCapture(event.pointerId);
   });
@@ -75,8 +137,28 @@ function ensure(): void {
     ty = drag.ty + (event.clientY - drag.y);
     applyTransform();
   });
-  overlay.addEventListener('pointerup', () => {
+  overlay.addEventListener('pointercancel', () => { drag = null; reset(); });
+  overlay.addEventListener('pointerup', (event) => {
+    // Any real drag suppresses the release click (it lands on
+    // the overlay and would close the lightbox).
+    if (drag && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 10) {
+      suppressClickUntil = Date.now() + 400;
+    }
+    // Horizontal swipe at ~1x pages; zoomed drag still pans.
+    if (drag && scale <= 1.01 && urls.length > 1) {
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+        drag = null;
+        // The release click lands on the overlay (image moved
+        // away) and would close the lightbox right after paging.
+        suppressClickUntil = Date.now() + 400;
+        step(dx < 0 ? 1 : -1);
+        return;
+      }
+    }
     drag = null;
+    if (scale <= 1.01) reset();
   });
   document.addEventListener(
     'keydown',
@@ -115,9 +197,15 @@ function close(): void {
 }
 
 function imagesOf(article: Element): string[] {
-  return postImagesOf(article)
-    .map((img) => withMediaName(img.src, 'orig'))
-    .filter(Boolean);
+  // Dedupe AFTER orig-normalising: the same photo at two sizes
+  // otherwise appears twice and paging looks stuck.
+  return [
+    ...new Set(
+      postImagesOf(article)
+        .map((img) => withMediaName(img.src, 'orig'))
+        .filter(Boolean),
+    ),
+  ];
 }
 
 export function startLightbox(): void {
@@ -135,6 +223,21 @@ export function startLightbox(): void {
       const target = event.target as Element;
       // Video player / poster / play button: never claim the click.
       if (isVideoTarget(target)) return;
+      // Carousel arrows are pointer-events:none at rest, so the
+      // click lands on the photo under the arrow. Page the
+      // carousel instead of opening the lightbox on that photo.
+      const arrowArticle = target.closest(ARTICLE_SELECTOR);
+      // Popup clone arrows page via the popup's own pointerup /
+      // click handlers (with trailing-click suppression); claiming
+      // them here too paged twice per press.
+      if (arrowArticle && !target.closest('.omx-tweet-popup')) {
+        const arrow = carouselArrowAt(arrowArticle, event.clientX, event.clientY);
+        if (arrow && scrollCarousel(arrowArticle, arrow.dir)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+      }
       // The click may land on a media overlay/frame element rather
       // than the <img> itself (new DOM wraps photos in aspect
       // shells); resolve the photo inside the clicked frame.
@@ -144,7 +247,7 @@ export function startLightbox(): void {
         // a frame tag can wrap the whole post (article-cover
         // climb), and claiming those clicks would swallow inline
         // buttons / body clicks inside it.
-        if (target.closest('button, a, [role="group"], [data-omx-skip-capture]')) return;
+        if (target.closest('button, a, [role="button"], [role="link"], [role="group"], [data-omx-skip-capture]')) return;
         const frame = target.closest?.('.omx-media-frame, [data-testid="tweetPhoto"]');
         if (!frame || frame.querySelector('.x-engagement-button')) return;
         if (frame.querySelector('video')) return;

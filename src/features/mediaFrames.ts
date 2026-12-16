@@ -57,6 +57,7 @@ const MULTI_CLASS = 'omx-multi-photo';
 const CAP_CLASS = 'omx-media-cap';
 const SHELL_CLASS = 'omx-media-shell';
 const INLINE_CLASS = 'omx-inline-frame';
+const SCROLL_X_CLASS = 'omx-scroll-x';
 
 // Link-card thumbnails and article covers are not post photos
 // (card_img, not /media/), so postImagesOf misses them; their
@@ -340,7 +341,7 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
     // Drop stale tags outside the popup clone (whose copied tags
     // are intentional and not part of this classification pass).
     const taggedSelector =
-      `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}`;
+      `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}`;
     const tagged = onlyArticles
       ? Array.from(onlyArticles).flatMap((a) =>
           Array.from(a.querySelectorAll<HTMLElement>(taggedSelector)),
@@ -357,6 +358,7 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
         if (!shells.has(el)) el.classList.remove(SHELL_CLASS);
         if (!frames.has(el)) {
           el.classList.remove(INLINE_CLASS);
+          el.classList.remove(SCROLL_X_CLASS);
           el.style.removeProperty('--omx-frame-w');
           el.style.removeProperty('--omx-frame-ratio');
         }
@@ -388,6 +390,14 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
           frame.style.removeProperty('--omx-frame-w');
           frame.style.removeProperty('--omx-frame-ratio');
         }
+        // Frame is itself the horizontal snap scroller: tag it so
+        // the multi-photo overflow clip does not kill paging.
+        let scrollX = false;
+        try {
+          const ox = getComputedStyle(frame).overflowX;
+          scrollX = (ox === 'auto' || ox === 'scroll') && frame.scrollWidth > frame.clientWidth + 4;
+        } catch { /* class signals only */ }
+        frame.classList.toggle(SCROLL_X_CLASS, scrollX);
         if (isMulti && !frame.classList.contains(MULTI_CLASS)) {
           frame.classList.add(MULTI_CLASS);
         } else if (!isMulti && frame.classList.contains(MULTI_CLASS)) {
@@ -407,9 +417,9 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
  *  lightbox/popup frame detection and leave inline vars behind. */
 export function clearMediaFrames(): void {
   const taggedSelector =
-    `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}`;
+    `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}`;
   for (const el of document.querySelectorAll<HTMLElement>(taggedSelector)) {
-    el.classList.remove(FRAME_CLASS, CAP_CLASS, SHELL_CLASS, MULTI_CLASS, INLINE_CLASS);
+    el.classList.remove(FRAME_CLASS, CAP_CLASS, SHELL_CLASS, MULTI_CLASS, INLINE_CLASS, SCROLL_X_CLASS);
     el.style.removeProperty('--omx-frame-w');
     el.style.removeProperty('--omx-frame-ratio');
   }

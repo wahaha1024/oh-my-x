@@ -315,6 +315,36 @@ const BASE_CSS = `
   user-select: none;
   transition: transform .08s linear;
 }
+.omx-lb-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .14);
+  color: #fff;
+  font-size: 28px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 1;
+}
+.omx-lb-nav:hover { background: rgba(255, 255, 255, .28); }
+.omx-lb-nav[hidden] { display: none; }
+.omx-lb-prev { left: 18px; }
+.omx-lb-next { right: 18px; }
+.omx-lb-counter {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 13px;
+  color: rgba(255, 255, 255, .85);
+  font-family: var(--omx-font);
+  pointer-events: none;
+}
+.omx-lb-counter[hidden] { display: none; }
 .omx-lb-hint {
   position: absolute;
   bottom: 16px;
@@ -454,6 +484,13 @@ const BASE_CSS = `
 .omx-tp-body .omx-media-shell .omx-media-frame {
   width: 100% !important;
   max-width: 100% !important;
+}
+/* Multi-photo carousel frame: cap by viewport, not by one photo's
+   natural width (the shared frame would shrink to the smallest /
+   last photo and squeeze the snap track). */
+.omx-tp-body .omx-media-frame.omx-multi-photo {
+  width: min(64vw, 680px) !important;
+  max-width: min(64vw, 680px) !important;
 }
 .omx-tp-body img[src*="pbs.twimg.com/media/"],
 .omx-tp-body img[src*="pbs.twimg.com/card_img/"],
@@ -1505,6 +1542,13 @@ export function applyLayout(layout: LayoutSettings): void {
       width: 100% !important;
       max-width: 100% !important;
       overflow: hidden !important;
+    }
+    /* A frame that IS the carousel scroll container keeps its
+       horizontal scrolling (overflow:hidden killed wheel/swipe
+       paging when classification landed on the scroller). */
+    .omx-media-frame.omx-multi-photo.omx-scroll-x {
+      overflow-x: auto !important;
+      overflow-y: hidden !important;
     }
     /* The width scale applies once, at the outermost frame. A frame
        nested inside a shell or another frame (carousel slide, grid

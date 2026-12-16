@@ -3291,3 +3291,103 @@ test('zip fetch tolerates object-shaped GM responseHeaders', async () => {
     'first file zipped with object headers: ' + downloads.join(','));
   assert.ok(downloads.some((n) => n.endsWith('.jpg')), 'overflow saved individually');
 });
+
+// v0.9.38: multi-photo carousel paging. X arrows are
+// pointer-events:none at rest, so arrow clicks hit the photo and
+// our lightbox claimed them; popup clone arrows were dead-swept;
+// lightbox had keyboard-only paging. All three surfaces must page.
+test('carousel arrows page timeline + popup, lightbox has nav', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">multi photo post</div>
+      <div class="flex flex-col"><div class="relative overflow-hidden">
+        <div class="car" style="overflow-x:auto">
+          <a href="/alice/status/111/photo/1"><img src="https://pbs.twimg.com/media/p1.jpg"></a>
+          <a href="/alice/status/111/photo/2"><img src="https://pbs.twimg.com/media/p2.jpg"></a>
+          <a href="/alice/status/111/photo/3"><img src="https://pbs.twimg.com/media/p3.jpg"></a>
+        </div>
+        <button aria-label="上一个">‹</button>
+        <button aria-label="下一步">›</button>
+      </div></div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  const stubCarousel = (root) => {
+    const car = root.querySelector('.car');
+    Object.defineProperty(car, 'scrollWidth', { value: 900, configurable: true });
+    Object.defineProperty(car, 'clientWidth', { value: 300, configurable: true });
+    car.scrollLeft = 0;
+    car.scrollTo = (opts) => { car.scrollLeft = opts.left; };
+    car.getBoundingClientRect = () => ({ left: 0, top: 0, right: 300, bottom: 200, width: 300, height: 200 });
+    root.querySelectorAll('.car img').forEach((img, i) => {
+      img.getBoundingClientRect = () => ({ left: i * 300 - car.scrollLeft, top: 0, right: i * 300 + 300 - car.scrollLeft, bottom: 200, width: 300, height: 200 });
+      img.closest('a').getBoundingClientRect = img.getBoundingClientRect;
+    });
+    const [prev, next] = root.querySelectorAll('button[aria-label="上一个"], button[aria-label="下一步"]');
+    prev.getBoundingClientRect = () => ({ left: 0, top: 82, right: 36, bottom: 118, width: 36, height: 36 });
+    next.getBoundingClientRect = () => ({ left: 264, top: 82, right: 300, bottom: 118, width: 36, height: 36 });
+    return { car, prev, next };
+  };
+  const tl = stubCarousel(doc);
+  const img1 = doc.querySelector('.car img');
+  // Click on the next-arrow area (hits the photo, arrows are
+  // pointer-events:none in X): pages carousel, no lightbox.
+  img1.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, clientX: 280, clientY: 100 }));
+  assert.equal(tl.car.scrollLeft, 300, 'timeline arrow click pages carousel');
+  let lb = doc.querySelector('.omx-lightbox');
+  assert.ok(!lb || lb.hidden, 'lightbox must not open on arrow click');
+  // Photo centre click opens lightbox with nav + counter.
+  img1.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, clientX: 150, clientY: 100 }));
+  lb = doc.querySelector('.omx-lightbox');
+  assert.ok(lb && !lb.hidden, 'lightbox opens on photo click');
+  assert.equal(lb.querySelector('.omx-lb-counter').textContent, '1 / 3');
+  assert.equal(lb.querySelector('.omx-lb-next').hidden, false, 'next button visible');
+  lb.querySelector('.omx-lb-next').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.ok(lb.querySelector('.omx-lb-img').src.includes('p2.jpg'), 'next button pages');
+  assert.equal(lb.querySelector('.omx-lb-counter').textContent, '2 / 3');
+  // Horizontal wheel pages; vertical wheel zooms.
+  lb.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: 120, deltaY: 0 }));
+  assert.ok(lb.querySelector('.omx-lb-img').src.includes('p3.jpg'), 'horizontal wheel pages');
+  lb.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: 0, deltaY: 100 }));
+  assert.ok(lb.querySelector('.omx-lb-img').style.transform.includes('scale(0.85)'), 'vertical wheel zooms');
+  // Zoom in and back out, then swipe: floating-point scale
+  // (0.9999999999999999) must not kill swipe paging / close lb.
+  lb.querySelector('.omx-lb-next').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.equal(lb.querySelector('.omx-lb-counter').textContent, '1 / 3');
+  lb.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: 0, deltaY: -100 }));
+  lb.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: 0, deltaY: 100 }));
+  lb.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 500, clientY: 300 }));
+  lb.dispatchEvent(new window.MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 300, clientY: 300 }));
+  lb.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 300, clientY: 300 }));
+  assert.equal(lb.querySelector('.omx-lb-counter').textContent, '2 / 3', 'swipe after zoom-restore pages');
+  lb.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, clientX: 300, clientY: 300 }));
+  assert.equal(lb.hidden, false, 'release click does not close lightbox');
+  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(lb.hidden, true, 'Esc closes lightbox');
+  // Popup clone arrows are wired, not dead, and page the clone.
+  doc.querySelector('.text-body').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const clone = stubCarousel(popup);
+  assert.equal(clone.next.hasAttribute('data-omx-dead'), false, 'clone arrow not dead');
+  assert.equal(clone.next.hasAttribute('data-omx-wired'), true, 'clone arrow wired');
+  assert.equal(clone.next.style.pointerEvents, 'auto', 'clone arrow clickable');
+  // Real X delivered pointerdown+up on the clone arrow but no
+  // click (phaseW3 trace), so paging happens on pointerup and
+  // the trailing click (browsers that fire it) must not re-page.
+  clone.next.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 280, clientY: 100 }));
+  assert.equal(clone.car.scrollLeft, 300, 'popup arrow pointerup pages clone carousel');
+  clone.next.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, clientX: 280, clientY: 100 }));
+  assert.equal(clone.car.scrollLeft, 300, 'trailing click does not page twice');
+  clone.prev.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 18, clientY: 100 }));
+  assert.equal(clone.car.scrollLeft, 0, 'popup prev pages back');
+});

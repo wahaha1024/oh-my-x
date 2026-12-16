@@ -2,11 +2,14 @@ import { getSettings, onSettingsChange } from '../core/config';
 import {
   ARTICLE_SELECTOR,
   carouselArrowAt,
+  carouselDotAt,
+  carouselSlidesOf,
   isPostImage,
   isVideoPoster,
   isVideoTarget,
   postImagesOf,
   scrollCarousel,
+  scrollCarouselTo,
 } from '../core/dom';
 import { withMediaName } from '../core/utils';
 
@@ -18,7 +21,8 @@ let scale = 1;
 let rot = 0;
 let tx = 0;
 let ty = 0;
-let drag: { x: number; y: number; tx: number; ty: number } | null = null;
+let drag: { x: number; y: number; tx: number; ty: number; pointerId: number | undefined } | null = null;
+let restoreFocusTo: HTMLElement | null = null;
 let prevBtn: HTMLButtonElement | null = null;
 let nextBtn: HTMLButtonElement | null = null;
 let counterEl: HTMLElement | null = null;
@@ -62,6 +66,13 @@ function ensure(): void {
   overlay = document.createElement('div');
   overlay.className = 'omx-lightbox';
   overlay.hidden = true;
+  // Modal dialog semantics + focusable so open() can move focus
+  // in and Tab can be trapped here instead of wandering the
+  // timeline behind the overlay (audit #6).
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', '图片查看器');
+  overlay.tabIndex = -1;
 
   imgEl = document.createElement('img');
   imgEl.className = 'omx-lb-img';
@@ -78,6 +89,7 @@ function ensure(): void {
   // "多图无法左右浏览" for mouse/touch (2026-12-16).
   const makeNav = (cls: string, label: string, glyph: string, delta: number) => {
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = `omx-lb-nav ${cls}`;
     btn.setAttribute('aria-label', label);
     btn.textContent = glyph;
@@ -127,18 +139,39 @@ function ensure(): void {
   );
   overlay.addEventListener('pointerdown', (event) => {
     if (!imgEl) return;
+    // Primary pointer, primary button only: a right-drag must
+    // not pan (and must keep its context menu), a second finger
+    // must not steal/overwrite the first finger's drag state.
+    // isPrimary is undefined on synthetic MouseEvents in tests;
+    // only an explicit false is a secondary pointer.
+    if (event.isPrimary === false || event.button !== 0) return;
+    if (drag) return;
     event.preventDefault();
-    drag = { x: event.clientX, y: event.clientY, tx, ty };
-    overlay?.setPointerCapture(event.pointerId);
+    drag = { x: event.clientX, y: event.clientY, tx, ty, pointerId: event.pointerId };
+    try {
+      overlay?.setPointerCapture(event.pointerId);
+    } catch {
+      /* capture is best-effort (synthetic events, jsdom) */
+    }
   });
+  const isDragPointer = (event: PointerEvent): boolean =>
+    !!drag &&
+    (drag.pointerId === undefined ||
+      event.pointerId === undefined ||
+      event.pointerId === drag.pointerId);
   overlay.addEventListener('pointermove', (event) => {
-    if (!drag) return;
+    if (!drag || !isDragPointer(event)) return;
     tx = drag.tx + (event.clientX - drag.x);
     ty = drag.ty + (event.clientY - drag.y);
     applyTransform();
   });
-  overlay.addEventListener('pointercancel', () => { drag = null; reset(); });
+  overlay.addEventListener('pointercancel', (event) => {
+    if (!isDragPointer(event)) return;
+    drag = null;
+    if (scale <= 1.01) reset();
+  });
   overlay.addEventListener('pointerup', (event) => {
+    if (drag && !isDragPointer(event)) return;
     // Any real drag suppresses the release click (it lands on
     // the overlay and would close the lightbox).
     if (drag && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 10) {
@@ -164,17 +197,70 @@ function ensure(): void {
     'keydown',
     (event) => {
       if (!overlay || overlay.hidden) return;
-      if (event.key === 'Escape') close();
-      else if (event.key === 'r' || event.key === 'R') {
+      // Browser/OS combos pass through untouched: Ctrl/Cmd+R
+      // reloads (it used to also rotate), Ctrl+W/T/zoom, Alt+Tab
+      // etc. are not ours to claim. Function keys likewise.
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (/^F\d{1,2}$/.test(event.key)) return;
+      const intercept = (): void => {
+        event.preventDefault();
+        // stopImmediatePropagation, not just preventDefault:
+        // X's own capture handlers (and the popup's) must not
+        // also act on the key behind the modal.
+        event.stopImmediatePropagation();
+      };
+      if (event.key === 'Escape') {
+        intercept();
+        close();
+      } else if (event.key === 'Tab') {
+        // Focus trap: cycle overlay -> prev -> next -> overlay.
+        intercept();
+        const focusables = [prevBtn, nextBtn].filter(
+          (b): b is HTMLButtonElement => !!b && !b.hidden,
+        );
+        const order: HTMLElement[] = [overlay, ...focusables];
+        const current = order.indexOf(document.activeElement as HTMLElement);
+        const nextIndex = event.shiftKey
+          ? (current <= 0 ? order.length - 1 : current - 1)
+          : (current < 0 || current >= order.length - 1 ? 0 : current + 1);
+        order[nextIndex].focus();
+      } else if (event.key === 'r' || event.key === 'R') {
+        intercept();
         rot = (rot + 90) % 360;
         applyTransform();
       } else if (event.key === 'ArrowLeft') {
-        event.preventDefault();
+        intercept();
         step(-1);
       } else if (event.key === 'ArrowRight') {
-        event.preventDefault();
+        intercept();
         step(1);
+      } else if (
+        (event.key === 'Enter' || event.key === ' ') &&
+        event.target instanceof Element &&
+        overlay.contains(event.target) &&
+        event.target.closest('button')
+      ) {
+        // Native activation of the focused nav button.
+        return;
+      } else {
+        // Everything else is intercepted so X timeline shortcuts
+        // (l/r/n///j/k, Enter/Space on a background control)
+        // cannot act on the post behind the lightbox.
+        intercept();
       }
+    },
+    true,
+  );
+  // A Space/Enter keyup outside the overlay would still activate
+  // a background button if focus somehow escaped; claim those.
+  document.addEventListener(
+    'keyup',
+    (event) => {
+      if (!overlay || overlay.hidden) return;
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      if (event.target instanceof Element && overlay.contains(event.target)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
     },
     true,
   );
@@ -189,11 +275,29 @@ function open(list: string[], start: number): void {
   index = Math.max(0, Math.min(start, list.length - 1));
   reset();
   show();
+  if (overlay.hidden) {
+    const active = document.activeElement;
+    restoreFocusTo =
+      active instanceof HTMLElement && active !== document.body ? active : null;
+  }
   overlay.hidden = false;
+  drag = null;
+  overlay.focus({ preventScroll: true });
 }
 
 function close(): void {
-  if (overlay) overlay.hidden = true;
+  if (!overlay || overlay.hidden) return;
+  overlay.hidden = true;
+  drag = null;
+  const target = restoreFocusTo;
+  restoreFocusTo = null;
+  if (target && target.isConnected) {
+    try {
+      target.focus({ preventScroll: true });
+    } catch {
+      /* focus restore is best-effort */
+    }
+  }
 }
 
 function imagesOf(article: Element): string[] {
@@ -221,23 +325,46 @@ export function startLightbox(): void {
       if (!settings.enabled || !settings.download.lightbox) return;
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       const target = event.target as Element;
-      // Video player / poster / play button: never claim the click.
-      if (isVideoTarget(target)) return;
-      // Carousel arrows are pointer-events:none at rest, so the
-      // click lands on the photo under the arrow. Page the
-      // carousel instead of opening the lightbox on that photo.
+      // Carousel arrows/dots are pointer-events:none at rest, so
+      // the click lands on the slide under them. Page the
+      // carousel instead of opening the lightbox on that photo —
+      // or, on a mixed-media carousel, instead of toggling the
+      // video slide under the arrow: this check must run BEFORE
+      // the video-target exclusion, or arrows over a video slide
+      // are dead. Slide identity is by slide element (photo,
+      // video or poster), via carouselSlidesOf in dom.ts.
       const arrowArticle = target.closest(ARTICLE_SELECTOR);
-      // Popup clone arrows page via the popup's own pointerup /
-      // click handlers (with trailing-click suppression); claiming
-      // them here too paged twice per press.
+      // Popup clone arrows/dots page via the popup's own
+      // pointerup / click handlers (with trailing-click
+      // suppression); claiming them here too paged twice.
       if (arrowArticle && !target.closest('.omx-tweet-popup')) {
-        const arrow = carouselArrowAt(arrowArticle, event.clientX, event.clientY);
-        if (arrow && scrollCarousel(arrowArticle, arrow.dir)) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          return;
+        if (carouselSlidesOf(arrowArticle).length >= 2) {
+          const dot = carouselDotAt(arrowArticle, event.clientX, event.clientY);
+          const arrow = dot
+            ? null
+            : carouselArrowAt(arrowArticle, event.clientX, event.clientY);
+          if (dot || arrow) {
+            const paged = dot
+              ? scrollCarouselTo(arrowArticle, dot.index)
+              : scrollCarousel(arrowArticle, arrow!.dir);
+            // Claim the click when we paged, and also when the
+            // click fell through a pointer-events:none arrow/dot
+            // onto media (native control never saw it; opening
+            // the lightbox / toggling the video is the bug).
+            // Only when the click actually landed on the native
+            // control and we could not page do we let X's own
+            // handler have it.
+            const control = (dot ?? arrow)!.el;
+            if (paged || !(target === control || control.contains(target))) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              return;
+            }
+          }
         }
       }
+      // Video player / poster / play button: never claim the click.
+      if (isVideoTarget(target)) return;
       // The click may land on a media overlay/frame element rather
       // than the <img> itself (new DOM wraps photos in aspect
       // shells); resolve the photo inside the clicked frame.

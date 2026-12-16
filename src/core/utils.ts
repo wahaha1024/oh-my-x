@@ -146,8 +146,355 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// ---------------------------------------------------------------------------
+// Native-interaction guards (0.9.38 audit subset C).
+//
+// The script hijacks two native surfaces: whole-post clicks (tweet
+// popup, src/ui/tweetPopup.ts) and the bare d/s browse hotkeys
+// (src/ui/inline.ts). Both exclusion rules live here, in the shared
+// utils module, so the two handlers apply exactly the same notion
+// of "this interaction belongs to X, not to us" instead of each
+// keeping a partial hand-rolled list (the popup handler only knew
+// a/button/[role=link|button|radio]; the hotkey handler only knew
+// isTypingTarget). Integration points are documented on each export.
+// ---------------------------------------------------------------------------
+
+/** Elements whose keystrokes are text entry / value entry, wherever
+ *  the actual event target sits inside them. The old check looked
+ *  only at the target's own tag, so a keydown landing on the inner
+ *  Draft block of X's compose box (div[role=textbox]
+ *  [data-testid=tweetTextarea_0], phaseZ compose_typing) or on a
+ *  span inside a contenteditable read as "not typing". SELECT is
+ *  included: d/s there are type-ahead jumps, not hotkeys. */
+const TYPING_SELECTOR =
+  'input, textarea, select, [contenteditable]:not([contenteditable="false"]), ' +
+  '[role="textbox"], [role="combobox"], [role="searchbox"], [role="spinbutton"]';
+
 export function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+  if (!(target instanceof Element)) return false;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return target.closest(TYPING_SELECTOR) !== null;
+}
+
+/** Every natively interactive element/role that can appear inside a
+ *  post (or a card quoted into one). A click on any of these is X's:
+ *  video seek/volume sliders (role=slider, phaseZ3/Z5), poll radios,
+ *  switches, tabs, menu items, listbox options, inline inputs and
+ *  other non-button controls must not be swallowed by the popup's
+ *  capture click handler. */
+export const NATIVE_INTERACTIVE_SELECTOR = [
+  'a[href]',
+  'button',
+  'input',
+  'textarea',
+  'select',
+  'label',
+  'summary',
+  '[contenteditable]:not([contenteditable="false"])',
+  '[role="link"]',
+  '[role="button"]',
+  '[role="radio"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
+  '[role="tab"]',
+  '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="menuitemradio"]',
+  '[role="option"]',
+  '[role="slider"]',
+  '[role="spinbutton"]',
+  '[role="textbox"]',
+  '[role="combobox"]',
+  '[role="searchbox"]',
+  '[role="listbox"]',
+  '[role="treeitem"]',
+  '[data-omx-skip-capture]',
+].join(', ');
+
+/** Post body text (mirrors POST_TEXT_SELECTOR in core/dom.ts; kept
+ *  local so utils stays dependency-free for the standalone test
+ *  bundle). Used only to tell "card/player region" apart from the
+ *  post's own content column. */
+const BODY_TEXT_SELECTOR =
+  '[data-testid="tweetText"], div[dir="auto"].text-body.font-normal, ' +
+  'div[dir="auto"][class~="whitespace-pre-wrap"].font-normal';
+
+/** Region seeds: a click inside the bounded region around one of
+ *  these is native even when the exact target carries no role.
+ *  The seek/volume *track* is plain nested divs (phaseZ4
+ *  track_0.75 stack: no role anywhere) whose container holds the
+ *  role=slider thumb; a link card's title/domain text sits beside
+ *  its card_img cover, outside the card anchor in some DOM
+ *  generations. */
+const NATIVE_REGION_SEED_SELECTOR =
+  'video, [role="slider"], img[src*="pbs.twimg.com/card_img/"]';
+
+/** X Article card markers (narrow set; tweetPopup.ts keeps the full
+ *  localized list for clone wiring). A standalone Article card has
+ *  no <a> and no role=link: native navigation is wired by React on
+ *  an ancestor, so clicking its title/summary must pass through or
+ *  the article can never be opened natively (audit #8). */
+const ARTICLE_CARD_MARKER_SELECTOR = [
+  '[data-testid="article-cover-image"]',
+  'a[href*="/i/article/"]',
+  '[role="img"][aria-label="文章"]',
+  '[role="img"][aria-label="Article"]',
+  '[role="img"][aria-label="記事"]',
+  '[role="img"][aria-label="기사"]',
+  '[aria-label="文章封面图片"]',
+  '[aria-label="Article cover image"]',
+].join(', ');
+
+/**
+ * Should a timeline click be left to X instead of opening the tweet
+ * popup? `article` is the post element the click resolved to; pass
+ * it so matches on ancestors *above* the post (a tab panel wrapping
+ * the timeline, say) never count, and so card/player regions can be
+ * bounded by the post.
+ *
+ * Integration (src/ui/tweetPopup.ts startTweetPopup capture click):
+ * replace the `closest('a')` / `closest('button')` /
+ * `closest('[role="link"], [role="button"], [role="radio"]')` /
+ * `[data-omx-skip-capture]` exclusions with
+ * `if (isNativeInteractiveClick(target, article)) return;`
+ * (keep the media-frame / post-image / video / translation-toggle /
+ * selection exclusions — those are popup-specific).
+ */
+export function isNativeInteractiveClick(
+  target: Element,
+  article?: Element | null,
+): boolean {
+  const withinPost = (el: Element | null): el is Element =>
+    el !== null && el !== article && (!article || article.contains(el));
+
+  // 1. The target is, or sits inside, a natively interactive
+  //    element (slider thumb, menuitem, tab, switch, link card
+  //    anchor, non-button control, ...).
+  if (withinPost(target.closest(NATIVE_INTERACTIVE_SELECTOR))) return true;
+
+  // 2. Article-card region: climb from each marker to the widest
+  //    card container still below the post root that holds neither
+  //    the action bar nor the header permalink; a click inside
+  //    that region (cover, title, summary, badge) is native.
+  if (article) {
+    for (const marker of article.querySelectorAll(ARTICLE_CARD_MARKER_SELECTOR)) {
+      // A marker inside a quoted role=link card is already covered
+      // by (1); a marker that is the post root is not a card.
+      if (marker === article) continue;
+      let region: Element = marker;
+      for (
+        let parent = region.parentElement;
+        parent && parent !== article;
+        parent = parent.parentElement
+      ) {
+        if (
+          parent.querySelector('.x-engagement-button') ||
+          parent.querySelector('a[href*="/status/"] time')
+        ) {
+          break;
+        }
+        region = parent;
+      }
+      if (region.contains(target)) return true;
+    }
+    // Card containers tagged with an article-ish testid (grid DOM):
+    // only when the container is card-sized, i.e. it does not also
+    // hold the action bar (then it is a post-level wrapper and the
+    // body must stay popup-clickable).
+    const tagged = target.closest('[data-testid*="article" i]');
+    if (
+      withinPost(tagged) &&
+      !tagged.querySelector('.x-engagement-button') &&
+      !tagged.querySelector('a[href*="/status/"] time')
+    ) {
+      return true;
+    }
+  }
+
+  // 3. Player / slider-track / link-card region: walk ancestors up
+  //    to the post root; the first bounded region holding a seed
+  //    (video, slider thumb, card cover) but neither body text
+  //    (other than a card title the click is actually on) nor the
+  //    action bar is native. Reaching an ancestor that holds the
+  //    post's content column ends the walk — everything above it
+  //    contains the whole post.
+  const ownBodyText = target.closest(BODY_TEXT_SELECTOR);
+  for (
+    let el: Element | null = target;
+    el && el !== article;
+    el = el.parentElement
+  ) {
+    if (el.querySelector('.x-engagement-button')) break;
+    const bodyTexts = el.querySelectorAll(BODY_TEXT_SELECTOR);
+    const foreignBodyText = Array.from(bodyTexts).some(
+      (text) => text !== ownBodyText && !text.contains(target),
+    );
+    if (foreignBodyText) break;
+    // Clicking the post's own body text (not a card title inside a
+    // card region) stays popup territory even in a video/card post:
+    // the seed must be inside the same bounded region as the click,
+    // and a body-text element never contains the seed itself.
+    if (el !== ownBodyText && el.querySelector(NATIVE_REGION_SEED_SELECTOR)) {
+      // But if the click is on body text and this region merely
+      // wraps body + card/player as siblings, it is the content
+      // column, not the card: only a region that does not contain
+      // the body text element itself counts then.
+      if (!ownBodyText || !el.contains(ownBodyText)) {
+        return true;
+      }
+      if (ownBodyText && el.contains(ownBodyText)) {
+        // Card title styled as body text: the region is a card if
+        // it also holds a card cover / article marker and no
+        // header permalink. But a wrapper grouping the post body
+        // with its link card looks the same; the body's own text
+        // is the post's FIRST body-text block, a card title never
+        // is (standalone Article summaries are handled by the
+        // marker region in (2) above). A plain video post's
+        // body+player column also has the permalink, so body
+        // clicks still pop up either way.
+        const isCard =
+          el.querySelector('img[src*="pbs.twimg.com/card_img/"]') ||
+          el.querySelector(ARTICLE_CARD_MARKER_SELECTOR);
+        const firstBodyText = article?.querySelector(BODY_TEXT_SELECTOR);
+        if (
+          isCard &&
+          !el.querySelector('a[href*="/status/"] time') &&
+          (!article || ownBodyText !== firstBodyText)
+        ) {
+          return true;
+        }
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+/** Visible native overlay layers: X dialogs (compose modal, media
+ *  viewer, confirm dialogs), menus (caret/share/video-settings),
+ *  listboxes (search/mention dropdowns). Our own popup/lightbox/
+ *  panel are checked separately; anything inside #omx-root is ours
+ *  and never counts as a native layer here. */
+const NATIVE_OVERLAY_SELECTOR =
+  '[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
+
+function isLayerVisible(el: Element): boolean {
+  if ((el as HTMLElement).hidden) return false;
+  if (el.getAttribute('aria-hidden') === 'true') return false;
+  if (el.closest('[hidden], [aria-hidden="true"]')) return false;
+  // X unmounts closed menus/dialogs; a mounted one that is merely
+  // display:none (kept for animation) must not block hotkeys.
+  const style = getComputedStyle(el as HTMLElement);
+  return style.display !== 'none' && style.visibility !== 'hidden';
+}
+
+function hasVisibleNativeOverlay(): boolean {
+  for (const el of document.querySelectorAll(NATIVE_OVERLAY_SELECTOR)) {
+    if (el.closest('#omx-root, .omx-tweet-popup, .omx-lightbox')) continue;
+    if (isLayerVisible(el)) return true;
+  }
+  return false;
+}
+
+/**
+ * Is the keydown aimed at a compose surface? Covers the compose
+ * modal (role=dialog, caught by the overlay check) and the inline
+ * home composer, where focus can sit on a toolbar button (emoji /
+ * GIF / poll) next to the textbox: climb a few ancestors looking
+ * for the composer textbox, but never past a post, <main> or <body>
+ * — the timeline column contains both composer and posts, and a
+ * post's own buttons must not read as "compose".
+ */
+function isComposeContext(target: Element): boolean {
+  if (target.closest('[data-testid^="tweetTextarea"]')) return true;
+  if (target.closest('[role="article"], article[data-testid="tweet"]')) {
+    return false;
+  }
+  let el: Element | null = target;
+  for (let depth = 0; el && depth < 8; depth++, el = el.parentElement) {
+    const tag = el.tagName;
+    if (tag === 'MAIN' || tag === 'BODY' || tag === 'HTML') return false;
+    if (
+      el.querySelector('[data-testid^="tweetTextarea"]') &&
+      !el.querySelector('[role="article"], article[data-testid="tweet"]')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Contexts where the bare d/s browse hotkeys must not fire at all:
+ * typing, compose panels (incl. emoji/GIF pickers, which mount as
+ * dialog/menu/listbox layers), any visible native modal/menu, and
+ * our own popup/lightbox/settings panel. Focus need not be inside
+ * the layer — after opening a caret menu focus sits on a plain div
+ * (phaseZ caret_menu), so the layer check is document-wide.
+ */
+export function isHotkeyBlockedContext(target: EventTarget | null): boolean {
+  if (isTypingTarget(target)) return true;
+  if (target instanceof Element) {
+    if (target.closest('#omx-root, .omx-tweet-popup, .omx-lightbox')) {
+      return true;
+    }
+    if (isComposeContext(target)) return true;
+  }
+  if (document.querySelector('.omx-tweet-popup:not([hidden]), .omx-lightbox:not([hidden])')) {
+    return true;
+  }
+  const panel = document.querySelector('.omx-panel');
+  if (panel && isLayerVisible(panel)) return true;
+  return hasVisibleNativeOverlay();
+}
+
+export interface BrowseHotkeyGuard {
+  /**
+   * Feed EVERY keydown (before the settings gate, so the g-prefix
+   * is tracked even while the feature is toggled). Returns the
+   * action to run, or null when the key is not ours: modified
+   * (Alt/Ctrl/Meta/Shift — Shift+D/S and CapsLock D/S included),
+   * repeated, IME-composing, in a blocked context, or the second
+   * half of an X g-prefix sequence (g then s/d/... within 1s is
+   * X's own shortcut, e.g. g+s settings; hijacking it both fired
+   * a screenshot and swallowed the sequence).
+   */
+  actionFor(event: KeyboardEvent): 'download' | 'screenshot' | null;
+}
+
+/**
+ * Integration (src/ui/inline.ts startHotkeys): create one guard,
+ * replace the repeat/modifier/isTypingTarget/popup checks with
+ * `const action = guard.actionFor(event);` as the first line of
+ * the keydown handler, then gate on settings + `action` +
+ * last-hovered post. The hover target itself (expiry on scroll /
+ * mouseleave) stays inline.ts's concern.
+ */
+export function createBrowseHotkeyGuard(): BrowseHotkeyGuard {
+  let gPrefixAt = 0;
+  return {
+    actionFor(event) {
+      const now = Date.now();
+      const modified =
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
+      const key = event.key;
+      // Track the g prefix only for a bare g outside blocked
+      // contexts; any other bare key ends a pending sequence.
+      if (!modified && !event.repeat && key.length === 1) {
+        if (key === 'g' && !isHotkeyBlockedContext(event.target)) {
+          gPrefixAt = now;
+          return null;
+        }
+        const inGSequence = gPrefixAt !== 0 && now - gPrefixAt <= 1000;
+        gPrefixAt = 0;
+        if (inGSequence) return null;
+      } else {
+        gPrefixAt = 0;
+      }
+      if (modified || event.repeat || event.isComposing) return null;
+      if (key !== 'd' && key !== 's') return null;
+      if (isHotkeyBlockedContext(event.target)) return null;
+      return key === 'd' ? 'download' : 'screenshot';
+    },
+  };
 }

@@ -53,6 +53,33 @@ export interface ReplyTweet {
   depth: number;
 }
 
+/** One focal-post media item, in TweetDetail order. The popup maps
+ *  each cloned <video> to its own item (poster/media-key identity),
+ *  never "first video gets the only URL" — a quoted post's video or
+ *  a second focal video must not receive the first video's mp4. */
+export interface FocalMedia {
+  /** media_key / id_str when the payload carries one. */
+  id: string | null;
+  type: 'photo' | 'video' | 'animated_gif';
+  /** Direct mp4 for video/GIF, image URL for photos. */
+  url: string | null;
+  posterUrl: string | null;
+  altText: string | null;
+}
+
+/** One focal-text entity (link/mention/hashtag/cashtag/media) so the
+ *  popup can re-render long text with live links instead of a plain
+ *  textContent swap that destroys them. Indices are as delivered by
+ *  X (the renderer validates UTF-16 vs code-point offsets). */
+export interface FocalEntity {
+  type: 'url' | 'mention' | 'hashtag' | 'cashtag' | 'media';
+  /** Visible text: display_url, @handle, #tag, $SYM (no sigil for
+   *  hashtag/cashtag/mention in `text`, sigil included in indices). */
+  text: string;
+  expandedUrl: string | null;
+  indices: [number, number] | null;
+}
+
 export interface RepliesPage {
   replies: ReplyTweet[];
   nextCursor: string | null;
@@ -64,8 +91,18 @@ export interface RepliesPage {
   quotedPermalink: string | null;
   /** Focal post full text (note_tweet/full_text) for popup expansion. */
   focalText: string | null;
-  /** Focal post mp4 variant URL so the popup clone can play video. */
+  /** Focal post mp4 variant URL so the popup clone can play video.
+   *  First focal video/GIF only; per-media mapping uses focalMedia. */
   focalVideoUrl: string | null;
+  /** All focal media items (photos, videos, GIFs) in payload order. */
+  focalMedia?: FocalMedia[];
+  /** Focal text entities for rich long-text rendering in the popup. */
+  focalEntities?: FocalEntity[];
+  /** Quoted post's media, mapped only onto quoted-scope videos. */
+  quotedMedia?: FocalMedia[];
+  /** Quoted post full text + entities for quote long-text expansion. */
+  quotedText?: string | null;
+  quotedEntities?: FocalEntity[];
   focalReplyCount: number | null;
 }
 
@@ -678,40 +715,261 @@ function findInstructions(
 // itemContent.tweet_results, so a quoted post nested inside a
 // tweet result is never collected as a reply.
 
-// Best mp4 variant of the focal post's video, if any. The popup
-// clone's <video> carries X's blob: MSE source, which is dead
-// outside the original element; the direct mp4 plays natively.
-function videoUrlFromResult(result: unknown): string | null {
-  const stack: unknown[] = [result];
-  const seen = new WeakSet<object>();
-  let visited = 0;
+type Rec = Record<string, unknown>;
+const asRec = (v: unknown): Rec | null =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null;
+const asStr = (v: unknown): string | null =>
+  typeof v === 'string' && v ? v : null;
+
+/** Unwrap TweetWithVisibilityResults to the tweet record itself. */
+function tweetRecordOf(result: unknown): Rec | null {
+  const r = asRec(result);
+  if (!r) return null;
+  return asRec(r.tweet) || r;
+}
+
+function bestMp4Url(media: Rec): string | null {
+  const info = asRec(media.video_info) || asRec(media.videoInfo);
+  const variants = info?.variants;
+  if (!Array.isArray(variants)) return null;
   let best: { url: string; bitrate: number } | null = null;
-  while (stack.length > 0 && visited < 4000) {
+  for (const v of variants) {
+    const vr = asRec(v);
+    if (!vr || vr.content_type !== 'video/mp4') continue;
+    const url = asStr(vr.url);
+    if (!url) continue;
+    const bitrate = typeof vr.bitrate === 'number' ? vr.bitrate : 0;
+    if (!best || bitrate > best.bitrate) best = { url, bitrate };
+  }
+  return best?.url ?? null;
+}
+
+function focalMediaItem(raw: unknown): FocalMedia | null {
+  const m = asRec(raw);
+  if (!m) return null;
+  const mp4 = bestMp4Url(m);
+  const poster =
+    asStr(m.media_url_https) || asStr(m.media_url) || asStr(m.poster_url);
+  const rawType = (asStr(m.type) || '').toLowerCase();
+  let type: FocalMedia['type'] | null = null;
+  if (rawType === 'animated_gif' || rawType === 'gif') type = 'animated_gif';
+  else if (rawType === 'video' || mp4) type = 'video';
+  else if (rawType === 'photo' || poster) type = 'photo';
+  if (!type) return null;
+  // A GIF's media_url is its poster; a photo's is the image itself.
+  const url = type === 'photo' ? poster : mp4;
+  if (!url && !poster) return null;
+  return {
+    id: asStr(m.media_key) || asStr(m.id_str) || asStr(m.id),
+    type,
+    url,
+    posterUrl: poster,
+    altText:
+      asStr(m.ext_alt_text) || asStr(m.alt_text) || asStr(m.altText),
+  };
+}
+
+/**
+ * All focal media in payload order. Known locations first
+ * (extended_entities carries every item; entities.media only the
+ * first), then a bounded deep walk as fallback. Quoted-post media
+ * is never collected: descending into quoted_status* is refused, so
+ * a quote's video can never be handed to a focal clone (or the
+ * reverse). Items are deduped by media key/id/poster so the same
+ * item listed in both extended_entities and entities appears once.
+ */
+function focalMediaFromResult(result: unknown): FocalMedia[] {
+  const tw = tweetRecordOf(result);
+  if (!tw) return [];
+  const legacy = asRec(tw.legacy) || {};
+  const details = asRec(tw.details) || {};
+  const note = asRec(asRec(tw.note_tweet)?.note_tweet_results)?.result;
+  const noteRec = asRec(note) || {};
+  const arrays: unknown[] = [
+    asRec(legacy.extended_entities)?.media,
+    asRec(details.extended_entities)?.media,
+    asRec(tw.extended_entities)?.media,
+    asRec(legacy.entities)?.media,
+    asRec(details.entities)?.media,
+    asRec(noteRec.entity_set)?.media,
+  ];
+  const out: FocalMedia[] = [];
+  const seen = new Set<string>();
+  const push = (raw: unknown): void => {
+    const item = focalMediaItem(raw);
+    if (!item) return;
+    const key =
+      item.id || item.posterUrl || `${item.type}:${item.url || ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(item);
+  };
+  for (const arr of arrays) {
+    if (Array.isArray(arr)) for (const raw of arr) push(raw);
+  }
+  if (out.length > 0) return out;
+  // Fallback shape: find media-shaped objects anywhere in the focal
+  // record (still never inside the quoted post).
+  const stack: unknown[] = [tw];
+  const visited = new WeakSet<object>();
+  let budget = 4000;
+  while (stack.length > 0 && budget-- > 0) {
     const value = stack.pop();
-    if (!value || typeof value !== 'object' || seen.has(value)) continue;
-    seen.add(value);
-    visited++;
+    if (!value || typeof value !== 'object' || visited.has(value)) continue;
+    visited.add(value);
     if (Array.isArray(value)) {
-      for (const v of value) stack.push(v);
+      for (let i = value.length - 1; i >= 0; i--) stack.push(value[i]);
       continue;
     }
-    const record = value as Record<string, unknown>;
-    const variants = record.variants;
-    if (Array.isArray(variants)) {
-      for (const v of variants as Array<Record<string, unknown>>) {
-        if (v?.content_type === 'video/mp4' && typeof v.url === 'string') {
-          const bitrate = typeof v.bitrate === 'number' ? v.bitrate : 0;
-          if (!best || bitrate > best.bitrate) best = { url: v.url, bitrate };
-        }
-      }
+    const record = value as Rec;
+    if (record.video_info || (record.media_url_https && record.type)) {
+      push(record);
+      continue;
     }
-    // Do not descend into quoted posts: their video is not focal.
     for (const [key, v] of Object.entries(record)) {
       if (key === 'quoted_status_result' || key === 'quoted_status') continue;
       stack.push(v);
     }
   }
-  return best?.url ?? null;
+  return out;
+}
+
+function entityIndices(raw: Rec): [number, number] | null {
+  const idx = raw.indices;
+  if (
+    Array.isArray(idx) &&
+    idx.length === 2 &&
+    typeof idx[0] === 'number' &&
+    typeof idx[1] === 'number' &&
+    idx[1] > idx[0]
+  ) {
+    return [idx[0], idx[1]];
+  }
+  return null;
+}
+
+/**
+ * Focal text entities from every location X has used: legacy /
+ * details entities and the note_tweet entity_set (long posts).
+ * Deduped by type+indices+text; media entities are kept (type
+ * 'media') so the renderer can drop the trailing t.co media link
+ * X itself hides.
+ */
+function focalEntitiesFromResult(result: unknown): FocalEntity[] {
+  const tw = tweetRecordOf(result);
+  if (!tw) return [];
+  const legacy = asRec(tw.legacy) || {};
+  const details = asRec(tw.details) || {};
+  const note = asRec(asRec(tw.note_tweet)?.note_tweet_results)?.result;
+  const noteRec = asRec(note) || {};
+  const containers: Rec[] = [];
+  for (const c of [
+    asRec(noteRec.entity_set),
+    asRec(legacy.entities),
+    asRec(details.entities),
+    asRec(tw.entities),
+    asRec(asRec(noteRec.rich_text)?.entity_set),
+  ]) {
+    if (c) containers.push(c);
+  }
+  const out: FocalEntity[] = [];
+  const seen = new Set<string>();
+  const push = (e: FocalEntity): void => {
+    if (!e.text && !e.expandedUrl) return;
+    const key = `${e.type}:${e.indices?.join('-') || ''}:${e.text}:${e.expandedUrl || ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(e);
+  };
+  for (const c of containers) {
+    const urls = Array.isArray(c.urls) ? c.urls : [];
+    for (const raw of urls) {
+      const u = asRec(raw);
+      if (!u) continue;
+      push({
+        type: 'url',
+        text: asStr(u.display_url) || asStr(u.url) || '',
+        expandedUrl: asStr(u.expanded_url) || asStr(u.url),
+        indices: entityIndices(u),
+      });
+    }
+    const mentions = Array.isArray(c.user_mentions) ? c.user_mentions : [];
+    for (const raw of mentions) {
+      const m = asRec(raw);
+      const name = m && asStr(m.screen_name);
+      if (!m || !name) continue;
+      push({
+        type: 'mention',
+        text: name,
+        expandedUrl: `https://x.com/${name}`,
+        indices: entityIndices(m),
+      });
+    }
+    const hashtags = Array.isArray(c.hashtags) ? c.hashtags : [];
+    for (const raw of hashtags) {
+      const h = asRec(raw);
+      const text = h && asStr(h.text);
+      if (!h || !text) continue;
+      push({
+        type: 'hashtag',
+        text,
+        expandedUrl: `https://x.com/hashtag/${encodeURIComponent(text)}`,
+        indices: entityIndices(h),
+      });
+    }
+    const symbols = Array.isArray(c.symbols) ? c.symbols : [];
+    for (const raw of symbols) {
+      const sym = asRec(raw);
+      const text = sym && asStr(sym.text);
+      if (!sym || !text) continue;
+      push({
+        type: 'cashtag',
+        text,
+        expandedUrl: `https://x.com/search?q=${encodeURIComponent('$' + text)}&src=cashtag_click`,
+        indices: entityIndices(sym),
+      });
+    }
+    const media = Array.isArray(c.media) ? c.media : [];
+    for (const raw of media) {
+      const m = asRec(raw);
+      if (!m) continue;
+      push({
+        type: 'media',
+        text: asStr(m.display_url) || asStr(m.url) || '',
+        expandedUrl: asStr(m.expanded_url) || asStr(m.url),
+        indices: entityIndices(m),
+      });
+    }
+  }
+  return out;
+}
+
+function quotedResultOf(result: unknown): unknown {
+  const tw = tweetRecordOf(result);
+  if (!tw) return null;
+  const legacy = asRec(tw.legacy) || {};
+  return (
+    asRec(tw.quoted_status_result)?.result ??
+    asRec(tw.quoted_status)?.result ??
+    asRec(legacy.quoted_status_result)?.result ??
+    asRec(legacy.quoted_status)?.result ??
+    tw.quoted_status ??
+    null
+  );
+}
+
+function quotedTextOf(result: unknown): string | null {
+  const quoted = quotedResultOf(result);
+  const tw = tweetRecordOf(quoted);
+  if (!tw) return null;
+  const legacy = asRec(tw.legacy) || {};
+  const details = asRec(tw.details) || {};
+  const note = asRec(asRec(tw.note_tweet)?.note_tweet_results)?.result;
+  return (
+    asStr(asRec(note)?.text) ||
+    asStr(details.full_text) ||
+    asStr(legacy.full_text)
+  );
 }
 
 export function extractReplies(data: unknown, focalTweetId: string): ExtractedReplies {
@@ -849,12 +1107,23 @@ export function extractReplies(data: unknown, focalTweetId: string): ExtractedRe
     depthById.set(c.tweet.id, c.tweet.depth);
   }
   const focal = sawFocal ? collected[focalIndex] : null;
+  const focalMedia = focal ? focalMediaFromResult(focal.raw) : [];
   return {
     replies: replyEntries.map((c) => c.tweet),
     nextCursor,
     quotedPermalink: extractQuotedPermalink(data, focalTweetId),
     focalText: focal?.tweet.text || null,
-    focalVideoUrl: focal ? videoUrlFromResult(focal.raw) : null,
+    focalVideoUrl:
+      focalMedia.find((m) => m.type !== 'photo' && m.url)?.url ?? null,
+    focalMedia,
+    focalEntities: focal ? focalEntitiesFromResult(focal.raw) : [],
+    quotedMedia: focal
+      ? focalMediaFromResult(quotedResultOf(focal.raw))
+      : [],
+    quotedText: focal ? quotedTextOf(focal.raw) : null,
+    quotedEntities: focal
+      ? focalEntitiesFromResult(quotedResultOf(focal.raw))
+      : [],
     focalReplyCount:
       typeof focal?.tweet.replies === 'number' ? focal.tweet.replies : null,
     recognized: instructions !== null,
@@ -918,6 +1187,11 @@ function parseTweetDetailPayload(
     quotedPermalink: page.quotedPermalink,
     focalText: page.focalText,
     focalVideoUrl: page.focalVideoUrl,
+    focalMedia: page.focalMedia,
+    focalEntities: page.focalEntities,
+    quotedMedia: page.quotedMedia,
+    quotedText: page.quotedText,
+    quotedEntities: page.quotedEntities,
     focalReplyCount: page.focalReplyCount,
   };
 }
@@ -1066,6 +1340,11 @@ async function fetchTweetRepliesUncached(
           quotedPermalink: prev.quotedPermalink ?? page.quotedPermalink,
           focalText: prev.focalText ?? page.focalText,
           focalVideoUrl: prev.focalVideoUrl ?? page.focalVideoUrl,
+          focalMedia: prev.focalMedia ?? page.focalMedia,
+          focalEntities: prev.focalEntities ?? page.focalEntities,
+          quotedMedia: prev.quotedMedia ?? page.quotedMedia,
+          quotedText: prev.quotedText ?? page.quotedText,
+          quotedEntities: prev.quotedEntities ?? page.quotedEntities,
           focalReplyCount: prev.focalReplyCount ?? page.focalReplyCount,
         };
         repliesCache.set(tweetId, { page: merged, at: Date.now() });

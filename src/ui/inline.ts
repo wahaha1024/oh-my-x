@@ -1,6 +1,6 @@
 import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
-import { isTypingTarget, safeFilename, withMediaName } from '../core/utils';
+import { createBrowseHotkeyGuard, safeFilename, withMediaName } from '../core/utils';
 import { deletePost, getPost, putPost } from '../core/store';
 import { ARTICLE_SELECTOR, actionBarOf, articleTextOf, handleOf, isPostImage, isVideoPoster, isVideoTarget, statusLinkOf, tweetIdOf } from '../core/dom';
 import { downloadArticleMedia, mediaFromArticle } from '../features/download';
@@ -295,28 +295,66 @@ function inject(article: HTMLElement): void {
 /** 浏览快捷键：d 下载、s 截图，作用于最后悬停的推文。默认关闭。 */
 export function startHotkeys(): void {
   let last: HTMLElement | null = null;
+  let pointerX = -1;
+  let pointerY = -1;
+  const guard = createBrowseHotkeyGuard();
   document.addEventListener(
     'mouseover',
     (event) => {
+      pointerX = event.clientX;
+      pointerY = event.clientY;
       const article = (event.target as Element).closest?.(ARTICLE_SELECTOR);
-      if (article) last = article as HTMLElement;
+      // Hovering off every post expires the target: d/s must not
+      // act on a post the pointer left long ago (sidebar, header).
+      last = article ? (article as HTMLElement) : null;
     },
     true,
   );
+  // Scrolling moves posts under a stationary pointer without a
+  // mouseover. Expire only when the hovered post actually moved
+  // out from under the pointer: a scrollIntoView that brings the
+  // hovered post TO the pointer (or a small scroll that keeps it
+  // there) must not cancel the hover (comprehensive daily-keys).
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (!last || pointerX < 0) return;
+      try {
+        const rect = last.getBoundingClientRect();
+        if (
+          pointerX < rect.left || pointerX > rect.right ||
+          pointerY < rect.top || pointerY > rect.bottom
+        ) {
+          last = null;
+        }
+      } catch {
+        last = null;
+      }
+    },
+    { capture: true, passive: true },
+  );
+  // Pointer leaving the window entirely (mouseleave on the root
+  // element; per-element mouseleave would fire on every child).
+  document.documentElement?.addEventListener('mouseleave', () => {
+    last = null;
+  });
   document.addEventListener(
     'keydown',
     (event) => {
+      // Guard first, before the settings gate: it tracks X's
+      // g-prefix sequence even while hotkeys are toggled, and
+      // rejects modified/repeat/IME keys and blocked contexts
+      // (typing, compose, native modal/menu, our popup/lightbox/
+      // panel) so d/s never fire into those surfaces.
+      const action = guard.actionFor(event);
+      if (!action) return;
       const settings = getSettings();
       if (!settings.enabled || !settings.hotkeys) return;
-      if (event.repeat) return;
-      if (event.altKey || event.ctrlKey || event.metaKey || isTypingTarget(event.target)) return;
       if (!last || !last.isConnected) return;
-      if (document.querySelector('.omx-tweet-popup:not([hidden]), .omx-lightbox:not([hidden])')) return;
-      if (event.key === 'd') {
-        event.preventDefault();
+      event.preventDefault();
+      if (action === 'download') {
         void downloadWithToast(last);
-      } else if (event.key === 's') {
-        event.preventDefault();
+      } else {
         toast(t('action.capturing'));
         captureArticle(last)
           .then(() => toast(t('toast.saved')))
@@ -333,6 +371,15 @@ export function startHotkeys(): void {
 /** 长按图片 500ms 下载原图；灯箱开启时让位给灯箱点击。 */
 export function startLongPress(): void {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // The armed press: which image, which pointer, where it
+  // started. Only that pointer can cancel/fire it; a second
+  // finger, a right-click or a scroll-drag must not.
+  let armed: {
+    img: HTMLImageElement;
+    pointerId: number | undefined;
+    x: number;
+    y: number;
+  } | null = null;
   // After a long-press download fires, the release still produces
   // a click on the image, which used to also open the lightbox /
   // popup / X photo view on top of the download. Swallow exactly
@@ -359,11 +406,43 @@ export function startLongPress(): void {
       clearTimeout(timer);
       timer = null;
     }
+    armed = null;
   };
+  const isArmedPointer = (event: PointerEvent): boolean =>
+    !!armed &&
+    (armed.pointerId === undefined ||
+      event.pointerId === undefined ||
+      event.pointerId === armed.pointerId);
+  // Touch long-press also fires contextmenu (native image menu /
+  // X's copy-photo-link menu): while our press is armed, or just
+  // after it fired, that menu must not appear on top of the
+  // download. A mouse right-click never arms a press (button 2
+  // is rejected below), so its context menu passes untouched.
+  document.addEventListener(
+    'contextmenu',
+    (event) => {
+      const target = event.target as Element;
+      const img = armed?.img ?? (Date.now() <= suppressClickUntil ? suppressClickFor : null);
+      if (!img) return;
+      if (target !== img && !img.contains(target)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },
+    true,
+  );
   document.addEventListener(
     'pointerdown',
     (event) => {
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      // Primary pointer + primary button only. A second finger
+      // cancels an armed press instead of re-arming on whatever
+      // it touched; right/middle mouse never arms (context menu
+      // stays native). isPrimary is undefined on synthetic
+      // MouseEvents in tests; only explicit false is secondary.
+      if (event.isPrimary === false) {
+        clear();
+        return;
+      }
+      if (event.button !== 0) return;
       clear();
       const settings = getSettings();
       const s = settings.download;
@@ -372,8 +451,10 @@ export function startLongPress(): void {
       const img = (event.target as Element).closest?.('img') as HTMLImageElement | null;
       if (!img || !isPostImage(img) || isVideoPoster(img)) return;
       const url = withMediaName(img.src, 'orig');
+      armed = { img, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
       timer = setTimeout(() => {
         timer = null;
+        armed = null;
         suppressClickFor = img;
         suppressClickUntil = Date.now() + 1000;
         const a = document.createElement('a');
@@ -384,10 +465,31 @@ export function startLongPress(): void {
     },
     true,
   );
-  document.addEventListener('pointerup', clear, true);
-  document.addEventListener('pointercancel', clear, true);
-  // Scrolling while holding must not trigger the download.
-  document.addEventListener('pointermove', clear, true);
+  document.addEventListener(
+    'pointerup',
+    (event) => {
+      if (isArmedPointer(event)) clear();
+    },
+    true,
+  );
+  document.addEventListener(
+    'pointercancel',
+    (event) => {
+      if (isArmedPointer(event)) clear();
+    },
+    true,
+  );
+  // Scrolling while holding must not trigger the download, but
+  // ordinary finger jitter must not cancel it either: only a
+  // real drag (>10px from the press point) disarms.
+  document.addEventListener(
+    'pointermove',
+    (event) => {
+      if (!armed || !isArmedPointer(event)) return;
+      if (Math.hypot(event.clientX - armed.x, event.clientY - armed.y) > 10) clear();
+    },
+    true,
+  );
   document.addEventListener('wheel', clear, true);
 }
 

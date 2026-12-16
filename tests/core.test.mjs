@@ -199,3 +199,121 @@ test('page-world network hook: gate off => no clone/read/postMessage', async () 
   assert.equal(clones, 1, 'no further clones after gate off');
   assert.equal(payloads(), 2, 'no further payloads after gate off');
 });
+
+// --- 0.9.39 audit subset C: browse-hotkey guard + native-click ---
+import { JSDOM } from 'jsdom';
+import { createBrowseHotkeyGuard, isNativeInteractiveClick } from './.build/utils.mjs';
+
+function guardDom(bodyHtml) {
+  const dom = new JSDOM(`<!doctype html><body>${bodyHtml}</body>`, {
+    url: 'https://x.com/home',
+  });
+  globalThis.document = dom.window.document;
+  globalThis.Element = dom.window.Element;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.getComputedStyle = dom.window.getComputedStyle;
+  return dom.window;
+}
+const key = (target, k, extra = {}) => ({
+  key: k, target, altKey: false, ctrlKey: false, metaKey: false,
+  shiftKey: false, repeat: false, isComposing: false, ...extra,
+});
+
+test('hotkey guard: bare d/s fire, modified/repeat/IME/CapsLock do not', () => {
+  const w = guardDom('<main><div id="tl">timeline</div></main>');
+  const tl = w.document.getElementById('tl');
+  const g = createBrowseHotkeyGuard();
+  assert.equal(g.actionFor(key(tl, 'd')), 'download');
+  assert.equal(g.actionFor(key(tl, 's')), 'screenshot');
+  assert.equal(g.actionFor(key(tl, 'D', { shiftKey: true })), null, 'Shift+D');
+  assert.equal(g.actionFor(key(tl, 'D')), null, 'CapsLock D');
+  assert.equal(g.actionFor(key(tl, 'd', { ctrlKey: true })), null);
+  assert.equal(g.actionFor(key(tl, 's', { altKey: true })), null);
+  assert.equal(g.actionFor(key(tl, 'd', { repeat: true })), null);
+  assert.equal(g.actionFor(key(tl, 's', { isComposing: true })), null);
+  assert.equal(g.actionFor(key(tl, 'x')), null);
+});
+
+test('hotkey guard: g-prefix sequence is X\'s, not ours', () => {
+  const w = guardDom('<main><div id="tl">timeline</div></main>');
+  const tl = w.document.getElementById('tl');
+  const g = createBrowseHotkeyGuard();
+  assert.equal(g.actionFor(key(tl, 'g')), null);
+  assert.equal(g.actionFor(key(tl, 's')), null, 'g+s = X settings, no screenshot');
+  assert.equal(g.actionFor(key(tl, 's')), 'screenshot', 'sequence consumed');
+  assert.equal(g.actionFor(key(tl, 'g')), null);
+  assert.equal(g.actionFor(key(tl, 'd')), null, 'g+d swallowed');
+  // A non-d/s second key also ends the sequence.
+  assert.equal(g.actionFor(key(tl, 'g')), null);
+  assert.equal(g.actionFor(key(tl, 'h')), null);
+  assert.equal(g.actionFor(key(tl, 'd')), 'download');
+});
+
+test('hotkey guard: compose / dialog / menu / popup contexts block d/s', () => {
+  const w = guardDom(`<main>
+    <div class="composer"><div data-testid="tweetTextarea_0" contenteditable="true"></div>
+    <button id="emoji">emoji</button></div>
+    <div id="tl">timeline</div></main>`);
+  const doc = w.document;
+  const g = createBrowseHotkeyGuard();
+  const tl = doc.getElementById('tl');
+  assert.equal(g.actionFor(key(doc.querySelector('[data-testid="tweetTextarea_0"]'), 'd')), null, 'typing in composer');
+  assert.equal(g.actionFor(key(doc.getElementById('emoji'), 's')), null, 'composer toolbar focus');
+  // Visible native menu anywhere blocks, even with focus elsewhere.
+  const menu = doc.createElement('div');
+  menu.setAttribute('role', 'menu');
+  doc.body.appendChild(menu);
+  assert.equal(g.actionFor(key(tl, 'd')), null, 'caret menu open');
+  menu.remove();
+  const dialog = doc.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  doc.body.appendChild(dialog);
+  assert.equal(g.actionFor(key(tl, 's')), null, 'compose dialog open');
+  dialog.remove();
+  const popup = doc.createElement('div');
+  popup.className = 'omx-tweet-popup';
+  doc.body.appendChild(popup);
+  assert.equal(g.actionFor(key(tl, 'd')), null, 'our popup open');
+  popup.hidden = true;
+  assert.equal(g.actionFor(key(tl, 'd')), 'download', 'popup hidden: fires again');
+  // g typed in compose must not arm a sequence for the timeline.
+  assert.equal(g.actionFor(key(doc.getElementById('emoji'), 'g')), null);
+  assert.equal(g.actionFor(key(tl, 's')), 'screenshot');
+});
+
+test('isNativeInteractiveClick: slider/menu/tab/switch/card regions native, body/gap popup', () => {
+  const w = guardDom(`<div role="article"><article role="none" id="post">
+    <div><a href="/alice"><span>Alice</span></a>
+    <a href="/alice/status/111"><time>1h</time></a></div>
+    <div data-testid="tweetText" id="body">hello world</div>
+    <div class="player"><video></video>
+      <div class="seek-track" id="track"><div role="slider" id="thumb"></div></div>
+    </div>
+    <div role="menu"><div role="menuitem" id="mi">item</div></div>
+    <div role="tab" id="tab">tab</div>
+    <div role="switch" id="sw"></div>
+    <div class="linkcard">
+      <img src="https://pbs.twimg.com/card_img/9.jpg">
+      <div id="card-title">Card title text</div>
+    </div>
+    <div class="articlecard">
+      <div data-testid="article-cover-image"></div>
+      <div id="article-title">Article title</div>
+    </div>
+    <div role="group" id="bar"><button class="x-engagement-button">like</button><span id="gap"></span></div>
+    <button data-omx-skip-capture="1" id="ours">dl</button>
+  </article></div>`);
+  const doc = w.document;
+  const post = doc.getElementById('post');
+  const native = (id) => isNativeInteractiveClick(doc.getElementById(id), post);
+  assert.equal(native('thumb'), true, 'slider thumb');
+  assert.equal(native('track'), true, 'seek track (no role on target)');
+  assert.equal(native('mi'), true, 'menuitem');
+  assert.equal(native('tab'), true, 'tab');
+  assert.equal(native('sw'), true, 'switch');
+  assert.equal(native('card-title'), true, 'link-card title region');
+  assert.equal(native('article-title'), true, 'article-card region');
+  assert.equal(native('ours'), true, 'skip-capture');
+  assert.equal(native('body'), false, 'post body opens popup');
+  assert.equal(native('gap'), false, 'engagement gap opens popup');
+});

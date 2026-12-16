@@ -47,7 +47,7 @@
  * and each photo inside gets object-fit: contain.
  */
 
-import { POST_TEXT_SELECTOR, isVideoPoster, postElements, postImagesOf } from '../core/dom';
+import { POST_TEXT_SELECTOR, isOwnPostNode, isPotentialScrollX, isVideoPoster, postElements, postImagesOf } from '../core/dom';
 
 const OLD_FRAME_SELECTOR =
   ':is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"])';
@@ -85,9 +85,47 @@ const ARTICLE_COVER_SELECTOR = [
 
 function isOverflowHidden(el: HTMLElement): boolean {
   if (el.classList.contains('overflow-hidden')) return true;
+  if (el.style.overflow === 'hidden' || el.style.overflowY === 'hidden') return true;
+  // Our own multi-photo CSS forces overflow-y:hidden (and used to
+  // force overflow:hidden): reading computed overflow back on an
+  // element we already tagged would make classification depend
+  // on its own previous verdict and self-lock (audit #1). Only
+  // native class/inline signals count for tagged elements.
+  if (el.classList.contains(MULTI_CLASS) || el.classList.contains(SCROLL_X_CLASS)) return false;
   try {
     const cs = getComputedStyle(el);
     return cs.overflow === 'hidden' || cs.overflowY === 'hidden';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Is this tagged element a (potential) horizontal scroller that
+ * must never be clipped? Native signals via isPotentialScrollX
+ * (snap type / overflow classes / inline style — none of which
+ * our stylesheet overrides), plus geometry: content wider than
+ * the box with at least two media-bearing slide children, or a
+ * live scrollLeft. Geometry alone on a one-child clipper (the
+ * absolute layer around a carousel track) does NOT qualify:
+ * that layer is a clipper, the track/scroller inside it pages.
+ * Deliberately no computed-overflowX read on multi-tagged
+ * elements, so re-classification is idempotent: a carousel
+ * first seen before its slides laid out (scrollWidth still
+ * fitting) gains the tag once geometry appears, and never loses
+ * it to our own overflow override in between.
+ */
+function isScrollXElement(el: HTMLElement): boolean {
+  if (isPotentialScrollX(el)) return true;
+  try {
+    if (el.scrollWidth <= el.clientWidth + 4) return false;
+    if (el.scrollLeft > 0) return true;
+    let slideChildren = 0;
+    for (const child of Array.from(el.children)) {
+      if (child.querySelector('img, video')) slideChildren++;
+      if (slideChildren >= 2) return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -291,20 +329,35 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
     for (const article of onlyArticles ?? postElements()) {
       try {
         const images = postImagesOf(article);
-        const multi = images.length > 1;
+        // Mixed media counts as multi: a video+photo carousel
+        // narrowed like a single photo breaks its slide cells
+        // exactly like a photo grid. Own-post media only (a
+        // quoted post's video must not widen the outer frame);
+        // poster+video are one medium, hence max(videos, posters).
+        const ownVideos = Array.from(
+          article.querySelectorAll<HTMLVideoElement>('video'),
+        ).filter((v) => isOwnPostNode(article, v));
+        const ownPosters = Array.from(
+          article.querySelectorAll<HTMLImageElement>('img'),
+        ).filter((img) => isVideoPoster(img) && isOwnPostNode(article, img));
+        const mediaCount =
+          images.length + Math.max(ownVideos.length, ownPosters.length);
+        const multi = mediaCount > 1;
         for (const img of images) {
           // Old-DOM tweetPhoto geometry is verified as-is; only
           // new-DOM media extends to the outer aspect shell.
           markChain(img, article, multi, !img.closest(PHOTO_SELECTOR));
         }
         for (const video of article.querySelectorAll<HTMLVideoElement>('video')) {
-          markChain(video, article, false);
+          markChain(video, article, multi && isOwnPostNode(article, video));
         }
         // Lazy posters: no <video> exists until play, so classify
         // the poster shell up front or it renders as a full-column
         // light frame and only rescales after the click.
         for (const img of article.querySelectorAll<HTMLImageElement>('img')) {
-          if (isVideoPoster(img)) markChain(img, article, false);
+          if (isVideoPoster(img)) {
+            markChain(img, article, multi && isOwnPostNode(article, img));
+          }
         }
         // Link-card thumbnails and article covers: single-media
         // cards whose cover shell reserves the blank height. The
@@ -358,9 +411,15 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
         if (!shells.has(el)) el.classList.remove(SHELL_CLASS);
         if (!frames.has(el)) {
           el.classList.remove(INLINE_CLASS);
-          el.classList.remove(SCROLL_X_CLASS);
           el.style.removeProperty('--omx-frame-w');
           el.style.removeProperty('--omx-frame-ratio');
+        }
+        // Scroll-x lives on whichever ancestor actually scrolls
+        // (frame, shell or inner cap/track), so it is only stale
+        // when the element left the whole tagged chain; the
+        // re-tagging pass below toggles it for every chain member.
+        if (!frames.has(el) && !caps.has(el) && !shells.has(el)) {
+          el.classList.remove(SCROLL_X_CLASS);
         }
       } catch {
         /* best effort per element */
@@ -391,13 +450,14 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
           frame.style.removeProperty('--omx-frame-ratio');
         }
         // Frame is itself the horizontal snap scroller: tag it so
-        // the multi-photo overflow clip does not kill paging.
-        let scrollX = false;
-        try {
-          const ox = getComputedStyle(frame).overflowX;
-          scrollX = (ox === 'auto' || ox === 'scroll') && frame.scrollWidth > frame.clientWidth + 4;
-        } catch { /* class signals only */ }
-        frame.classList.toggle(SCROLL_X_CLASS, scrollX);
+        // the multi-photo rules keep it scrollable. Detection
+        // must not read computed overflowX here: once MULTI_CLASS
+        // lands our own CSS owns that property, and the old read
+        // self-locked scroll-x off forever (audit #1). Native
+        // signals + geometry only, and no scrollWidth gate on
+        // the signal path, so a not-yet-laid-out carousel keeps
+        // its identity across re-classification (idempotent).
+        frame.classList.toggle(SCROLL_X_CLASS, isMulti && isScrollXElement(frame));
         if (isMulti && !frame.classList.contains(MULTI_CLASS)) {
           frame.classList.add(MULTI_CLASS);
         } else if (!isMulti && frame.classList.contains(MULTI_CLASS)) {
@@ -405,6 +465,27 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
         }
       } catch {
         /* best effort per frame */
+      }
+    }
+    // Ancestor chain: the scroller is often not the frame but a
+    // shell/cap inside it (track inside the absolute layer, or
+    // the absolute layer itself). Tag every chain member that is
+    // a potential scroller so the CSS never clips it, whichever
+    // level X put the scroll container at. Single-media chains
+    // are excluded via the frame multi verdict: a lone video's
+    // wrapper must not gain overflow-x:auto.
+    const multiFrames = new Set(
+      Array.from(frames).filter(([, m]) => m).map(([f]) => f),
+    );
+    for (const el of new Set([...caps, ...shells])) {
+      try {
+        if (frames.has(el)) continue; // handled with its verdict above
+        const inMulti = Array.from(multiFrames).some(
+          (f) => f.contains(el) || el.contains(f),
+        );
+        el.classList.toggle(SCROLL_X_CLASS, inMulti && isScrollXElement(el));
+      } catch {
+        /* best effort per element */
       }
     }
   } catch {

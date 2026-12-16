@@ -1,10 +1,12 @@
 import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
-import { formatRelativeTime } from '../core/utils';
-import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, handleOf, isPostImage, isVideoTarget, scrollCarousel, statusLinkOf, tweetIdOf } from '../core/dom';
+import { formatRelativeTime, isNativeInteractiveClick } from '../core/utils';
+import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselDotAt, carouselDotsOf, handleOf, isPostImage, isVideoTarget, scrollCarousel, scrollCarouselTo, statusLinkOf, tweetIdOf } from '../core/dom';
 import {
   clearRepliesCache,
   fetchTweetReplies,
+  type FocalEntity,
+  type FocalMedia,
   type ReplyTweet,
 } from '../features/tweetReplies';
 
@@ -45,6 +47,11 @@ interface PopupCtx {
   clone: Element | null;
   focalText: string | null;
   focalVideoUrl: string | null;
+  focalMedia: FocalMedia[];
+  focalEntities: FocalEntity[];
+  quotedMedia: FocalMedia[];
+  quotedText: string | null;
+  quotedEntities: FocalEntity[];
   quotedPermalink: string | null;
   restoreFocus: Element | null;
   /** Bumped per reclone watch so a stale watch stops polling. */
@@ -68,6 +75,73 @@ function clearPendingTimer(): void {
   }
 }
 
+// Background scroll lock while the popup is open: wheel/touch at
+// the tpBody boundary (or on the overlay) must not scroll the
+// timeline behind the modal, and X's own scroll handlers must not
+// see those gestures — handled by the overlay wheel/touch handlers
+// and the popup keydown handler. This lock only adds
+// overscroll-behavior containment. It must NOT set
+// overflow:hidden on html/body: in Firefox that resets the page
+// scroll to the top, X's virtual list unmounts the original post,
+// and every clone control forwarding (caret menu, like, ALT...)
+// falls back to opening a new tab (real X phaseAA, 0.9.39).
+// Saved inline styles are restored verbatim on close.
+let savedScrollLock: {
+  htmlOverscroll: string;
+  bodyOverscroll: string;
+} | null = null;
+
+function lockBackgroundScroll(): void {
+  if (savedScrollLock || !document.body) return;
+  const html = document.documentElement;
+  const body = document.body;
+  savedScrollLock = {
+    htmlOverscroll: html.style.overscrollBehavior,
+    bodyOverscroll: body.style.overscrollBehavior,
+  };
+  html.style.overscrollBehavior = 'contain';
+  body.style.overscrollBehavior = 'contain';
+}
+
+function unlockBackgroundScroll(): void {
+  if (!savedScrollLock || !document.body) {
+    savedScrollLock = null;
+    return;
+  }
+  const html = document.documentElement;
+  const body = document.body;
+  html.style.overscrollBehavior = savedScrollLock.htmlOverscroll;
+  body.style.overscrollBehavior = savedScrollLock.bodyOverscroll;
+  savedScrollLock = null;
+}
+
+function isTypingInPopup(target: EventTarget | null): boolean {
+  if (!(target instanceof Element) || !tpModal?.contains(target)) return false;
+  const el = target.closest(
+    'input, textarea, select, [contenteditable="true"], [contenteditable=""], ' +
+      '[role="textbox"], [role="combobox"], [role="searchbox"]',
+  );
+  return !!el && tpModal.contains(el);
+}
+
+// Controls whose native keyboard behaviour must survive inside the
+// popup (button Space/Enter activation, video seek/volume, slider
+// and radio arrows): their keys are shielded from X's document
+// handlers but never preventDefaulted.
+function isNativeKeyTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element) || !tpModal?.contains(target)) return false;
+  return !!target.closest(
+    'button, a[href], video, input, textarea, select, [contenteditable="true"], ' +
+      '[role="button"], [role="link"], [role="radio"], [role="slider"], ' +
+      '[role="spinbutton"], [role="tab"], [role="menuitem"], [role="option"]',
+  );
+}
+
+const POPUP_SCROLL_KEYS = new Set([
+  'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight',
+  'PageDown', 'PageUp', 'Home', 'End', ' ',
+]);
+
 // Registered once at init (startTweetPopup), NOT lazily in
 // ensureTweetPopup: the first real click waits out the 250ms
 // double-click window before openTweetPopup ever runs, and Esc
@@ -76,30 +150,65 @@ function clearPendingTimer(): void {
 // the lightbox's lazily-registered keydown handler, so when the
 // lightbox is open above the popup we reliably see it open, leave
 // Esc to it, and only the lightbox closes (never both).
+//
+// While open the popup is modal for the keyboard too: X's native
+// single-key shortcuts (l like, r reply, n compose, / search,
+// j/k navigate, g… sequences, b/m/s/t/… ) must not act on the
+// timeline behind it. Every unmodified printable key is swallowed
+// unless the user is typing in a popup field; scroll keys scroll
+// tpBody instead of the background. Browser/OS combos
+// (Ctrl/Cmd/Alt+…) and function keys pass through untouched.
 let popupKeydownInstalled = false;
 function installPopupKeydown(): void {
   if (popupKeydownInstalled) return;
   popupKeydownInstalled = true;
-  document.addEventListener(
-    'keydown',
-    (event) => {
-      const popupOpen = !!tpOverlay && !tpOverlay.hidden;
-      if (event.key === 'Escape') {
-        // Esc during the dblclick/expand delay cancels the pending
-        // open; Esc while open closes. Either way it is swallowed
-        // so X (or a later-registered page handler) does not also
-        // act on it — unless a layer above the popup owns Esc: the
-        // lightbox, or our own overflow menu.
-        if (!popupOpen && pendingTimer === null) return;
-        if (document.querySelector('.omx-lightbox:not([hidden])')) return;
-        if (document.querySelector('.omx-inline-menu')) return;
-        event.preventDefault();
+  const handler = (event: KeyboardEvent): void => {
+    const popupOpen = !!tpOverlay && !tpOverlay.hidden;
+    if (event.key === 'Escape') {
+      // Esc during the dblclick/expand delay cancels the pending
+      // open; Esc while open closes. Either way it is swallowed
+      // so X (or a later-registered page handler) does not also
+      // act on it — unless a layer above the popup owns Esc: the
+      // lightbox, or our own overflow menu.
+      if (!popupOpen && pendingTimer === null) return;
+      if (document.querySelector('.omx-lightbox:not([hidden])')) return;
+      if (document.querySelector('.omx-inline-menu')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      closeTweetPopup();
+      return;
+    }
+    if (!popupOpen || !tpModal) return;
+    // A layer above the popup owns the keyboard while it is open.
+    if (document.querySelector('.omx-lightbox:not([hidden])')) return;
+    if (document.querySelector('.omx-inline-menu')) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (/^F\d{1,2}$/.test(event.key)) return;
+
+    if (event.type !== 'keydown') {
+      // keyup/keypress: shield X shortcut keys from page handlers
+      // without breaking native activation (Space/Enter keyup on a
+      // focused popup button/link/video must still fire).
+      if (isTypingInPopup(event.target)) {
         event.stopPropagation();
         event.stopImmediatePropagation();
-        closeTweetPopup();
         return;
       }
-      if (event.key !== 'Tab' || !popupOpen || !tpModal) return;
+      if (event.key.length === 1 || POPUP_SCROLL_KEYS.has(event.key)) {
+        const nativeActivation =
+          (event.key === ' ' || event.key === 'Enter') &&
+          isNativeKeyTarget(event.target);
+        if (!nativeActivation && event.type === 'keypress') {
+          event.preventDefault();
+        }
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+      }
+      return;
+    }
+
+    if (event.key === 'Tab') {
       // Focus trap: keep Tab cycling inside the modal.
       const focusables = Array.from(
         tpModal.querySelectorAll<HTMLElement>(
@@ -115,23 +224,94 @@ function installPopupKeydown(): void {
         }
         return true;
       });
-      if (focusables.length === 0) return;
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        return;
+      }
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       const active = document.activeElement;
       const inside = active instanceof Element && tpModal.contains(active);
       if (event.shiftKey && (!inside || active === first)) {
         event.preventDefault();
-        event.stopPropagation();
         last.focus({ preventScroll: true });
       } else if (!event.shiftKey && (!inside || active === last)) {
         event.preventDefault();
-        event.stopPropagation();
         first.focus({ preventScroll: true });
       }
-    },
-    true,
-  );
+      return;
+    }
+
+    // Typing in a popup field: keys belong to the field, shielded
+    // from X's document-level shortcut handler.
+    if (isTypingInPopup(event.target)) {
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      return;
+    }
+    // Native control keys (Space/Enter/arrows on a focused popup
+    // button, link, video, slider, radio): shield, do not prevent.
+    if (
+      isNativeKeyTarget(event.target) &&
+      (POPUP_SCROLL_KEYS.has(event.key) || event.key === 'Enter')
+    ) {
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      return;
+    }
+    // Scroll keys scroll the popup body (or a horizontal carousel
+    // under the target), never the background timeline.
+    if (POPUP_SCROLL_KEYS.has(event.key) && tpBody) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      const page = Math.max(120, tpBody.clientHeight * 0.9);
+      if (event.key === 'ArrowDown') tpBody.scrollTop += 48;
+      else if (event.key === 'ArrowUp') tpBody.scrollTop -= 48;
+      else if (event.key === 'PageDown' || (event.key === ' ' && !event.shiftKey)) {
+        tpBody.scrollTop += page;
+      } else if (event.key === 'PageUp' || (event.key === ' ' && event.shiftKey)) {
+        tpBody.scrollTop -= page;
+      } else if (event.key === 'Home') tpBody.scrollTop = 0;
+      else if (event.key === 'End') tpBody.scrollTop = tpBody.scrollHeight;
+      else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        const dir = event.key === 'ArrowRight' ? 1 : -1;
+        let node =
+          event.target instanceof Element ? event.target : null;
+        let scrolled = false;
+        while (node && node !== tpBody) {
+          const el = node as HTMLElement;
+          if (el.scrollWidth > el.clientWidth + 4) {
+            el.scrollLeft += dir * Math.max(120, el.clientWidth * 0.8);
+            scrolled = true;
+            break;
+          }
+          node = node.parentElement;
+        }
+        if (!scrolled) tpBody.scrollLeft += dir * 120;
+      }
+      return;
+    }
+    // Every other unmodified printable key is an X shortcut
+    // candidate (l/r/n///j/k/g/b/m/s/t/./?/…): swallow it whole.
+    if (event.key.length === 1) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      return;
+    }
+    // Remaining named keys (Insert, Delete outside fields, media
+    // keys, …): keep them from the background page.
+    if (!isNativeKeyTarget(event.target)) {
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    }
+  };
+  document.addEventListener('keydown', handler, true);
+  document.addEventListener('keyup', handler, true);
+  document.addEventListener('keypress', handler, true);
 }
 
 function ensureTweetPopup(): void {
@@ -139,6 +319,7 @@ function ensureTweetPopup(): void {
   tpOverlay = document.createElement('div');
   tpOverlay.className = 'omx-tweet-popup';
   tpOverlay.hidden = true;
+  tpOverlay.style.overscrollBehavior = 'contain';
   tpModal = document.createElement('div');
   tpModal.className = 'omx-tp-modal';
   tpModal.setAttribute('role', 'dialog');
@@ -159,6 +340,9 @@ function ensureTweetPopup(): void {
   head.append(tpTitle, closeBtn);
   tpBody = document.createElement('div');
   tpBody.className = 'omx-tp-body';
+  // Inline (styles.ts is not the only place this must hold): scroll
+  // chaining out of the popup body into the timeline is refused.
+  tpBody.style.overscrollBehavior = 'contain';
   const foot = document.createElement('div');
   foot.className = 'omx-tp-foot';
   tpOpenBtn = document.createElement('a');
@@ -178,6 +362,88 @@ function ensureTweetPopup(): void {
   tpOverlay.addEventListener('click', (event) => {
     if (event.target === tpOverlay) closeTweetPopup();
   });
+  // Wheel/touch scroll lock: gestures on the overlay/head/foot, or
+  // at the tpBody scroll boundary, are refused instead of chaining
+  // into the background timeline. Horizontal wheel over a carousel
+  // that can still move that way is left to the carousel.
+  const canScrollBody = (deltaY: number): boolean => {
+    if (!tpBody) return false;
+    if (deltaY < 0) return tpBody.scrollTop > 0;
+    if (deltaY > 0) {
+      return tpBody.scrollTop + tpBody.clientHeight < tpBody.scrollHeight - 1;
+    }
+    return false;
+  };
+  tpOverlay.addEventListener(
+    'wheel',
+    (event) => {
+      event.stopPropagation();
+      const target = event.target;
+      const inBody =
+        target instanceof Element && !!tpBody?.contains(target);
+      if (!inBody) {
+        event.preventDefault();
+        return;
+      }
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY) && event.deltaX !== 0) {
+        let node: Element | null = target as Element;
+        while (node && node !== tpBody) {
+          const el = node as HTMLElement;
+          if (el.scrollWidth > el.clientWidth + 4) {
+            const canMove =
+              event.deltaX < 0
+                ? el.scrollLeft > 0
+                : el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+            if (canMove) return;
+            break;
+          }
+          node = node.parentElement;
+        }
+        // No horizontal room: do not chain to the background.
+        event.preventDefault();
+        return;
+      }
+      if (!canScrollBody(event.deltaY)) event.preventDefault();
+    },
+    { capture: true, passive: false },
+  );
+  let touchStartY: number | null = null;
+  tpOverlay.addEventListener(
+    'touchstart',
+    (event) => {
+      touchStartY = event.touches[0]?.clientY ?? null;
+    },
+    { capture: true, passive: true },
+  );
+  tpOverlay.addEventListener(
+    'touchmove',
+    (event) => {
+      event.stopPropagation();
+      const target = event.target;
+      const inBody =
+        target instanceof Element && !!tpBody?.contains(target);
+      if (!inBody || touchStartY === null) {
+        event.preventDefault();
+        return;
+      }
+      const y = event.touches[0]?.clientY;
+      if (typeof y !== 'number') return;
+      // Finger moving up scrolls content down (deltaY > 0).
+      if (!canScrollBody(touchStartY - y)) event.preventDefault();
+    },
+    { capture: true, passive: false },
+  );
+  // Drag-select guard state for the click handler below: a press
+  // that travelled is a text selection, not a quote/reply click.
+  let overlayPointerDown: { x: number; y: number } | null = null;
+  tpOverlay.addEventListener(
+    'pointerdown',
+    (event) => {
+      overlayPointerDown = { x: event.clientX, y: event.clientY };
+    },
+    true,
+  );
+
   // Carousel arrows in the clone: page on pointerup, not click.
   // Real X (Camoucat, phaseW3 trace) delivered pointerdown+up on
   // the wired arrow but NO click event at all, so every click
@@ -195,17 +461,39 @@ function ensureTweetPopup(): void {
       const target = event.target;
       if (!(target instanceof Element)) return;
       const arrowBtn = target.closest<HTMLElement>('button, [role="button"]');
-      if (!arrowBtn) return;
-      const root = arrowBtn.closest(ARTICLE_SELECTOR);
-      const arrow = root
-        ? carouselArrowsOf(root).find((a) => a.el === arrowBtn)
-        : undefined;
-      if (!root || !arrow) return;
+      const root =
+        arrowBtn?.closest(ARTICLE_SELECTOR) ??
+        target.closest(ARTICLE_SELECTOR);
+      const arrow =
+        root && arrowBtn
+          ? carouselArrowsOf(root).find((a) => a.el === arrowBtn)
+          : undefined;
+      if (root && arrow && arrowBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        carouselPointerBtn = arrowBtn;
+        carouselPointerUntil = Date.now() + 700;
+        scrollCarousel(root, arrow.dir);
+        return;
+      }
+      // Carousel dots: pointer-events:none at rest, so the press
+      // lands on the media under the dot — geometry-hit-test.
+      // A travelled press is a drag-select / swipe, not a dot tap.
+      if (!root) return;
+      const travelled =
+        overlayPointerDown !== null &&
+        Math.hypot(
+          event.clientX - overlayPointerDown.x,
+          event.clientY - overlayPointerDown.y,
+        ) > 8;
+      if (travelled) return;
+      const dot = carouselDotAt(root, event.clientX, event.clientY);
+      if (!dot) return;
       event.preventDefault();
       event.stopPropagation();
-      carouselPointerBtn = arrowBtn;
+      carouselPointerBtn = dot.el;
       carouselPointerUntil = Date.now() + 700;
-      scrollCarousel(root, arrow.dir);
+      scrollCarouselTo(root, dot.index);
     },
     true,
   );
@@ -231,6 +519,49 @@ function ensureTweetPopup(): void {
     (event) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
+      // Drag-select guard: selecting text inside a quoted card,
+      // article card or reply row must not navigate on mouseup.
+      // Both signals are checked — a live non-collapsed selection
+      // intersecting the click target, and press travel distance
+      // (the selection may already have collapsed by click time).
+      const inNavigableCard = !!target.closest(
+        '[data-omx-quote-url], [data-omx-article-url], .omx-tp-comment',
+      );
+      if (inNavigableCard) {
+        const travelled =
+          overlayPointerDown !== null &&
+          Math.hypot(
+            event.clientX - overlayPointerDown.x,
+            event.clientY - overlayPointerDown.y,
+          ) > 8;
+        let selecting: boolean = false;
+        try {
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed && sel.toString().trim()) {
+            selecting = !!(
+              (sel.anchorNode !== null &&
+                tpOverlay?.contains(sel.anchorNode)) ||
+              (sel.focusNode !== null && tpOverlay?.contains(sel.focusNode))
+            );
+            if (selecting && sel.rangeCount > 0) {
+              try {
+                selecting = sel.getRangeAt(0).intersectsNode(target);
+              } catch {
+                /* keep the anchor/focus verdict */
+              }
+            }
+          }
+        } catch {
+          /* selection API unavailable: travel distance still guards */
+        }
+        if (travelled || selecting) {
+          overlayPointerDown = null;
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+      }
+      overlayPointerDown = null;
       // Click trailing a pointerup-paged carousel arrow: swallow
       // it so the carousel does not page twice.
       if (
@@ -261,6 +592,33 @@ function ensureTweetPopup(): void {
           event.preventDefault();
           event.stopPropagation();
           scrollCarousel(root, arrow.dir);
+          return;
+        }
+      }
+      // Carousel dots (keyboard/synthetic click, or a click whose
+      // target is the media under a pointer-events:none dot):
+      // geometry-hit-test before anchor/card handling so the dot
+      // press pages instead of opening the lightbox. The trailing
+      // click after a pointerup-paged dot is swallowed above via
+      // carouselPointerBtn when its target is the dot itself; a
+      // media-target trailing click is caught here by the same
+      // suppression window.
+      {
+        const root = target.closest(ARTICLE_SELECTOR);
+        const dot = root
+          ? carouselDotAt(root, event.clientX, event.clientY)
+          : null;
+        if (root && dot) {
+          if (
+            carouselPointerBtn === dot.el &&
+            Date.now() < carouselPointerUntil
+          ) {
+            carouselPointerBtn = null;
+          } else {
+            scrollCarouselTo(root, dot.index);
+          }
+          event.preventDefault();
+          event.stopPropagation();
           return;
         }
       }
@@ -322,6 +680,11 @@ function openTweetPopup(article: Element): void {
     clone: null,
     focalText: null,
     focalVideoUrl: null,
+    focalMedia: [],
+    focalEntities: [],
+    quotedMedia: [],
+    quotedText: null,
+    quotedEntities: [],
     quotedPermalink: null,
     restoreFocus:
       document.activeElement instanceof Element ? document.activeElement : null,
@@ -368,6 +731,7 @@ function openTweetPopup(article: Element): void {
     ctx.clone = clone;
     attachComments(ctx, tpBody);
     tpOverlay.hidden = false;
+    lockBackgroundScroll();
     // tpBody is reused across popups; without this the new popup
     // opens at the previous popup's scroll position with the
     // author/body offscreen (live 2026-12-15, 5/7 popups).
@@ -504,10 +868,15 @@ function attachComments(ctx: PopupCtx, body: HTMLElement): void {
         if (!isCurrent(ctx)) return;
         ctx.focalText = page.focalText;
         ctx.focalVideoUrl = page.focalVideoUrl;
+        ctx.focalMedia = page.focalMedia ?? [];
+        ctx.focalEntities = page.focalEntities ?? [];
+        ctx.quotedMedia = page.quotedMedia ?? [];
+        ctx.quotedText = page.quotedText ?? null;
+        ctx.quotedEntities = page.quotedEntities ?? [];
         ctx.quotedPermalink = page.quotedPermalink;
         if (ctx.clone) {
           updatePendingCardUrls(ctx.clone, page.quotedPermalink);
-          applyFocalContent(ctx.clone, page.focalText, page.focalVideoUrl);
+          applyFocalContent(ctx.clone, page.focalText, page.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities);
         }
         note.remove();
         cursor = page.nextCursor;
@@ -651,6 +1020,71 @@ function videoOverlayBranch(video: HTMLVideoElement, clone: Element): HTMLElemen
   return branch;
 }
 
+
+// --- Clone media identity / GIF handling -------------------------
+// A cloned <video> is matched to its TweetDetail media item by
+// poster identity (the thumb id in the poster URL / media key),
+// never by "first video in the clone": a quoted post's video or a
+// second focal video must not receive the first video's mp4.
+function mediaKeyFromUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const m = url.match(
+    /(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb|media|card_img)\/([^/?#]+)/,
+  );
+  if (m) return m[1].replace(/\.[a-z0-9]+$/i, '');
+  const v = url.match(/\/video\/([^/?#]+)/);
+  return v ? v[1] : null;
+}
+
+function isGifVideo(video: HTMLVideoElement): boolean {
+  if (video.dataset.omxMediaKind === 'animated_gif') return true;
+  const poster = video.getAttribute('poster') || video.poster || '';
+  if (/tweet_video_thumb\//.test(poster)) return true;
+  const label = `${video.getAttribute('aria-label') || ''} ${video.title || ''}`;
+  if (/\bGIF\b/i.test(label)) return true;
+  // X renders GIFs as muted looping autoplaying <video> with no
+  // controls; a regular video is never loop+muted+autoplay at once.
+  return video.loop && video.muted && video.hasAttribute('autoplay');
+}
+
+function playCloneVideo(video: HTMLVideoElement): void {
+  try {
+    const played = video.play() as unknown as Promise<void> | undefined;
+    if (played && typeof played.catch === 'function') {
+      played.catch(() => {});
+    }
+  } catch {
+    /* jsdom / autoplay policy: poster + click-to-play remain */
+  }
+}
+
+// GIFs keep X's behaviour in the popup: muted, looping, inline,
+// autoplaying, no native controls. Regular videos get native
+// controls and never autoplay.
+function applyVideoKind(
+  video: HTMLVideoElement,
+  kind: 'video' | 'animated_gif',
+): void {
+  video.dataset.omxMediaKind = kind;
+  if (kind === 'animated_gif') {
+    video.loop = true;
+    video.muted = true;
+    video.setAttribute('muted', '');
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.autoplay = true;
+    video.setAttribute('autoplay', '');
+    video.controls = false;
+    video.preload = 'auto';
+    if (video.src) playCloneVideo(video);
+  } else {
+    video.removeAttribute('autoplay');
+    video.autoplay = false;
+    video.controls = true;
+    video.preload = 'metadata';
+  }
+}
+
 // Popup media caps: the clone inherits timeline frames sized for
 // the widened centre column, so at 66.7vw a 679px-natural photo
 // rendered 852px (upscaled, filling the first screen, live
@@ -675,16 +1109,21 @@ function prepareCloneMedia(clone: Element): void {
     }
   });
   // Cloned <video> carries a dead blob: MSE source. Drop it (poster
-  // shows), enable native controls; applyFocalContent swaps in the
-  // direct mp4 once TweetDetail answers.
+  // shows); applyFocalContent swaps in each video's own direct mp4
+  // once TweetDetail answers. GIFs keep autoplay/loop/muted so they
+  // animate in the popup exactly as on the timeline.
   clone.querySelectorAll<HTMLVideoElement>('video').forEach((video) => {
-    video.removeAttribute('autoplay');
-    video.controls = true;
-    video.preload = 'metadata';
+    const gif = isGifVideo(video);
+    const posterKey = mediaKeyFromUrl(
+      video.getAttribute('poster') || video.poster,
+    );
+    if (posterKey) video.dataset.omxPosterKey = posterKey;
+    applyVideoKind(video, gif ? 'animated_gif' : 'video');
     if ((video.src || '').startsWith('blob:')) video.removeAttribute('src');
     video.querySelectorAll('source').forEach((src) => {
       if ((src.src || '').startsWith('blob:')) src.remove();
     });
+    if (gif && video.src) playCloneVideo(video);
     // X's cloned overlay layers cover the video + native controls
     // (CSS makes them click-through); a click on the video body
     // itself toggles playback, clicks on the controls bar are left
@@ -696,11 +1135,18 @@ function prepareCloneMedia(clone: Element): void {
     // column): header, text, links, action bar and sibling media
     // are never touched — the old frame.parentElement walk set
     // pointer-events:none on the whole post when the frame's
-    // parent was the content root.
+    // parent was the content root. Special clone controls inside
+    // the branch (sensitive reveal, ALT badge, Space/community
+    // note) are exempt and forced clickable: they are wired in
+    // wireCloneControls and must not be click-through.
     const branch = videoOverlayBranch(video, clone);
     if (branch) {
       branch.querySelectorAll<HTMLElement>('*').forEach((el) => {
         if (el === video || el.contains(video)) return;
+        if (isSpecialCloneControl(el)) {
+          el.style.setProperty('pointer-events', 'auto', 'important');
+          return;
+        }
         // Sibling media inside a shared frame stays clickable:
         // another video's subtree, post photos and their wrappers.
         if (el.querySelector('video')) return;
@@ -721,11 +1167,24 @@ function prepareCloneMedia(clone: Element): void {
       });
     }
     video.addEventListener('click', (event) => {
+      const isGif = video.dataset.omxMediaKind === 'animated_gif';
       const rect = video.getBoundingClientRect();
-      if (event.clientY > rect.bottom - 44) return;
+      if (!isGif && event.clientY > rect.bottom - 44) return;
       event.preventDefault();
       event.stopPropagation();
-      if (video.paused) void video.play().catch(() => {});
+      if (!video.src && !video.querySelector('source[src]')) {
+        // No playable source (quoted video, or TweetDetail has not
+        // answered / failed): a quoted video opens the quoted post
+        // instead of sitting dead; a focal video waits for its mp4.
+        const quoteCard = video.closest<HTMLElement>(
+          '[data-omx-quote-url], [data-omx-article-url]',
+        );
+        const url =
+          quoteCard?.dataset.omxQuoteUrl || quoteCard?.dataset.omxArticleUrl;
+        if (url) window.open(url, '_blank', 'noopener');
+        return;
+      }
+      if (video.paused) playCloneVideo(video);
       else video.pause();
     });
   });
@@ -741,12 +1200,30 @@ function prepareCloneMedia(clone: Element): void {
 // while the labels still said 翻译自 英语 / 显示原文).
 const TRANSLATE_TO_ORIGINAL_LABELS = [
   '显示原文', '顯示原文', 'Show original', '原文を表示', '원본 보기',
+  'Mostrar original', 'Mostrar o original', "Afficher l'original",
+  'Afficher le texte original', 'Original anzeigen', 'Mostra originale',
+  'Показать оригинал', 'إظهار الأصل', 'Orijinali göster', 'मूल देखें',
+  'Tampilkan asli', 'Origineel weergeven', 'Pokaż oryginał',
+  'Показати оригінал', 'Hiển thị bản gốc', 'แสดงต้นฉบับ',
+  'Visa original', 'Vis original', 'Näytä alkuperäinen',
+  'Zobrazit originál', 'Εμφάνιση πρωτοτύπου', 'הצג מקור',
+  'نمایش اصل', 'اصل دکھائیں', 'মূল দেখুন', 'Ipakita ang orihinal',
+  'Tunjukkan asal', 'Afișează originalul', 'Eredeti megjelenítése',
 ];
 const TRANSLATE_TO_TRANSLATED_LABELS = [
   '显示翻译', '顯示翻譯', 'Show translation', '翻訳を表示', '번역 보기',
+  'Mostrar traducción', 'Mostrar tradução', 'Afficher la traduction',
+  'Übersetzung anzeigen', 'Mostra traduzione', 'Показать перевод',
+  'إظهار الترجمة', 'Çeviriyi göster', 'अनुवाद देखें',
+  'Tampilkan terjemahan', 'Vertaling weergeven', 'Pokaż tłumaczenie',
+  'Показати переклад', 'Hiển thị bản dịch', 'แสดงคำแปล',
+  'Visa översättning', 'Vis oversættelse', 'Näytä käännös',
+  'Zobrazit překlad', 'Εμφάνιση μετάφρασης', 'הצג תרגום',
+  'نمایش ترجمه', 'ترجمہ دکھائیں', 'অনুবাদ দেখুন', 'Ipakita ang salin',
+  'Tunjukkan terjemahan', 'Afișează traducerea', 'Fordítás megjelenítése',
 ];
 const TRANSLATED_FROM_RE =
-  /^(翻译自|翻譯自|Translated from|翻訳元|번역됨|Traducido del|Traduzido do|Traduit de|Übersetzt aus|Tradotto da)/;
+  /^(翻译自|翻譯自|Translated from|翻訳元|번역됨|Traducido del|Traduzido do|Traduit de|Übersetzt aus|Tradotto da|Переведено с|مترجم من|.*dilinden çevrildi|से अनुवादित|Diterjemahkan dari|Vertaald uit|Przetłumaczono z|Перекладено з|Đã dịch từ|แปลจาก|Översatt från|Oversat fra|Käännetty|Přeloženo z|Μεταφράστηκε από|תורגם מ|ترجمه‌شده از|سے ترجمہ|থেকে অনূদিত|Isinalin mula|Diterjemah dari|Tradus din|Fordítva)/;
 
 interface TranslationState {
   /** Clone currently shows translated text. */
@@ -761,13 +1238,14 @@ interface TranslationState {
 // Focal-scope only: a quoted post's translation chrome belongs to
 // the quote, not the focal post.
 function translationStateOf(root: Element): TranslationState {
+  const isLocal = scopeChecker(root);
   let showingTranslated = false;
   let hasChrome = false;
   let toggle: HTMLElement | null = null;
   let toggleLabel = '';
   for (const el of root.querySelectorAll('*')) {
     if (el.children.length !== 0) continue;
-    if (!isFocalScope(el, root)) continue;
+    if (!isLocal(el)) continue;
     const text = (el.textContent || '').trim();
     const isToOriginal = TRANSLATE_TO_ORIGINAL_LABELS.includes(text);
     const isToTranslated = TRANSLATE_TO_TRANSLATED_LABELS.includes(text);
@@ -793,41 +1271,450 @@ function translationStateOf(root: Element): TranslationState {
   return { showingTranslated, hasChrome, toggle, toggleLabel };
 }
 
-// True when el belongs to the focal post itself, not a nested
-// quoted post / quote card inside root.
-function isFocalScope(el: Element, root: Element): boolean {
-  const art = el.closest(ARTICLE_SELECTOR);
-  if (art && art !== root) return false;
-  const quote = el.closest('[data-omx-quote-url], [data-omx-article-url]');
-  if (quote && quote !== root && root.contains(quote)) return false;
-  return true;
+// True when el belongs to `root`'s own post, not a nested quoted
+// post / quote card inside root. Works for the focal clone, a
+// quoted scope inside it, and the original article (whose quote
+// card carries no data-omx-* marking, so the quoted subtree found
+// by findQuotedCard is excluded explicitly). The checker computes
+// the quoted subtree once; isLocalToScope is the one-off form.
+function scopeChecker(root: Element): (el: Element) => boolean {
+  let quoted: Element | null = null;
+  try {
+    quoted = findQuotedCard(root);
+  } catch {
+    quoted = null;
+  }
+  return (el: Element): boolean => {
+    if (el === root) return true;
+    if (!root.contains(el)) return false;
+    if (quoted && quoted !== root && quoted.contains(el)) return false;
+    let node = el.parentElement;
+    while (node && node !== root) {
+      if (
+        node.matches(ARTICLE_SELECTOR) ||
+        node.hasAttribute('data-omx-quote-url') ||
+        node.hasAttribute('data-omx-article-url')
+      ) {
+        return false;
+      }
+      node = node.parentElement;
+    }
+    return true;
+  };
 }
 
-// Full focal text + playable video from TweetDetail. Long posts
+
+// --- Rich long-text rendering -----------------------------------
+// Replacing a truncated clone's text with focalText via textContent
+// destroyed every link/@/hashtag, emoji image and paragraph break
+// React had rendered. Instead the full text is re-rendered from
+// TweetDetail entities (indices validated against the text), with
+// anchor classes / emoji images harvested from the clone itself so
+// the result keeps X's own styling, and a strict tokeniser as
+// fallback for entities the payload did not carry. All user text
+// goes through textContent / createTextNode, never innerHTML.
+interface HarvestedTextChrome {
+  anchorClassByKind: Record<string, string>;
+  anchorByText: Map<string, { href: string; className: string }>;
+  emojiByAlt: Map<string, HTMLImageElement>;
+}
+
+function harvestTextChrome(textEl: Element): HarvestedTextChrome {
+  const anchorClassByKind: Record<string, string> = {};
+  const anchorByText = new Map<string, { href: string; className: string }>();
+  textEl.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((a) => {
+    const text = (a.textContent || '').trim();
+    if (text && !anchorByText.has(text)) {
+      anchorByText.set(text, { href: a.href, className: a.className });
+    }
+    const href = a.getAttribute('href') || '';
+    const kind = /^\/[A-Za-z0-9_]+$/.test(href)
+      ? 'mention'
+      : /\/hashtag\//.test(href)
+        ? 'hashtag'
+        : /search\?q=%24|cashtag/.test(href)
+          ? 'cashtag'
+          : 'url';
+    if (!anchorClassByKind[kind] && a.className) {
+      anchorClassByKind[kind] = a.className;
+    }
+  });
+  const emojiByAlt = new Map<string, HTMLImageElement>();
+  textEl.querySelectorAll<HTMLImageElement>('img[alt]').forEach((img) => {
+    if (img.alt && !emojiByAlt.has(img.alt)) emojiByAlt.set(img.alt, img);
+  });
+  return { anchorClassByKind, anchorByText, emojiByAlt };
+}
+
+function makeTextAnchor(
+  chrome: HarvestedTextChrome,
+  kind: string,
+  display: string,
+  href: string,
+): HTMLAnchorElement {
+  const a = document.createElement('a');
+  const harvested = chrome.anchorByText.get(display.trim());
+  a.href = harvested?.href || href;
+  a.className = harvested?.className || chrome.anchorClassByKind[kind] || '';
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.textContent = display;
+  return a;
+}
+
+const EMOJI_RE =
+  /(?:\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)*)/gu;
+
+// Append plain text preserving paragraph breaks (\n -> <br>) and
+// X emoji images (harvested by alt text; unknown emoji stay as the
+// unicode character, which still renders as emoji).
+function appendPlainText(
+  parent: Node,
+  text: string,
+  chrome: HarvestedTextChrome,
+): void {
+  const lines = text.split('\n');
+  lines.forEach((line, lineIndex) => {
+    if (lineIndex > 0) parent.appendChild(document.createElement('br'));
+    let last = 0;
+    for (const match of line.matchAll(EMOJI_RE)) {
+      const emoji = match[0];
+      // ASCII pictographs (#, *, digits) are not emoji here.
+      if (!emoji || /^[\x00-\x7F]+$/.test(emoji)) continue;
+      const img = chrome.emojiByAlt.get(emoji);
+      if (!img) continue;
+      const at = match.index ?? 0;
+      if (at > last) {
+        parent.appendChild(document.createTextNode(line.slice(last, at)));
+      }
+      const cloneImg = img.cloneNode(true) as HTMLImageElement;
+      cloneImg.removeAttribute('id');
+      parent.appendChild(cloneImg);
+      last = at + emoji.length;
+    }
+    if (last < line.length) {
+      parent.appendChild(document.createTextNode(line.slice(last)));
+    }
+  });
+}
+
+// Strict fallback tokeniser for plain segments the entity list did
+// not cover: URLs, @mentions, #hashtags, $cashtags. Guards keep
+// emails, mid-word @/# and trailing sentence punctuation out.
+const TEXT_TOKEN_RE =
+  /(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+)|(?<![A-Za-z0-9_@])@([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_])|(?<![A-Za-z0-9_#])#([\p{L}\p{N}_]+)|(?<![A-Za-z0-9_$])\$([A-Za-z]{1,6})(?![A-Za-z0-9_])/gu;
+
+function appendTokenisedText(
+  parent: Node,
+  text: string,
+  chrome: HarvestedTextChrome,
+): void {
+  let last = 0;
+  for (const match of text.matchAll(TEXT_TOKEN_RE)) {
+    const at = match.index ?? 0;
+    let token = match[0];
+    let kind = 'url';
+    let display = token;
+    let href = token;
+    if (match[1]) {
+      // Trim trailing punctuation / unbalanced closers from URLs.
+      const trimmed = token.replace(/[.,;:!?'"”’]+$/u, '');
+      token = trimmed.replace(/\)+$/u, (closers) =>
+        (trimmed.match(/\(/g) || []).length >= closers.length ? closers : '',
+      );
+      if (!token) continue;
+      href = token.startsWith('www.') ? `https://${token}` : token;
+      const harvested = [...chrome.anchorByText.entries()].find(
+        ([, v]) => v.href === href || v.href === token,
+      );
+      display = harvested ? harvested[0] : token.replace(/^https?:\/\//, '');
+    } else if (match[2]) {
+      kind = 'mention';
+      display = `@${match[2]}`;
+      href = `https://x.com/${match[2]}`;
+    } else if (match[3]) {
+      kind = 'hashtag';
+      display = `#${match[3]}`;
+      href = `https://x.com/hashtag/${encodeURIComponent(match[3])}`;
+    } else if (match[4]) {
+      kind = 'cashtag';
+      display = `$${match[4]}`;
+      href = `https://x.com/search?q=${encodeURIComponent(display)}&src=cashtag_click`;
+    }
+    if (at > last) appendPlainText(parent, text.slice(last, at), chrome);
+    parent.appendChild(makeTextAnchor(chrome, kind, display, href));
+    last = at + token.length;
+  }
+  if (last < text.length) appendPlainText(parent, text.slice(last), chrome);
+}
+
+// Validate an entity's indices against the text and return UTF-16
+// offsets. X has shipped both UTF-16 and code-point indices; the
+// slice itself decides which interpretation is correct.
+function entityOffsets(
+  text: string,
+  entity: FocalEntity,
+): [number, number] | null {
+  if (!entity.indices) return null;
+  const [start, end] = entity.indices;
+  const expected = (slice: string): boolean => {
+    if (entity.type === 'mention') return slice === `@${entity.text}`;
+    if (entity.type === 'hashtag') return slice === `#${entity.text}`;
+    if (entity.type === 'cashtag') return slice === `$${entity.text}`;
+    return /^https?:\/\//.test(slice) || slice === entity.text;
+  };
+  if (end <= text.length && expected(text.slice(start, end))) {
+    return [start, end];
+  }
+  const codePoints = Array.from(text);
+  if (end <= codePoints.length && expected(codePoints.slice(start, end).join(''))) {
+    const toUtf16 = (cpIndex: number): number =>
+      codePoints.slice(0, cpIndex).join('').length;
+    return [toUtf16(start), toUtf16(end)];
+  }
+  // Indices do not describe this text (stale shape): locate the
+  // entity's literal form instead of trusting the offsets.
+  const literal =
+    entity.type === 'mention'
+      ? `@${entity.text}`
+      : entity.type === 'hashtag'
+        ? `#${entity.text}`
+        : entity.type === 'cashtag'
+          ? `$${entity.text}`
+          : '';
+  if (literal) {
+    const at = text.indexOf(literal);
+    if (at >= 0) return [at, at + literal.length];
+  }
+  return null;
+}
+
+function renderRichText(
+  textEl: Element,
+  focalText: string,
+  entities: FocalEntity[],
+): void {
+  const chrome = harvestTextChrome(textEl);
+  const cloneText = textEl.textContent || '';
+  interface Segment {
+    start: number;
+    end: number;
+    entity: FocalEntity;
+    drop: boolean;
+  }
+  const segments: Segment[] = [];
+  for (const entity of entities) {
+    const offsets = entityOffsets(focalText, entity);
+    if (!offsets) continue;
+    const [start, end] = offsets;
+    // Media entities (and a trailing quoted-status t.co X hides)
+    // are dropped, exactly as X's own rendering hides them; a
+    // media t.co duplicated as a url entity drops with it.
+    let drop = entity.type === 'media';
+    if (
+      !drop &&
+      entity.type === 'url' &&
+      end >= focalText.trimEnd().length &&
+      entity.expandedUrl &&
+      /\/(photo|video)\/\d+/.test(entity.expandedUrl)
+    ) {
+      drop = true;
+    }
+    if (
+      !drop &&
+      entity.type === 'url' &&
+      end >= focalText.trimEnd().length &&
+      entity.expandedUrl &&
+      /\/status\/\d+/.test(entity.expandedUrl) &&
+      !cloneText.includes(entity.text)
+    ) {
+      drop = true;
+    }
+    segments.push({ start, end, entity, drop });
+  }
+  segments.sort((a, b) => a.start - b.start || b.end - a.end);
+  const frag = document.createDocumentFragment();
+  let cursor = 0;
+  for (const seg of segments) {
+    if (seg.start < cursor) continue; // overlap: first wins
+    if (seg.start > cursor) {
+      let plain = focalText.slice(cursor, seg.start);
+      // Dropping a trailing media/quote link also drops the space
+      // that separated it from the text.
+      if (seg.drop && seg.end >= focalText.trimEnd().length) {
+        plain = plain.replace(/[ \t]+$/, '');
+      }
+      appendTokenisedText(frag, plain, chrome);
+    }
+    if (!seg.drop) {
+      const display =
+        seg.entity.type === 'mention'
+          ? `@${seg.entity.text}`
+          : seg.entity.type === 'hashtag'
+            ? `#${seg.entity.text}`
+            : seg.entity.type === 'cashtag'
+              ? `$${seg.entity.text}`
+              : seg.entity.text || focalText.slice(seg.start, seg.end);
+      const href =
+        seg.entity.expandedUrl ||
+        (seg.entity.type === 'mention'
+          ? `https://x.com/${seg.entity.text}`
+          : focalText.slice(seg.start, seg.end));
+      frag.appendChild(
+        makeTextAnchor(chrome, seg.entity.type, display, href),
+      );
+    }
+    cursor = seg.end;
+  }
+  if (cursor < focalText.length) {
+    appendTokenisedText(frag, focalText.slice(cursor), chrome);
+  }
+  textEl.replaceChildren(frag);
+}
+
+// Assign each focal-scope cloned video its own TweetDetail media
+// item. Matching is by poster/media identity first; document order
+// is used only when the focal video count exactly equals the
+// payload video/GIF count (payload order is render order). A
+// quoted video is never touched, and when identity and counts both
+// fail the video keeps its poster rather than playing the wrong
+// media.
+function applyMediaToVideos(
+  videos: HTMLVideoElement[],
+  focalVideoUrl: string | null,
+  focalMedia: FocalMedia[],
+): void {
+  if (videos.length === 0) return;
+  const videoMedia = focalMedia.filter((m) => m.type !== 'photo' && m.url);
+  const assign = (video: HTMLVideoElement, media: FocalMedia): void => {
+    if (media.url && video.src !== media.url) video.src = media.url;
+    applyVideoKind(
+      video,
+      media.type === 'animated_gif' ? 'animated_gif' : 'video',
+    );
+  };
+  if (videoMedia.length === 0) {
+    // Legacy single-URL payload: only unambiguous with one video.
+    if (focalVideoUrl && videos.length === 1) {
+      const video = videos[0];
+      if (!video.src) video.src = focalVideoUrl;
+      applyVideoKind(
+        video,
+        isGifVideo(video) ? 'animated_gif' : 'video',
+      );
+    }
+    return;
+  }
+  const remaining = [...videoMedia];
+  const unmatched: HTMLVideoElement[] = [];
+  for (const video of videos) {
+    const posterKey =
+      video.dataset.omxPosterKey ||
+      mediaKeyFromUrl(video.getAttribute('poster') || video.poster);
+    const label = video.getAttribute('aria-label') || '';
+    let best: FocalMedia | null = null;
+    let bestScore = 0;
+    let tied = false;
+    for (const media of remaining) {
+      let score = 0;
+      const mediaPosterKey = mediaKeyFromUrl(media.posterUrl);
+      if (posterKey && mediaPosterKey && posterKey === mediaPosterKey) {
+        score += 100;
+      }
+      if (posterKey && media.id && posterKey === media.id) score += 90;
+      if (media.id && (video.getAttribute('poster') || '').includes(media.id)) {
+        score += 80;
+      }
+      if (label && media.altText && label === media.altText) score += 60;
+      if (video.src && media.url && video.src === media.url) score += 100;
+      if (score > bestScore) {
+        best = media;
+        bestScore = score;
+        tied = false;
+      } else if (score > 0 && score === bestScore) {
+        tied = true;
+      }
+    }
+    if (best && bestScore > 0 && !tied) {
+      assign(video, best);
+      remaining.splice(remaining.indexOf(best), 1);
+    } else {
+      unmatched.push(video);
+    }
+  }
+  // Order fallback only on an exact count match: payload order is
+  // the order X renders focal media, so remaining items line up
+  // with remaining videos. Any other shape keeps posters.
+  if (unmatched.length > 0 && unmatched.length === remaining.length &&
+      videos.length === videoMedia.length) {
+    unmatched.forEach((video, i) => assign(video, remaining[i]));
+  }
+}
+
+// Full focal text + playable media from TweetDetail. Long posts
 // clone truncated with a dead 显示更多 (React never wires the
-// clone); when the API full text is longer, swap it in and remove
-// the control. Plain-text swap loses entity links, so only when
-// the clone is actually truncated (show-more present or shorter).
-// Translated clones are never overwritten with the original-
-// language full_text: the translated text stays, the wired
-// translate toggle can flip to the original (re-clone then swaps
-// the full text in), and a truncated translated post keeps its
-// 显示更多 (wired to open the original).
+// clone); when the API full text is longer, swap it in (richly,
+// via entities) and remove the control. Translated clones are
+// never overwritten with the original-language full_text: the
+// translated text stays, the wired translate toggle can flip to
+// the original (re-clone then swaps the full text in), and a
+// truncated translated post keeps its 显示更多 (wired to expand).
 function applyFocalContent(
   clone: Element,
   focalText: string | null,
   focalVideoUrl: string | null,
+  focalMedia: FocalMedia[] = [],
+  focalEntities: FocalEntity[] = [],
+  quotedMedia: FocalMedia[] = [],
+  quotedText: string | null = null,
+  quotedEntities: FocalEntity[] = [],
 ): void {
-  if (focalVideoUrl) {
-    const video = clone.querySelector<HTMLVideoElement>('video');
-    if (video && !video.src) {
-      video.src = focalVideoUrl;
-      video.controls = true;
-      video.preload = 'metadata';
+  const focalChecker = scopeChecker(clone);
+  applyMediaToVideos(
+    Array.from(clone.querySelectorAll<HTMLVideoElement>('video')).filter(
+      (v) => focalChecker(v),
+    ),
+    focalVideoUrl,
+    focalMedia,
+  );
+  // Quoted-scope videos/text get the quoted post's own media and
+  // full text — never the focal post's.
+  const quoteRoot =
+    Array.from(clone.querySelectorAll(ARTICLE_SELECTOR)).find(
+      (el) => el !== clone,
+    ) || findQuotedCard(clone);
+  if (quoteRoot && quoteRoot !== clone) {
+    const quoteChecker = scopeChecker(quoteRoot);
+    if (quotedMedia.length > 0) {
+      applyMediaToVideos(
+        Array.from(
+          quoteRoot.querySelectorAll<HTMLVideoElement>('video'),
+        ).filter((v) => quoteChecker(v)),
+        null,
+        quotedMedia,
+      );
+    }
+    if (quotedText && !translationStateOf(quoteRoot).showingTranslated) {
+      const quoteTextEl = Array.from(
+        quoteRoot.querySelectorAll(POST_TEXT_SELECTOR),
+      ).find((el) => quoteChecker(el));
+      const quoteShowMore = findShowMoreControl(quoteRoot);
+      if (
+        quoteTextEl &&
+        (quoteShowMore ||
+          quotedText.trim().length >
+            (quoteTextEl.textContent || '').trim().length)
+      ) {
+        renderRichText(quoteTextEl, quotedText, quotedEntities);
+        quoteShowMore?.remove();
+      }
     }
   }
   if (!focalText) return;
-  const textEl = clone.querySelector(POST_TEXT_SELECTOR);
+  const isLocal = scopeChecker(clone);
+  const textEl = Array.from(clone.querySelectorAll(POST_TEXT_SELECTOR)).find(
+    (el) => isLocal(el),
+  );
   if (!textEl) return;
   const showMore = findShowMoreControl(clone);
   const translation = translationStateOf(clone);
@@ -837,56 +1724,108 @@ function applyFocalContent(
   if (translation.hasChrome && !showMore) return;
   const current = (textEl.textContent || '').trim();
   if (!showMore && focalText.trim().length <= current.length) return;
-  textEl.textContent = focalText;
+  renderRichText(textEl, focalText, focalEntities);
   showMore?.remove();
 }
 
+const SHOW_MORE_HINT_RE =
+  /more|plus|más|mais|mehr|altro|ещё|еще|المزيد|fazla|और|lebih|meer|więcej|більше|thêm|เพิ่มเติม|\bmer\b|mere|lisää|více|περισσότερ|עוד|بیشتر|مزید|আরও|lagi|mult|további|显示|顯示|もっと|더/i;
+const COMMUNITY_NOTE_RE =
+  /community notes?|社群附注|社区笔记|社區筆記|コミュニティノート|커뮤니티 노트|notas de la comunidad|notas da comunidade|notes de la communauté|community-notes|note della community|примечания сообщества|ملاحظات المجتمع|topluluk notları|readers added context|读者添加|讀者添加/i;
+
 function findShowMoreControl(root: Element): HTMLElement | null {
-  for (const el of root.querySelectorAll('*')) {
-    if (el.children.length !== 0) continue;
-    const text = (el.textContent || '').trim();
-    if (!SHOW_MORE_LABELS.includes(text)) continue;
-    const btn = el.closest<HTMLElement>('button, [role="button"]');
-    if (!btn) continue;
-    // A quoted post's control belongs to the quote, not the focal.
-    const art = btn.closest(ARTICLE_SELECTOR);
-    if (art && art !== root) continue;
+  const isLocal = scopeChecker(root);
+  const textEl = Array.from(root.querySelectorAll(POST_TEXT_SELECTOR)).find(
+    (el) => isLocal(el),
+  );
+  const candidates = Array.from(
+    root.querySelectorAll<HTMLElement>('button, [role="button"]'),
+  ).filter((el) => isLocal(el));
+  const inCommunityNote = (el: HTMLElement): boolean => {
+    let node: Element | null = el;
+    for (let depth = 0; node && node !== root && depth < 5; depth++) {
+      if (
+        /birdwatch|community.?note/i.test(
+          node.getAttribute('data-testid') || '',
+        )
+      ) {
+        return true;
+      }
+      node = node.parentElement;
+    }
+    return false;
+  };
+  // Exact label (broad i18n set) on the control or a leaf inside it.
+  for (const btn of candidates) {
+    if (inCommunityNote(btn)) continue;
+    const aria = (btn.getAttribute('aria-label') || '').trim();
+    const text = (btn.textContent || '').trim();
+    if (SHOW_MORE_LABELS.includes(aria) || SHOW_MORE_LABELS.includes(text)) {
+      return btn;
+    }
+    for (const leaf of btn.querySelectorAll('*')) {
+      if (leaf.children.length !== 0) continue;
+      if (SHOW_MORE_LABELS.includes((leaf.textContent || '').trim())) {
+        return btn;
+      }
+    }
+  }
+  // Structural fallback for unlisted UI languages: a short control
+  // directly after the post text whose label hints "more", and
+  // which is not the translate toggle / follow / engagement /
+  // special control. Position + hint, never a bare guess.
+  if (!textEl) return null;
+  for (const btn of candidates) {
+    if (inCommunityNote(btn)) continue;
+    const text = (btn.textContent || '').trim();
+    if (!text || text.length > 40) continue;
+    if (!SHOW_MORE_HINT_RE.test(text)) continue;
+    if (
+      TRANSLATE_TO_ORIGINAL_LABELS.includes(text) ||
+      TRANSLATE_TO_TRANSLATED_LABELS.includes(text) ||
+      TRANSLATED_FROM_RE.test(text)
+    ) {
+      continue;
+    }
+    if (isSpecialCloneControl(btn)) continue;
+    if (btn.closest('[role="group"]')) continue;
+    const pos = textEl.compareDocumentPosition(btn);
+    if (!(pos & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
     return btn;
   }
   return null;
 }
 
-// Until full text arrives (or if the fetch fails), the cloned
-// 显示更多 must not be dead: clicking opens the original post.
-function wireCloneShowMore(clone: Element, statusUrl: string): void {
-  const btn = findShowMoreControl(clone);
-  if (!btn) return;
-  btn.setAttribute('data-omx-wired', '1');
-  btn.addEventListener('click', (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    window.open(statusUrl, '_blank', 'noopener');
-  });
-}
-
 // --- Clone control rewiring -------------------------------------
 // The clone is outside React's root, so every X control in it is
-// dead unless we rewire it. Strategy per control: forward the
-// click to the original post's counterpart (guarded: the original
-// must still be connected and still be the same tweet — the
-// virtual list recycles nodes), or degrade it so it stops looking
-// clickable. Menu-opening controls (caret/retweet/share/grok,
-// unfollow confirm) forward and then close the popup, because X
-// renders those menus in a portal far below the popup's z-index.
+// dead unless we rewire it. Strategy per control, per scope (the
+// focal post and any quoted post inside it): forward the click to
+// the original scope's counterpart — matched by stable identity
+// (testid / normalised aria-label / text / icon), never by index,
+// so a reordered or state-flipped original bar cannot receive a
+// click meant for another button — or open that scope's status
+// page as a clear fallback. Menu-opening controls (caret, share,
+// retweet, Grok, ALT, Space, community note, unfollow confirm)
+// first scroll the original into the viewport, then forward and
+// close the popup, because X renders those menus in a portal
+// anchored to the original button: forwarding while the original
+// sits off-viewport opens the menu off-screen. Anything with no
+// counterpart and no meaningful fallback is degraded
+// (data-omx-dead: no tab stop, default cursor, dimmed, titled
+// with the open-in-X hint) instead of looking clickable.
 
-function degradeControl(el: HTMLElement): void {
+function degradeControl(el: HTMLElement, reason = 'unforwardable'): void {
   el.setAttribute('data-omx-dead', '1');
+  el.setAttribute('data-omx-dead-reason', reason);
   el.tabIndex = -1;
   el.setAttribute('aria-disabled', 'true');
+  if (!el.title) el.title = t('settings.popup.openOriginal');
 }
 
 function markWired(el: HTMLElement): void {
   el.setAttribute('data-omx-wired', '1');
+  el.removeAttribute('data-omx-dead');
+  el.removeAttribute('aria-disabled');
   if (el.tabIndex < 0 && (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button')) {
     el.tabIndex = 0;
   }
@@ -900,10 +1839,59 @@ function originalAlive(ctx: PopupCtx): boolean {
   return true;
 }
 
+// Forward a click the way a real press arrives: pointerdown,
+// mousedown, pointerup, mouseup, click, at the control's centre.
+// X wires some controls (menus, player, poll) on pointerdown/up
+// rather than click, so a bare el.click() silently no-ops there.
 function forwardClick(el: HTMLElement): void {
   forwardingClick = true;
   try {
-    el.click();
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      /* not focusable */
+    }
+    let x = 0;
+    let y = 0;
+    try {
+      const rect = el.getBoundingClientRect();
+      x = rect.left + rect.width / 2;
+      y = rect.top + rect.height / 2;
+    } catch {
+      /* jsdom geometry */
+    }
+    const sequence: Array<[string, number]> = [
+      ['pointerdown', 1],
+      ['mousedown', 1],
+      ['pointerup', 0],
+      ['mouseup', 0],
+      ['click', 0],
+    ];
+    for (const [type, buttons] of sequence) {
+      if (!el.isConnected && type !== 'pointerdown') break;
+      const init: PointerEventInit = {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        button: 0,
+        buttons,
+        clientX: x,
+        clientY: y,
+        pointerId: 1,
+        pointerType: 'mouse',
+        isPrimary: true,
+      };
+      let event: Event;
+      try {
+        event =
+          typeof PointerEvent !== 'undefined' && type.startsWith('pointer')
+            ? new PointerEvent(type, init)
+            : new MouseEvent(type, init);
+      } catch {
+        event = new MouseEvent(type, init);
+      }
+      el.dispatchEvent(event);
+    }
   } catch {
     /* React handler threw; nothing else to do */
   } finally {
@@ -911,23 +1899,177 @@ function forwardClick(el: HTMLElement): void {
   }
 }
 
-// Find the original counterpart of a clone control: same
-// data-testid in focal scope first, then same aria-label.
-function counterpartOf(ctx: PopupCtx, cloneEl: HTMLElement): HTMLElement | null {
-  const testid = cloneEl.getAttribute('data-testid');
-  const aria = cloneEl.getAttribute('aria-label');
-  const candidates = Array.from(
-    ctx.article.querySelectorAll<HTMLElement>('button, [role="button"], [role="radio"]'),
-  ).filter((el) => isFocalScope(el, ctx.article));
-  if (testid) {
-    const byTestid = candidates.find((el) => el.getAttribute('data-testid') === testid);
-    if (byTestid) return byTestid;
+// --- Stable-identity counterpart matching ------------------------
+function normalizeControlLabel(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[\d][\d,.]*\s*(?:k|m|万|萬|亿|億)?/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+const TESTID_STATE_PAIRS: Record<string, string> = {
+  like: 'unlike',
+  unlike: 'like',
+  retweet: 'unretweet',
+  unretweet: 'retweet',
+  bookmark: 'removebookmark',
+  removebookmark: 'bookmark',
+};
+
+function controlIconSignature(el: HTMLElement): string {
+  const paths = Array.from(el.querySelectorAll('svg path'))
+    .map((path) => path.getAttribute('d') || '')
+    .filter(Boolean)
+    .join('|');
+  return paths.slice(0, 400);
+}
+
+function identityScore(cloneEl: HTMLElement, orig: HTMLElement): number {
+  let score = 0;
+  const cloneTestid = (cloneEl.getAttribute('data-testid') || '').toLowerCase();
+  const origTestid = (orig.getAttribute('data-testid') || '').toLowerCase();
+  if (cloneTestid && origTestid) {
+    if (cloneTestid === origTestid) score += 100;
+    else if (TESTID_STATE_PAIRS[cloneTestid] === origTestid) score += 90;
+    else if (
+      /-(follow|unfollow)$/.test(cloneTestid) &&
+      /-(follow|unfollow)$/.test(origTestid) &&
+      cloneTestid.replace(/-(follow|unfollow)$/, '') ===
+        origTestid.replace(/-(follow|unfollow)$/, '')
+    ) {
+      score += 90;
+    }
   }
-  if (aria) {
-    const byAria = candidates.find((el) => el.getAttribute('aria-label') === aria);
-    if (byAria) return byAria;
+  const cloneAria = (cloneEl.getAttribute('aria-label') || '').trim();
+  const origAria = (orig.getAttribute('aria-label') || '').trim();
+  if (cloneAria && origAria) {
+    if (cloneAria === origAria) score += 85;
+    else {
+      const a = normalizeControlLabel(cloneAria);
+      const b = normalizeControlLabel(origAria);
+      if (a && a === b) score += 75;
+      else if (a.length > 3 && b.length > 3 && (a.includes(b) || b.includes(a))) {
+        score += 40;
+      }
+    }
   }
-  return null;
+  const cloneText = (cloneEl.textContent || '').trim().replace(/\s+/g, ' ');
+  const origText = (orig.textContent || '').trim().replace(/\s+/g, ' ');
+  if (cloneText && origText && !/^[\d,.kKmM万萬]+$/.test(cloneText)) {
+    if (cloneText === origText) score += 55;
+    else if (
+      normalizeControlLabel(cloneText) &&
+      normalizeControlLabel(cloneText) === normalizeControlLabel(origText)
+    ) {
+      score += 50;
+    }
+  }
+  const cloneIcon = controlIconSignature(cloneEl);
+  if (cloneIcon && cloneIcon === controlIconSignature(orig)) score += 45;
+  const cloneTitle = (cloneEl.getAttribute('title') || '').trim();
+  if (cloneTitle && cloneTitle === (orig.getAttribute('title') || '').trim()) {
+    score += 30;
+  }
+  const cloneHref = cloneEl.getAttribute('href');
+  if (cloneHref && cloneHref === orig.getAttribute('href')) score += 80;
+  return score;
+}
+
+// Unique best identity match among candidates, or null. A tie is
+// ambiguity (e.g. two identical poll options): refusing to guess
+// beats clicking the wrong control by position.
+function counterpartAmong(
+  cloneEl: HTMLElement,
+  candidates: HTMLElement[],
+): HTMLElement | null {
+  let best: HTMLElement | null = null;
+  let bestScore = 0;
+  let tied = false;
+  for (const candidate of candidates) {
+    if (candidate.hasAttribute('data-omx-skip-capture')) continue;
+    const score = identityScore(cloneEl, candidate);
+    if (score > bestScore) {
+      best = candidate;
+      bestScore = score;
+      tied = false;
+    } else if (score > 0 && score === bestScore) {
+      tied = true;
+    }
+  }
+  return best && bestScore >= 40 && !tied ? best : null;
+}
+
+function scopeButtons(root: Element): HTMLElement[] {
+  const isLocal = scopeChecker(root);
+  return Array.from(
+    root.querySelectorAll<HTMLElement>(
+      'button, [role="button"], [role="radio"], [role="link"]',
+    ),
+  ).filter((el) => isLocal(el));
+}
+
+function counterpartInScope(
+  cloneEl: HTMLElement,
+  originalRoot: Element | null,
+  candidates?: HTMLElement[],
+): HTMLElement | null {
+  if (!originalRoot || !originalRoot.isConnected) return null;
+  return counterpartAmong(cloneEl, candidates ?? scopeButtons(originalRoot));
+}
+
+
+// Scroll the original control into the viewport before forwarding
+// a menu-opening click, so X's portal menu (anchored to the
+// original) renders on-screen. The background scroll lock is
+// released first — it would otherwise refuse the scroll.
+function scrollOriginalIntoView(orig: HTMLElement): void {
+  unlockBackgroundScroll();
+  try {
+    orig.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' });
+  } catch {
+    try {
+      orig.scrollIntoView();
+    } catch {
+      /* jsdom */
+    }
+  }
+  try {
+    const rect = orig.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return;
+    if (rect.top < 64) window.scrollBy(0, rect.top - 96);
+    else if (rect.bottom > window.innerHeight - 16) {
+      window.scrollBy(0, rect.bottom - window.innerHeight + 96);
+    }
+    const after = orig.getBoundingClientRect();
+    if (after.left < 8) window.scrollBy(after.left - 24, 0);
+    else if (after.right > window.innerWidth - 8) {
+      window.scrollBy(after.right - window.innerWidth + 24, 0);
+    }
+  } catch {
+    /* geometry unavailable: scrollIntoView already ran */
+  }
+}
+
+// Forward a menu/dialog-opening control: original into view,
+// forward, close the popup so the menu is visible and usable.
+// No counterpart -> open the scope's status page in a new tab
+// (popup stays open and re-locks) instead of a dead button.
+function forwardMenuControl(
+  ctx: PopupCtx,
+  orig: HTMLElement | null,
+  fallbackUrl: string,
+): boolean {
+  if (orig && originalAlive(ctx) && orig.isConnected) {
+    scrollOriginalIntoView(orig);
+    forwardClick(orig);
+    closeTweetPopup(false);
+    return true;
+  }
+  window.open(fallbackUrl, '_blank', 'noopener');
+  if (tpOverlay && !tpOverlay.hidden) lockBackgroundScroll();
+  return false;
 }
 
 // After a forwarded toggle (like/bookmark/follow), mirror the
@@ -947,7 +2089,7 @@ function syncButtonLater(ctx: PopupCtx, cloneBtn: HTMLElement, findOriginal: () 
 
 // Re-clone the (possibly re-rendered) original into the popup,
 // preserving comments and scroll position. Used after forwarding
-// the translate toggle or a poll vote.
+// the translate toggle, a poll vote, show-more or sensitive reveal.
 function reclone(ctx: PopupCtx): void {
   if (!tpBody || !isCurrent(ctx) || !ctx.clone) return;
   if (!originalAlive(ctx)) return;
@@ -955,16 +2097,15 @@ function reclone(ctx: PopupCtx): void {
   const fresh = cloneArticleIntoPopup(ctx, tpBody, ctx.clone);
   ctx.clone = fresh;
   if (ctx.quotedPermalink) updatePendingCardUrls(fresh, ctx.quotedPermalink);
-  applyFocalContent(fresh, ctx.focalText, ctx.focalVideoUrl);
+  applyFocalContent(fresh, ctx.focalText, ctx.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities);
   tpBody.scrollTop = scrollTop;
 }
 
-// Forwarded translate/poll clicks complete asynchronously in X
-// (network + React re-render), so a fixed 220/600ms delay often
-// re-cloned the OLD state and never retried. Instead poll a
-// signature of the original DOM state: re-clone once it has
-// changed and then held still for two consecutive polls (label
-// flips can precede the text/results render by a beat), or at the
+// Forwarded translate/poll/show-more/reveal clicks complete
+// asynchronously in X (network + React re-render), so a fixed
+// delay often re-cloned the OLD state and never retried. Instead
+// poll a signature of the original DOM state: re-clone once it has
+// changed and then held still for two consecutive polls, or at the
 // timeout if it changed but never settled. No change at all by
 // the timeout means the forward was a no-op — skip the re-clone
 // rather than needlessly replacing the clone (video restart).
@@ -1008,14 +2149,26 @@ function watchOriginalThenReclone(
   }, 60);
 }
 
-function translationSignature(ctx: PopupCtx): string {
-  const state = translationStateOf(ctx.article);
-  const text = ctx.article.querySelector(POST_TEXT_SELECTOR)?.textContent || '';
-  return `${state.toggleLabel}|${state.showingTranslated}|${text}`;
+function scopeSignature(root: Element | null): string {
+  if (!root) return '';
+  const state = translationStateOf(root);
+  const texts = Array.from(root.querySelectorAll(POST_TEXT_SELECTOR))
+    .map((el) => el.textContent || '')
+    .join('|');
+  const media = Array.from(root.querySelectorAll('img, video'))
+    .map((el) =>
+      el.tagName === 'VIDEO'
+        ? `v:${(el as HTMLVideoElement).poster}`
+        : `i:${(el as HTMLImageElement).src}`,
+    )
+    .join('|');
+  const buttons = scopeButtons(root)
+    .map((el) => (el.textContent || '').trim())
+    .join('|');
+  const poll = pollAreaOf(root)?.textContent || '';
+  return `${state.toggleLabel}|${state.showingTranslated}|${texts}|${media}|${buttons}|${poll}`;
 }
 
-// Highest ancestor holding all poll options but no post text /
-// action bar: the poll area whose text carries the results.
 function pollAreaOf(root: Element): Element | null {
   const options = pollOptionsOf(root);
   if (options.length === 0) return null;
@@ -1030,30 +2183,98 @@ function pollAreaOf(root: Element): Element | null {
   return area;
 }
 
-const FOLLOW_LABELS = ['关注', '關注', 'Follow', 'フォロー', '팔로우'];
-const FOLLOWING_LABELS = ['正在关注', '正在關注', 'Following', 'フォロー中', '팔로잉'];
+const FOLLOW_LABELS = [
+  '关注', '關注', 'Follow', 'フォロー', '팔로우', 'Seguir', 'Suivre',
+  'Folgen', 'Segui', 'Подписаться', 'متابعة', 'Takip et', 'फ़ॉलो करें',
+  'Ikuti', 'Volgen', 'Obserwuj', 'Стежити', 'Theo dõi', 'ติดตาม',
+  'Följ', 'Følg', 'Seuraa', 'Sledovat', 'Ακολούθησε', 'עקוב',
+  'دنبال کردن', 'فالو کریں', 'ফলো করুন', 'Sundan', 'Ikut',
+  'Urmărește', 'Követés', 'Sledovať', 'Prati', 'Sledi', 'Sekti',
+  'Sekot', 'Jälgi', 'Prati', 'Следвай', 'Fylgja', 'Lean', 'Seguir',
+];
+const FOLLOWING_LABELS = [
+  '正在关注', '正在關注', 'Following', 'フォロー中', '팔로잉',
+  'Siguiendo', 'Seguindo', 'Abonné', 'Folge ich', 'Seguiti',
+  'Вы подписаны', 'Подписки', 'تتم متابعته', 'يُتابع',
+  'Takip ediliyor', 'फ़ॉलो कर रहे हैं', 'Mengikuti', 'Volgend',
+  'Obserwujesz', 'Стежите', 'Đang theo dõi', 'กำลังติดตาม',
+  'Följer', 'Følger', 'Seuraat', 'Sledujete', 'Ακολουθείς', 'עוקב',
+  'دنبال می‌کنید', 'فالو کر رہے ہیں', 'ফলো করছেন', 'Sinusundan',
+  'Mengikut', 'Urmărești', 'Követed', 'Sledujete', 'Pratite',
+  'Sledite', 'Sekate', 'Seko', 'Jälgite', 'Следвате', 'Fylgir',
+];
+const FOLLOW_ARIA_RE =
+  /^(follow|following|unfollow|seguir|siguiendo|seguindo|suivre|abonné|folgen|folge ich|segui|подписаться|вы подписаны|متابعة|تتم متابعته|takip et|takip ediliyor|फ़ॉलो|ikuti|mengikuti|volgen|volgend|obserwuj|obserwujesz|стежити|стежите|theo dõi|đang theo dõi|ติดตาม|กำลังติดตาม|följ|följer|følg|følger|seuraa|seuraat|sledovat|sledujete|ακολούθησε|ακολουθείς|עקוב|עוקב|دنبال|فالو|ফলো|sundan|sinusundan|ikut|mengikut|urmărește|követés|关注|關注|正在关注|正在關注|フォロー|팔로우|팔로잉)\b/i;
+const FOLLOWING_ARIA_RE =
+  /^(following|unfollow|siguiendo|seguindo|abonné|folge ich|seguiti|вы подписаны|подписки|تتم متابعته|يُتابع|takip ediliyor|फ़ॉलो कर रहे|mengikuti|volgend|obserwujesz|стежите|đang theo dõi|กำลังติดตาม|följer|følger|seuraat|sledujete|ακολουθείς|עוקב|دنبال می‌کنید|فالو کر رہے|ফলো করছেন|sinusundan|mengikut|urmărești|követed|正在关注|正在關注|フォロー中|팔로잉)\b/i;
+
+function isFollowingButton(el: HTMLElement): boolean {
+  if (/-unfollow$/.test(el.getAttribute('data-testid') || '')) return true;
+  const text = (el.textContent || '').trim();
+  if (FOLLOWING_LABELS.includes(text)) return true;
+  return FOLLOWING_ARIA_RE.test((el.getAttribute('aria-label') || '').trim());
+}
 
 function followButtonOf(root: Element): HTMLElement | null {
-  for (const el of root.querySelectorAll<HTMLElement>('button, [role="button"]')) {
-    if (!isFocalScope(el, root)) continue;
+  const isLocal = scopeChecker(root);
+  const candidates = Array.from(
+    root.querySelectorAll<HTMLElement>('button, [role="button"]'),
+  ).filter((el) => isLocal(el));
+  for (const el of candidates) {
     const testid = el.getAttribute('data-testid') || '';
     if (/-(follow|unfollow)$/.test(testid)) return el;
     const text = (el.textContent || '').trim();
     if (FOLLOW_LABELS.includes(text) || FOLLOWING_LABELS.includes(text)) return el;
+    const aria = (el.getAttribute('aria-label') || '').trim();
+    if (aria && FOLLOW_ARIA_RE.test(aria)) return el;
   }
-  return null;
+  // Structural fallback for unlisted UI languages: the sole short
+  // header control before the post text, beside the author/time,
+  // that is not caret/Grok/translate/special. Forwarding it clicks
+  // the very same original button, so even a Subscribe-style
+  // header control behaves correctly.
+  const textEl = Array.from(root.querySelectorAll(POST_TEXT_SELECTOR)).find(
+    (el) => isLocal(el),
+  );
+  if (!textEl) return null;
+  const headerCandidates = candidates.filter((el) => {
+    const text = (el.textContent || '').trim();
+    if (!text || text.length > 28) return false;
+    if (el.closest('[role="group"]')) return false;
+    if (isSpecialCloneControl(el) || isCaretControl(el) || isGrokControl(el)) {
+      return false;
+    }
+    if (
+      TRANSLATE_TO_ORIGINAL_LABELS.includes(text) ||
+      TRANSLATE_TO_TRANSLATED_LABELS.includes(text) ||
+      SHOW_MORE_LABELS.includes(text)
+    ) {
+      return false;
+    }
+    const pos = el.compareDocumentPosition(textEl);
+    if (!(pos & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+    let node: Element | null = el.parentElement;
+    for (let depth = 0; node && node !== root && depth < 5; depth++) {
+      if (node.querySelector('time, [data-testid="User-Name"]')) return true;
+      node = node.parentElement;
+    }
+    return false;
+  });
+  return headerCandidates.length === 1 ? headerCandidates[0] : null;
 }
 
 function pollOptionsOf(root: Element): HTMLElement[] {
+  const isLocal = scopeChecker(root);
   const radios = Array.from(root.querySelectorAll<HTMLElement>('[role="radio"]')).filter(
-    (el) => isFocalScope(el, root),
+    (el) => isLocal(el),
   );
   if (radios.length > 0) return radios;
   return Array.from(
     root.querySelectorAll<HTMLElement>(
-      '[data-testid*="poll" i] button, [data-testid*="poll" i] [role="button"]',
+      '[data-testid*="poll" i] button, [data-testid*="poll" i] [role="button"], ' +
+        '[data-testid*="poll" i] [role="radio"]',
     ),
-  ).filter((el) => isFocalScope(el, root));
+  ).filter((el) => isLocal(el));
 }
 
 type EngagementKind = 'reply' | 'toggle' | 'menu';
@@ -1061,10 +2282,16 @@ type EngagementKind = 'reply' | 'toggle' | 'menu';
 function engagementKind(btn: HTMLElement): EngagementKind {
   const testid = btn.getAttribute('data-testid') || '';
   const aria = btn.getAttribute('aria-label') || '';
-  if (testid === 'reply' || /回复|回覆|Reply|返信|답글/.test(aria)) return 'reply';
+  if (
+    testid === 'reply' ||
+    /回复|回覆|reply|返信|답글|responder|répondre|antworten|rispondi|ответить|رد|yanıtla|जवाब|balas|reageren|odpowiedz|відповісти|trả lời|ตอบกลับ|svara|svare|vastaa|odpovědět|απάντηση|השב|پاسخ|جواب|উত্তর/i.test(aria)
+  ) {
+    return 'reply';
+  }
   if (
     testid === 'like' || testid === 'unlike' || testid === 'bookmark' ||
-    /喜欢|喜歡|点赞|點讚|Like|いいね|마음|书签|書籤|Bookmark|ブックマーク|북마크/.test(aria)
+    testid === 'removeBookmark' ||
+    /喜欢|喜歡|点赞|點讚|like|いいね|마음|me gusta|curtir|j'aime|gefällt|mi piace|нравится|إعجاب|beğen|पसंद|suka|leuk|lubię|подобається|thích|ถูกใจ|gilla|synes godt|tykkää|líbí|μου αρέσει|אהבתי|پسند|পছন্দ|书签|書籤|bookmark|ブックマーク|북마크|guardar|salvar|enregistrer|merken|salva|закладк|حفظ|yer işareti|बुकमार्क|simpan|opslaan|zapisz|зберегти|lưu|บันทึก|bokmärke|bogmærke|kirjanmerkki|záložka|σελιδοδείκτης|סימנייה|نشانک|বুকমার্ক/i.test(aria)
   ) {
     return 'toggle';
   }
@@ -1072,21 +2299,18 @@ function engagementKind(btn: HTMLElement): EngagementKind {
   return 'menu';
 }
 
-// The focal post's engagement bar among its [role="group"]s,
-// mirroring actionBarOf(): a video post's player is also a
-// role=group (with play/mute buttons) and usually comes FIRST,
-// and a poll can be a group too — picking the first group wired
-// the player buttons as "menu" controls and left the real
-// like/reply/share to the dead sweep, and poll options got bound
-// twice. Exclude player groups (hold a <video> / video poster, or
-// sit in a media frame that holds no engagement buttons) and poll
-// groups, then prefer the group holding .x-engagement-button
-// controls, then known engagement testids, then several buttons.
+// The scope's engagement bar among its [role="group"]s: a video
+// post's player is also a role=group (with play/mute buttons) and
+// usually comes FIRST, and a poll can be a group too — picking the
+// first group wired the player buttons as "menu" controls and left
+// the real like/reply/share to the dead sweep. Exclude player and
+// poll groups, then prefer .x-engagement-button / known testids.
 function engagementGroupOf(root: Element): HTMLElement | null {
+  const isLocal = scopeChecker(root);
   const pollOptions = pollOptionsOf(root);
   const groups = Array.from(root.querySelectorAll<HTMLElement>('[role="group"]')).filter(
     (el) => {
-      if (!isFocalScope(el, root)) return false;
+      if (!isLocal(el)) return false;
       if (!el.querySelector('button, [role="button"]')) return false;
       if (el.querySelector('video')) return false;
       if (
@@ -1120,6 +2344,448 @@ function engagementGroupOf(root: Element): HTMLElement | null {
   );
 }
 
+// --- Special clone controls --------------------------------------
+// Sensitive-media reveal, ALT badge, Space card and community-note
+// controls: each is wired to its original counterpart (reveal
+// re-clones once the media unblurs; the rest open X portal UI, so
+// they scroll the original into view, forward and close), or
+// falls back to opening the scope's status page. None is left as
+// a grey dead button.
+type SpecialKind = 'sensitive' | 'alt' | 'space' | 'community-note';
+
+const SENSITIVE_RE =
+  /sensitive|敏感|露骨|graphic|nsfw|content warning|警告|查看媒体|顯示媒體|显示媒体|show (the )?(media|photo|video|content)|view (the )?(media|content)|reveal|contenido sensible|conteúdo sensível|contenu sensible|empfindlich|contenuto sensibile|чувствит|محتوى حساس|hassas içerik|संवेदनशील|konten sensitif|gevoelige|wrażliw|чутлив|nhạy cảm|ละเอียดอ่อน|känsligt|følsomt|herkkä|citliv|ευαίσθητο|רגיש|حساس|حساس مواد|সংবেদনশীল/i;
+const GENERIC_SHOW_LABELS = [
+  '显示', '顯示', 'Show', 'View', '查看', '表示', '보기', 'Mostrar',
+  'Afficher', 'Anzeigen', 'Mostra', 'Показать', 'عرض', 'Göster',
+  'दिखाएँ', 'Tampilkan', 'Weergeven', 'Pokaż', 'Показати',
+  'Hiển thị', 'แสดง', 'Visa', 'Vis', 'Näytä', 'Zobrazit',
+  'Εμφάνιση', 'הצג', 'نمایش', 'دکھائیں', 'দেখুন',
+];
+const ALT_RE =
+  /alt text|替代文本|代替テキスト|대체 텍스트|texto alternativo|texte alternatif|alternativtext|testo alternativo|альтернативный текст|النص البديل|alternatif metin|वैकल्पिक टेक्स्ट|teks alternatif|alternatieve tekst|tekst alternatywny|альтернативний текст|văn bản thay thế|ข้อความแสดงแทน|alternativtext|alternativ tekst|vaihtoehtoinen teksti|alternativní text|εναλλακτικό κείμενο|טקסט חלופי|متن جایگزین|متبادل متن|বিকল্প পাঠ্য/i;
+
+function specialKindOf(el: HTMLElement): SpecialKind | null {
+  const text = (el.textContent || '').trim().replace(/\s+/g, ' ');
+  const aria = (el.getAttribute('aria-label') || '').trim();
+  const testid = el.getAttribute('data-testid') || '';
+  const combined = `${aria} ${text}`;
+  if (
+    text === 'ALT' ||
+    ALT_RE.test(combined) ||
+    /(^|[-_])alt($|[-_])/i.test(testid)
+  ) {
+    return 'alt';
+  }
+  if (
+    /sensitive|interstitial|reveal|show-media|content-warning/i.test(testid) ||
+    SENSITIVE_RE.test(combined)
+  ) {
+    return 'sensitive';
+  }
+  if (
+    GENERIC_SHOW_LABELS.includes(text) &&
+    (el.closest('.omx-media-frame, .omx-media-shell') ||
+      el.closest('[data-testid="tweetPhoto"]'))
+  ) {
+    return 'sensitive';
+  }
+  if (
+    /birdwatch|community.?note/i.test(testid) ||
+    COMMUNITY_NOTE_RE.test(combined)
+  ) {
+    return 'community-note';
+  }
+  // Rating controls inside a community-note block, and Join
+  // controls inside a Space card, belong to those surfaces even
+  // though their own labels do not say so.
+  let ancestor: Element | null = el.parentElement;
+  for (let depth = 0; ancestor && depth < 5; depth++) {
+    const ancestorTestid = ancestor.getAttribute('data-testid') || '';
+    if (
+      (/birdwatch|community.?note/i.test(ancestorTestid) ||
+        COMMUNITY_NOTE_RE.test(ancestor.textContent || '')) &&
+      /helpful|not helpful|rate|有帮助|沒有幫助|没有帮助|评价|评分|útil|utile|hilfreich|utile|полезно|مفيد|yararlı|उपयोगी|membantu|behulpzaam|pomocne|корисно|hữu ích|มีประโยชน์|hjälpsam|nyttig|hyödyllinen|užitečné|χρήσιμο|מועיל|مفید|সহায়ক/i.test(
+        combined,
+      )
+    ) {
+      return 'community-note';
+    }
+    if (
+      (/space/i.test(ancestorTestid) ||
+        ancestor.querySelector('a[href*="/i/spaces/"]')) &&
+      /^(join|加入|参加|참여|unirse|entrar|rejoindre|beitreten|unisciti|присоединиться|انضم|katıl|शामिल|gabung|deelnemen|dołącz|приєднатися|tham gia|เข้าร่วม|gå med|liity|připojit|συμμετοχή|הצטרף|پیوستن|যোগ)/i.test(
+        text,
+      )
+    ) {
+      return 'space';
+    }
+    ancestor = ancestor.parentElement;
+  }
+  const spaceHref = el.closest<HTMLAnchorElement>('a[href*="/i/spaces/"]');
+  if (
+    /space/i.test(testid) ||
+    spaceHref ||
+    (/\bSpaces?\b|直播|スペース|스페이스/.test(combined) &&
+      !!el.closest('[data-testid*="card" i], [role="link"]'))
+  ) {
+    return 'space';
+  }
+  return null;
+}
+
+function isSpecialCloneControl(el: Element): boolean {
+  if (
+    !(el instanceof HTMLElement) ||
+    !el.matches('button, [role="button"], [role="link"], [role="radio"], a')
+  ) {
+    return false;
+  }
+  return specialKindOf(el) !== null;
+}
+
+const MORE_LABELS = [
+  '更多', 'More', 'Más', 'Mais', 'Plus', 'Mehr', 'Altro', 'Ещё',
+  'المزيد', 'Daha fazla', 'और', 'Lainnya', 'Meer', 'Więcej',
+  'Більше', 'Thêm', 'เพิ่มเติม', 'Mer', 'Mere', 'Lisää', 'Více',
+  'Περισσότερα', 'עוד', 'بیشتر', 'مزید', 'আরও', 'その他', '더 보기',
+];
+
+function isCaretControl(el: HTMLElement): boolean {
+  if (el.getAttribute('data-testid') === 'caret') return true;
+  const aria = (el.getAttribute('aria-label') || '').trim();
+  return MORE_LABELS.includes(aria);
+}
+
+function isGrokControl(el: HTMLElement): boolean {
+  const testid = el.getAttribute('data-testid') || '';
+  if (/grok/i.test(testid)) return true;
+  const aria = el.getAttribute('aria-label') || '';
+  const text = (el.textContent || '').trim();
+  return /\bgrok\b/i.test(aria) || text === 'Grok';
+}
+
+interface CloneScope {
+  cloneRoot: Element;
+  originalRoot: Element | null;
+  statusUrl: string;
+  isQuote: boolean;
+}
+
+// Focal scope plus quoted scope(s): a nested quoted article and/or
+// the marked quote card, each mapped to the matching original
+// subtree by quoted status id (never by position alone when an id
+// is available).
+function cloneScopes(clone: Element, ctx: PopupCtx): CloneScope[] {
+  const scopes: CloneScope[] = [
+    { cloneRoot: clone, originalRoot: ctx.article, statusUrl: ctx.statusUrl, isQuote: false },
+  ];
+  const originalNested = Array.from(
+    ctx.article.querySelectorAll(ARTICLE_SELECTOR),
+  ).filter((el) => el !== ctx.article);
+  const originalCard = findQuotedCard(ctx.article);
+  const quoteUrlOf = (el: Element): string | null => {
+    const marked =
+      el.getAttribute('data-omx-quote-url') ||
+      el.getAttribute('data-omx-article-url') ||
+      el.closest('[data-omx-quote-url]')?.getAttribute('data-omx-quote-url');
+    if (marked) return marked;
+    const id = tweetIdOf(el);
+    if (id && id !== ctx.id) {
+      const link = statusLinkOf(el);
+      return link?.href || `https://x.com/i/status/${id}`;
+    }
+    return ctx.quotedPermalink;
+  };
+  const originalFor = (cloneRoot: Element): Element | null => {
+    const url = quoteUrlOf(cloneRoot);
+    const quotedId = url?.match(/\/status\/(\d+)/)?.[1];
+    if (quotedId) {
+      const byId = originalNested.find((el) => tweetIdOf(el) === quotedId);
+      if (byId) return byId;
+    }
+    const cloneId = tweetIdOf(cloneRoot);
+    if (cloneId && cloneId !== ctx.id) {
+      const byId = originalNested.find((el) => tweetIdOf(el) === cloneId);
+      if (byId) return byId;
+    }
+    if (originalCard && originalCard !== ctx.article) return originalCard;
+    return originalNested.length === 1 ? originalNested[0] : null;
+  };
+  const seen = new Set<Element>([clone]);
+  const addScope = (cloneRoot: Element | null): void => {
+    if (!cloneRoot || cloneRoot === clone || seen.has(cloneRoot)) return;
+    seen.add(cloneRoot);
+    scopes.push({
+      cloneRoot,
+      originalRoot: originalFor(cloneRoot),
+      statusUrl: quoteUrlOf(cloneRoot) || ctx.statusUrl,
+      isQuote: true,
+    });
+  };
+  // Nested quoted article first (its controls are local to it),
+  // then the quote card itself (controls sitting in the card but
+  // outside the nested article: follow/poll/translate/show-more).
+  for (const nested of clone.querySelectorAll(ARTICLE_SELECTOR)) {
+    if (nested !== clone) addScope(nested);
+  }
+  addScope(findQuotedCard(clone));
+  return scopes;
+}
+
+function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
+  const { cloneRoot, statusUrl } = scope;
+  const originalRoot = (): Element | null =>
+    originalAlive(ctx) &&
+    scope.originalRoot &&
+    scope.originalRoot.isConnected &&
+    (scope.originalRoot === ctx.article ||
+      ctx.article.contains(scope.originalRoot))
+      ? scope.originalRoot
+      : null;
+  const counterpart = (
+    cloneEl: HTMLElement,
+    candidates?: HTMLElement[],
+  ): HTMLElement | null => {
+    const origRoot = originalRoot();
+    return origRoot ? counterpartInScope(cloneEl, origRoot, candidates) : null;
+  };
+  const alreadyHandled = (el: HTMLElement): boolean =>
+    el.hasAttribute('data-omx-wired') ||
+    el.hasAttribute('data-omx-dead') ||
+    el.hasAttribute('data-omx-skip-capture');
+
+  // Show more (focal and quoted): forward to the original expand
+  // control and re-clone once the full text lands; no counterpart
+  // opens the scope's status page. (Focal full text usually
+  // replaces this control via applyFocalContent before any click.)
+  const showMore = findShowMoreControl(cloneRoot);
+  if (showMore && !alreadyHandled(showMore)) {
+    markWired(showMore);
+    showMore.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const origRoot = originalRoot();
+      const orig = origRoot ? findShowMoreControl(origRoot) : null;
+      if (!orig) {
+        window.open(statusUrl, '_blank', 'noopener');
+        return;
+      }
+      watchOriginalThenReclone(ctx, () => scopeSignature(originalRoot()));
+      forwardClick(orig);
+    });
+  }
+
+  // Translate toggle (focal and quoted): forward, then re-clone so
+  // the popup shows the other language.
+  const translation = translationStateOf(cloneRoot);
+  if (translation.toggle && !alreadyHandled(translation.toggle)) {
+    const toggle = translation.toggle;
+    markWired(toggle);
+    toggle.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const origRoot = originalRoot();
+      const orig = origRoot ? translationStateOf(origRoot).toggle : null;
+      if (!orig) {
+        window.open(statusUrl, '_blank', 'noopener');
+        return;
+      }
+      watchOriginalThenReclone(ctx, () => scopeSignature(originalRoot()));
+      forwardClick(orig);
+    });
+  }
+
+  // Caret (post menu): scroll original into view, forward, close.
+  const caret = scopeButtons(cloneRoot).find(
+    (el) => isCaretControl(el) && !alreadyHandled(el),
+  );
+  if (caret) {
+    markWired(caret);
+    caret.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const origRoot = originalRoot();
+      const orig = origRoot
+        ? counterpart(
+            caret,
+            scopeButtons(origRoot).filter((el) => isCaretControl(el)),
+          ) ||
+          scopeButtons(origRoot).find((el) => isCaretControl(el)) ||
+          null
+        : null;
+      forwardMenuControl(ctx, orig, statusUrl);
+    });
+  }
+
+  // Grok button (may sit outside the engagement group).
+  for (const grok of scopeButtons(cloneRoot).filter(
+    (el) => isGrokControl(el) && !alreadyHandled(el),
+  )) {
+    markWired(grok);
+    grok.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const origRoot = originalRoot();
+      const orig = origRoot
+        ? counterpart(
+            grok,
+            scopeButtons(origRoot).filter((el) => isGrokControl(el)),
+          )
+        : null;
+      forwardMenuControl(ctx, orig, statusUrl);
+    });
+  }
+
+  // Special controls: sensitive reveal / ALT / Space / community
+  // note. Anchors with a real href already navigate via the
+  // overlay handler; everything else forwards or falls back.
+  for (const el of scopeButtons(cloneRoot)) {
+    if (alreadyHandled(el)) continue;
+    const kind = specialKindOf(el);
+    if (!kind) continue;
+    if (el.tagName === 'A' && el.getAttribute('href')) continue;
+    el.style.setProperty('pointer-events', 'auto', 'important');
+    markWired(el);
+    el.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const spaceLink = el.closest<HTMLAnchorElement>('a[href*="/i/spaces/"]');
+      if (kind === 'space' && spaceLink?.href) {
+        window.open(spaceLink.href, '_blank', 'noopener');
+        return;
+      }
+      const origRoot = originalRoot();
+      const orig = origRoot
+        ? counterpart(
+            el,
+            scopeButtons(origRoot).filter(
+              (candidate) => specialKindOf(candidate) === kind,
+            ),
+          )
+        : null;
+      if (kind === 'sensitive') {
+        if (!orig) {
+          window.open(statusUrl, '_blank', 'noopener');
+          return;
+        }
+        watchOriginalThenReclone(ctx, () => scopeSignature(originalRoot()));
+        forwardClick(orig);
+        return;
+      }
+      // ALT / Space / community note open portal UI anchored to
+      // the original: into view, forward, close.
+      forwardMenuControl(ctx, orig, statusUrl);
+    });
+  }
+
+  // Follow (focal and quoted): forward; following->unfollow opens
+  // a confirm dialog, so that direction is a menu forward.
+  const follow = followButtonOf(cloneRoot);
+  if (follow && !alreadyHandled(follow)) {
+    markWired(follow);
+    follow.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const origRoot = originalRoot();
+      const orig = origRoot ? followButtonOf(origRoot) : null;
+      if (!orig) {
+        window.open(statusUrl, '_blank', 'noopener');
+        return;
+      }
+      if (isFollowingButton(follow)) {
+        forwardMenuControl(ctx, orig, statusUrl);
+      } else {
+        forwardClick(orig);
+        syncButtonLater(ctx, follow, () => {
+          const root = originalRoot();
+          return root ? followButtonOf(root) : null;
+        });
+      }
+    });
+  }
+
+  // Poll options (focal and quoted): forward the vote by option
+  // identity, re-clone to show results. Ambiguous/absent identity
+  // opens the status page instead of voting for the wrong option.
+  for (const option of pollOptionsOf(cloneRoot)) {
+    if (alreadyHandled(option)) continue;
+    markWired(option);
+    option.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const origRoot = originalRoot();
+      const orig = origRoot
+        ? counterpart(option, pollOptionsOf(origRoot))
+        : null;
+      if (!orig) {
+        window.open(statusUrl, '_blank', 'noopener');
+        return;
+      }
+      watchOriginalThenReclone(ctx, () => scopeSignature(originalRoot()));
+      forwardClick(orig);
+    });
+  }
+
+  // Engagement bar (focal and quoted scopes): reply opens the
+  // scope's status page; toggles forward + sync; menu controls
+  // (retweet/share/Grok/unknown) scroll into view, forward, close.
+  const group = engagementGroupOf(cloneRoot);
+  if (group) {
+    const clonePollOptions = pollOptionsOf(cloneRoot);
+    const cloneBtns = Array.from(
+      group.querySelectorAll<HTMLElement>('button, [role="button"]'),
+    ).filter((el) => !el.hasAttribute('data-omx-skip-capture'));
+    for (const btn of cloneBtns) {
+      if (alreadyHandled(btn)) continue;
+      if (clonePollOptions.includes(btn)) continue;
+      const kind = engagementKind(btn);
+      markWired(btn);
+      btn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (kind === 'reply') {
+          window.open(statusUrl, '_blank', 'noopener');
+          return;
+        }
+        const origRoot = originalRoot();
+        const origGroup = origRoot ? engagementGroupOf(origRoot) : null;
+        const orig = origGroup
+          ? counterpart(
+              btn,
+              Array.from(
+                origGroup.querySelectorAll<HTMLElement>(
+                  'button, [role="button"]',
+                ),
+              ),
+            )
+          : null;
+        if (kind === 'menu') {
+          forwardMenuControl(ctx, orig, statusUrl);
+        } else if (!orig) {
+          window.open(statusUrl, '_blank', 'noopener');
+        } else {
+          forwardClick(orig);
+          syncButtonLater(ctx, btn, () => {
+            const root = originalRoot();
+            const groupNow = root ? engagementGroupOf(root) : null;
+            return groupNow
+              ? counterpart(
+                  btn,
+                  Array.from(
+                    groupNow.querySelectorAll<HTMLElement>(
+                      'button, [role="button"]',
+                    ),
+                  ),
+                )
+              : null;
+          });
+        }
+      });
+    }
+  }
+}
+
 function wireCloneControls(clone: Element, ctx: PopupCtx): void {
   // Multi-photo carousel arrows: page the clone's own snap
   // container locally (forwarding would scroll the timeline post
@@ -1136,194 +2802,45 @@ function wireCloneControls(clone: Element, ctx: PopupCtx): void {
     });
   }
 
-  // Translate toggle: forward to the original, then re-clone so
-  // the popup shows the other language. No original → degrade
-  // and keep the text as cloned.
-  const translation = translationStateOf(clone);
-  if (translation.toggle) {
-    const toggle = translation.toggle;
-    const originalToggle = (): HTMLElement | null =>
-      originalAlive(ctx) ? translationStateOf(ctx.article).toggle : null;
-    if (originalToggle()) {
-      markWired(toggle);
-      toggle.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const orig = originalToggle();
-        if (!orig) {
-          degradeControl(toggle);
-          return;
-        }
-        watchOriginalThenReclone(ctx, () => translationSignature(ctx));
-        forwardClick(orig);
-      });
-    } else {
-      degradeControl(toggle);
-    }
-  }
-
-  // Caret (post menu): forward + close so the menu is visible.
-  const caret = Array.from(
-    clone.querySelectorAll<HTMLElement>('[data-testid="caret"], button[aria-label="更多"], button[aria-label="More"]'),
-  ).find((el) => isFocalScope(el, clone));
-  if (caret) {
-    if (originalAlive(ctx) && counterpartOf(ctx, caret)) {
-      markWired(caret);
-      caret.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const orig = originalAlive(ctx) ? counterpartOf(ctx, caret) : null;
-        if (!orig) {
-          degradeControl(caret);
-          return;
-        }
-        forwardClick(orig);
-        closeTweetPopup(false);
-      });
-    } else {
-      degradeControl(caret);
-    }
-  }
-
-  // Follow: forward; following→unfollow opens a confirm dialog
-  // under the overlay, so that direction closes the popup.
-  const follow = followButtonOf(clone);
-  if (follow) {
-    const findOriginal = (): HTMLElement | null =>
-      originalAlive(ctx) ? followButtonOf(ctx.article) : null;
-    if (findOriginal()) {
-      markWired(follow);
-      follow.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const orig = findOriginal();
-        if (!orig) {
-          degradeControl(follow);
-          return;
-        }
-        const wasFollowing = FOLLOWING_LABELS.includes((follow.textContent || '').trim()) ||
-          /-unfollow$/.test(follow.getAttribute('data-testid') || '');
-        forwardClick(orig);
-        if (wasFollowing) closeTweetPopup(false);
-        else syncButtonLater(ctx, follow, findOriginal);
-      });
-    } else {
-      degradeControl(follow);
-    }
-  }
-
-  // Poll options: forward the vote, re-clone to show results.
-  const pollOptions = pollOptionsOf(clone);
-  pollOptions.forEach((option, index) => {
-    const findOriginal = (): HTMLElement | null =>
-      originalAlive(ctx) ? pollOptionsOf(ctx.article)[index] ?? null : null;
-    if (!findOriginal()) {
-      degradeControl(option);
-      return;
-    }
-    markWired(option);
-    option.addEventListener('click', (event) => {
+  // Carousel indicator dots: page the clone locally like the
+  // arrows. Dots are pointer-events:none at rest, so force them
+  // clickable and mark wired — the dead sweep below must not
+  // degrade them. The overlay pointerup/click capture also
+  // geometry-hit-tests dots (carouselDotAt) for presses whose
+  // target is the media under the dot or that never produce a
+  // click on real X (same lesson as the arrows).
+  for (const { el, index } of carouselDotsOf(clone)) {
+    markWired(el);
+    el.style.pointerEvents = 'auto';
+    el.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      const orig = findOriginal();
-      if (!orig) {
-        degradeControl(option);
-        return;
-      }
-      // Signature: option checked-state/text, the poll area's text
-      // (results replace the options), and any result percentages
-      // in the post (covers the area node itself being replaced).
-      const area = pollAreaOf(ctx.article);
-      watchOriginalThenReclone(ctx, () => {
-        const options = pollOptionsOf(ctx.article)
-          .map((opt) => `${opt.getAttribute('aria-checked')}:${opt.textContent || ''}`)
-          .join('|');
-        const percents = (ctx.article.textContent || '').match(/\d+(?:\.\d+)?%/g) || [];
-        return `${options}#${area?.isConnected ? area.textContent || '' : ''}#${percents.join(',')}`;
-      });
-      forwardClick(orig);
+      scrollCarouselTo(clone, index);
     });
-  });
+  }
 
-  // Engagement bar (focal group only; a quoted post's bar is
-  // degraded by the sweep below). Buttons are matched to the
-  // original bar by index among non-omx buttons — new-DOM buttons
-  // have no testids and their aria-labels carry live counts.
-  const group = engagementGroupOf(clone);
-  if (group) {
-    const clonePollOptions = pollOptionsOf(clone);
-    const cloneBtns = Array.from(
-      group.querySelectorAll<HTMLElement>('button, [role="button"]'),
-    ).filter((el) => !el.hasAttribute('data-omx-skip-capture'));
-    const originalBtns = (): HTMLElement[] => {
-      if (!originalAlive(ctx)) return [];
-      const origGroup = engagementGroupOf(ctx.article);
-      if (!origGroup) return [];
-      return Array.from(
-        origGroup.querySelectorAll<HTMLElement>('button, [role="button"]'),
-      ).filter((el) => !el.hasAttribute('data-omx-skip-capture'));
-    };
-    cloneBtns.forEach((btn, index) => {
-      // Never double-bind: controls already wired/degraded above
-      // (translate/caret/follow) or poll options keep their single
-      // handler. Index is preserved for original-bar matching.
-      if (btn.hasAttribute('data-omx-wired') || btn.hasAttribute('data-omx-dead')) return;
-      if (clonePollOptions.includes(btn)) return;
-      const kind = engagementKind(btn);
-      if (kind === 'reply') {
-        // Replying needs X's composer: open the original post.
-        markWired(btn);
-        btn.addEventListener('click', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          window.open(ctx.statusUrl, '_blank', 'noopener');
-        });
-        return;
-      }
-      const findOriginal = (): HTMLElement | null => {
-        // A testid/aria counterpart only counts inside the original
-        // engagement bar — never a player/poll button elsewhere.
-        const btns = originalBtns();
-        const counterpart = counterpartOf(ctx, btn);
-        if (counterpart && btns.includes(counterpart)) return counterpart;
-        return btns[index] || null;
-      };
-      if (!findOriginal()) {
-        degradeControl(btn);
-        return;
-      }
-      markWired(btn);
-      btn.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const orig = findOriginal();
-        if (!orig) {
-          degradeControl(btn);
-          return;
-        }
-        forwardClick(orig);
-        if (kind === 'menu') closeTweetPopup(false);
-        else syncButtonLater(ctx, btn, findOriginal);
-      });
-    });
+  for (const scope of cloneScopes(clone, ctx)) {
+    wireScopeControls(scope, ctx);
   }
 
   // Dead-control sweep: anything button-like that was not wired
-  // above (quoted-post controls, card buttons, video overlays,
-  // unknown chrome) must not look clickable or take tab stops.
-  // Our own injected copy/download buttons arrive after cloning
-  // with live handlers (inline.ts) and are left alone; the
-  // overflow button is hidden by CSS (its menu would render
-  // under the popup).
+  // above (card buttons, video overlays, unknown chrome) must not
+  // look clickable or take tab stops. Our own injected
+  // copy/download buttons arrive after cloning with live handlers
+  // (inline.ts) and are left alone; the overflow button is hidden
+  // by CSS (its menu would render under the popup).
+  const dotEls = new Set(carouselDotsOf(clone).map((d) => d.el));
   clone
-    .querySelectorAll<HTMLElement>('button, [role="button"], [role="radio"]')
+    .querySelectorAll<HTMLElement>('button, [role="button"], [role="radio"], [role="tab"]')
     .forEach((el) => {
       if (el.hasAttribute('data-omx-wired') || el.hasAttribute('data-omx-dead')) return;
+      if (dotEls.has(el)) return;
       if (el.hasAttribute('data-omx-skip-capture')) return;
       if (el.closest('a[href]')) return;
       degradeControl(el);
     });
 }
+
 
 // Clone the article into the popup body. With `replace` set, the
 // fresh clone swaps in for the previous clone in place (comments
@@ -1345,7 +2862,6 @@ function cloneArticleIntoPopup(
   markArticleCards(article, clone, mainId, statusUrl);
   markQuotedCard(clone, mainId, statusUrl);
   prepareCloneMedia(clone);
-  wireCloneShowMore(clone, statusUrl);
   wireCloneControls(clone, ctx);
   if (replace && replace.isConnected) replace.replaceWith(clone);
   else body.replaceChildren(clone);
@@ -1709,40 +3225,41 @@ function markQuotedCard(clone: Element, mainId: string, statusUrl: string): void
 // click it. The full text is not in the DOM until React re-renders
 // after the click, so callers must wait a tick before cloning.
 // Returns true when a control was clicked.
-const SHOW_MORE_LABELS = ['显示更多', '顯示更多', 'Show more', 'もっと見る', '더 보기'];
+const SHOW_MORE_LABELS = [
+  '显示更多', '顯示更多', 'Show more', 'もっと見る', '더 보기',
+  'Mostrar más', 'Mostrar mais', 'Afficher plus', 'Voir plus',
+  'Mehr anzeigen', 'Mostra altro', 'Показать ещё', 'Показать еще',
+  'عرض المزيد', 'إظهار المزيد', 'Daha fazla göster', 'और दिखाएँ',
+  'और दिखाएं', 'Tampilkan lebih banyak', 'Meer weergeven',
+  'Pokaż więcej', 'Показати більше', 'Hiển thị thêm',
+  'แสดงเพิ่มเติม', 'Visa mer', 'Vis mere', 'Vis mer', 'Näytä lisää',
+  'Zobrazit více', 'Εμφάνιση περισσότερων', 'הצג עוד',
+  'نمایش بیشتر', 'مزید دکھائیں', 'আরও দেখুন', 'Ipakita pa',
+  'Tunjukkan lagi', 'Afișează mai mult', 'Továbbiak megjelenítése',
+  'Zobraziť viac', 'Prikaži više', 'Prikaži več', 'Rodyti daugiau',
+  'Rādīt vairāk', 'Näita rohkem', 'Pokaži više', 'Покажи още',
+  'Zobraz více', 'Vis mere', 'Sjá meira', 'Taispeáin níos mó',
+];
 
 function expandShowMore(article: Element): boolean {
-  const all = article.querySelectorAll('*');
-  for (const el of all) {
-    // Leaf element whose whole text is exactly the label: the
-    // innermost span, not a parent that merely contains it. In the
-    // new DOM the label sits inside a <button>; click the button
-    // (React listens there), falling back to the leaf itself.
-    if (el.children.length !== 0) continue;
-    // Only a real control: body text that happens to read
-    // 显示更多 must not be clicked (it navigates away), and a
-    // quoted post's control belongs to the quote.
-    const btn0 = el.closest<HTMLElement>('button, [role="button"]');
-    if (!btn0) continue;
-    if (el.closest(ARTICLE_SELECTOR) !== article) continue;
-    const text = (el.textContent || '').trim();
-    if (SHOW_MORE_LABELS.includes(text)) {
-      try {
-        const btn = el.closest<HTMLElement>('button, [role="button"]');
-        (btn || (el as HTMLElement)).click();
-        return true;
-      } catch {
-        return false;
-      }
-    }
+  // Focal scope only: a quoted post's control belongs to the quote,
+  // and body text that happens to read 显示更多 is not a control
+  // (findShowMoreControl requires a real button-like element).
+  const btn = findShowMoreControl(article);
+  if (!btn) return false;
+  try {
+    forwardClick(btn);
+    return true;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 // restoreFocus=false when closing because a forwarded control
 // opened an X menu/dialog: yanking focus back could dismiss it.
 function closeTweetPopup(restoreFocus = true): void {
   clearPendingTimer();
+  unlockBackgroundScroll();
   openGen++;
   const ctx = currentCtx;
   currentCtx = null;
@@ -1789,6 +3306,26 @@ export function startTweetPopup(): void {
     },
     true,
   );
+  // Drag-select guard (timeline): press travel + live selection.
+  // Dragging across quoted/reply/body text to select it must not
+  // open the popup or follow X's quote-card navigation on mouseup.
+  let timelinePointerDown: { x: number; y: number; article: Element | null } | null =
+    null;
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      const target = event.target;
+      timelinePointerDown = {
+        x: event.clientX,
+        y: event.clientY,
+        article:
+          target instanceof Element
+            ? target.closest(ARTICLE_SELECTOR)
+            : null,
+      };
+    },
+    true,
+  );
   document.addEventListener(
     'click',
     (event) => {
@@ -1811,6 +3348,58 @@ export function startTweetPopup(): void {
       // Already viewing this tweet's detail page: no need for a popup.
       const current = location.pathname.match(/\/status\/(\d+)/)?.[1];
       if (current && tweetIdOf(article) === current) return;
+      // Drag-select: a travelled press or a live selection inside
+      // this post (body, quoted card, reply text) is the user
+      // selecting text. Swallow the trailing click so neither the
+      // popup nor X's native quote/body navigation fires. Plain
+      // clicks on links/buttons with a stale selection elsewhere
+      // are untouched: the selection must intersect this article.
+      {
+        const travelled =
+          timelinePointerDown !== null &&
+          timelinePointerDown.article === article &&
+          Math.hypot(
+            event.clientX - timelinePointerDown.x,
+            event.clientY - timelinePointerDown.y,
+          ) > 8;
+        timelinePointerDown = null;
+        let selecting = false;
+        try {
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed && sel.toString().trim()) {
+            const anchorIn =
+              sel.anchorNode !== null && article.contains(sel.anchorNode);
+            const focusIn =
+              sel.focusNode !== null && article.contains(sel.focusNode);
+            selecting = anchorIn || focusIn;
+            if (selecting && sel.rangeCount > 0) {
+              try {
+                selecting = sel.getRangeAt(0).intersectsNode(target);
+              } catch {
+                /* keep anchor/focus verdict */
+              }
+            }
+          }
+        } catch {
+          /* travel distance still guards */
+        }
+        const inQuoteOrBody =
+          !!target.closest('[role="link"]') ||
+          !!target.closest(POST_TEXT_SELECTOR) ||
+          !target.closest('a, button, [role="button"], [role="radio"]');
+        if ((travelled || selecting) && inQuoteOrBody) {
+          cancelPendingOpen();
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        if (selecting && target.closest('[role="link"]')) {
+          cancelPendingOpen();
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+      }
       // Exclusions: media (lightbox / native player), the action
       // bar, links (author, time, mentions, cards) and buttons
       // keep their native behaviour; only the post body opens the
@@ -1835,24 +3424,30 @@ export function startTweetPopup(): void {
       if (img && isPostImage(img)) return;
       if (img && /pbs\.twimg\.com\/(media|card_img|amplify_video_thumb)\//.test(img.src)) return;
       if (target.closest('video')) return;
-      if (target.closest('a')) return;
-      if (target.closest('button')) return;
-      // Quote/article cards and other interactive roles keep
-      // native behaviour; drag-selecting text must not pop up.
-      // The engagement bar's gaps (the group itself, spacers
-      // between buttons) are post body for click purposes — they
-      // used to fall through to X's same-tab navigation while the
-      // rest of the body opened the popup. Buttons/links inside
-      // the group were excluded above. The translate toggle is a
-      // plain div in some DOM generations; never hijack it.
-      if (target.closest('[role="link"], [role="button"], [role="radio"]')) return;
-      if (translationStateOf(article).toggle?.contains(target)) return;
-      const selection = window.getSelection();
-      if (selection && !selection.isCollapsed && selection.toString().trim()) {
-        cancelPendingOpen();
-        return;
+      // Native interactive regions keep X's behaviour: links,
+      // buttons, every interactive role (slider/menuitem/tab/
+      // switch/...), our own skip-capture controls, article-card
+      // regions and bounded player/link-card regions whose exact
+      // target carries no role (seek track, card title). The
+      // engagement bar's gaps are post body for click purposes —
+      // they used to fall through to X's same-tab navigation
+      // while the rest of the body opened the popup.
+      // Bound by the OUTERMOST post: a quoted post's role=link
+      // card wraps the inner article, so bounding by the inner
+      // article would exclude the very card that makes the click
+      // native (comprehensive daily-links regression).
+      let outerArticle: Element = article;
+      for (
+        let parent = outerArticle.parentElement?.closest(ARTICLE_SELECTOR);
+        parent;
+        parent = parent.parentElement?.closest(ARTICLE_SELECTOR)
+      ) {
+        outerArticle = parent;
       }
-      if (target.closest('[data-omx-skip-capture]')) return;
+      if (isNativeInteractiveClick(target, outerArticle)) return;
+      // The translate toggle is a plain div in some DOM
+      // generations; never hijack it.
+      if (translationStateOf(article).toggle?.contains(target)) return;
       event.preventDefault();
       event.stopPropagation();
       // Ctrl/Cmd+click on the body: detail page in a new tab,

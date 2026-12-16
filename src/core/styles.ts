@@ -307,12 +307,24 @@ const BASE_CSS = `
   overflow: hidden;
   background: rgba(0, 0, 0, .92);
   cursor: grab;
+  /* Pointer gestures are ours (pan / swipe-page): without
+     touch-action:none the browser claims touch drags as page
+     scroll/zoom and fires pointercancel mid-gesture. */
+  touch-action: none;
+  overscroll-behavior: contain;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 .omx-lightbox[hidden] { display: none; }
+.omx-lightbox:focus { outline: none; }
 .omx-lb-img {
   max-width: 92vw;
   max-height: 92vh;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
   transition: transform .08s linear;
 }
 .omx-lb-nav {
@@ -331,6 +343,7 @@ const BASE_CSS = `
   z-index: 1;
 }
 .omx-lb-nav:hover { background: rgba(255, 255, 255, .28); }
+.omx-lb-nav:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .omx-lb-nav[hidden] { display: none; }
 .omx-lb-prev { left: 18px; }
 .omx-lb-next { right: 18px; }
@@ -491,6 +504,16 @@ const BASE_CSS = `
 .omx-tp-body .omx-media-frame.omx-multi-photo {
   width: min(64vw, 680px) !important;
   max-width: min(64vw, 680px) !important;
+}
+/* A potential scroll container is never overflow:hidden, in the
+   popup clone either: whichever ancestor X made the snap
+   scroller (frame, shell or inner track) keeps paging. */
+.omx-tp-body .omx-media-frame.omx-multi-photo,
+.omx-tp-body .omx-media-shell.omx-multi-photo,
+.omx-tp-body .omx-scroll-x {
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  scrollbar-width: none;
 }
 .omx-tp-body img[src*="pbs.twimg.com/media/"],
 .omx-tp-body img[src*="pbs.twimg.com/card_img/"],
@@ -1541,14 +1564,32 @@ export function applyLayout(layout: LayoutSettings): void {
     .omx-media-shell.omx-multi-photo {
       width: 100% !important;
       max-width: 100% !important;
-      overflow: hidden !important;
-    }
-    /* A frame that IS the carousel scroll container keeps its
-       horizontal scrolling (overflow:hidden killed wheel/swipe
-       paging when classification landed on the scroller). */
-    .omx-media-frame.omx-multi-photo.omx-scroll-x {
+      /* Never overflow:hidden on a potential scroll container.
+         The old clip self-locked: classification read back the
+         overflowX our own rule had forced to hidden, so a
+         carousel first seen before its slides laid out lost
+         omx-scroll-x forever and wheel/swipe paging died
+         (audit 2026-12-16 #1). overflow-x:auto is visually a
+         no-op when content fits (photo grids) and keeps the
+         snap scroller paging whichever ancestor it is; the
+         width/max-width above still stop spill into the next
+         column, and overflow-y:hidden keeps the height cap. */
       overflow-x: auto !important;
       overflow-y: hidden !important;
+      scrollbar-width: none;
+    }
+    .omx-media-frame.omx-multi-photo::-webkit-scrollbar,
+    .omx-media-shell.omx-multi-photo::-webkit-scrollbar,
+    .omx-scroll-x::-webkit-scrollbar { display: none; }
+    /* The scroller may be an inner shell/cap (track inside the
+       absolute layer), not the frame: any chain member tagged
+       omx-scroll-x keeps horizontal scrolling. */
+    .omx-media-frame.omx-scroll-x,
+    .omx-media-shell.omx-scroll-x,
+    .omx-media-cap.omx-scroll-x {
+      overflow-x: auto !important;
+      overflow-y: hidden !important;
+      scrollbar-width: none;
     }
     /* The width scale applies once, at the outermost frame. A frame
        nested inside a shell or another frame (carousel slide, grid

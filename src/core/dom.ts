@@ -270,27 +270,150 @@ export function carouselArrowAt(
   return null;
 }
 
-/** The horizontally scrollable snap container holding the photos. */
+/**
+ * One carousel slide's media element, in DOM order. Mixed-media
+ * posts (video + photos, lazy poster + photos) are carousels too:
+ * counting only post photos made a 1-video+1-photo post invisible
+ * to the carousel helpers (arrows fell through to the video /
+ * lightbox) and dropped the video slide from the snap targets of
+ * a 1-video+2-photo post, so paging skipped / mis-landed.
+ * A lazy poster and the <video> that replaces it are one slide,
+ * never two: posters are only counted when no video shares their
+ * slide wrapper, and a poster inside a video's wrapper is dropped.
+ */
+export function carouselSlidesOf(root: Element): HTMLElement[] {
+  const photos = postImagesOf(root).filter((img) => !isVideoPoster(img));
+  const videos = Array.from(root.querySelectorAll<HTMLVideoElement>('video')).filter(
+    (v) => isOwnPostNode(root, v),
+  );
+  const posters = Array.from(root.querySelectorAll<HTMLImageElement>('img')).filter(
+    (img) => isVideoPoster(img) && isOwnPostNode(root, img),
+  );
+  const media: HTMLElement[] = [...photos, ...videos];
+  for (const poster of posters) {
+    // Poster already represented by a <video> in the same slide
+    // wrapper (shared ancestor below the post root that holds no
+    // other slide media): one slide, not two.
+    const represented = videos.some((video) => {
+      for (let el = poster.parentElement; el && el !== root; el = el.parentElement) {
+        if (el.contains(video)) {
+          const others = [...photos, ...videos].filter((m) => m !== video && el.contains(m));
+          return others.length === 0;
+        }
+      }
+      return false;
+    });
+    if (!represented) media.push(poster);
+  }
+  // DOM order is slide order (photos/videos were collected apart).
+  media.sort((a, b) => {
+    const pos = a.compareDocumentPosition(b);
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+    return 0;
+  });
+  return media;
+}
+
+/**
+ * Is `el` a (potential) horizontal scroll container by signals
+ * that survive our own CSS? The layout stylesheet forces
+ * overflow-x:auto on multi-photo frames, and previously forced
+ * overflow:hidden — reading computed overflowX after tagging
+ * therefore read our own override back and the scroll-x verdict
+ * self-locked to false (audit 2026-12-16 #1). Native signals
+ * only: Tailwind overflow/snap classes, inline style, computed
+ * scroll-snap-type (never overridden by us), our own sticky
+ * omx-scroll-x tag, or computed overflow-x when the element does
+ * NOT carry omx-multi-photo (i.e. we have not overridden it).
+ */
+export function isPotentialScrollX(el: HTMLElement): boolean {
+  if (el.classList.contains('omx-scroll-x')) return true;
+  const cls = el.classList;
+  if (
+    cls.contains('overflow-x-auto') ||
+    cls.contains('overflow-x-scroll') ||
+    cls.contains('overflow-auto') ||
+    cls.contains('overflow-scroll') ||
+    cls.contains('snap-x')
+  ) {
+    return true;
+  }
+  const inlineOx = el.style.overflowX || el.style.overflow;
+  if (inlineOx === 'auto' || inlineOx === 'scroll') return true;
+  try {
+    const cs = getComputedStyle(el);
+    const snap = (cs as CSSStyleDeclaration & { scrollSnapType?: string }).scrollSnapType || '';
+    if (snap && snap !== 'none' && /(^|\s)x(\s|$)/.test(snap)) return true;
+    if (!cls.contains('omx-multi-photo')) {
+      if (cs.overflowX === 'auto' || cs.overflowX === 'scroll') return true;
+    }
+  } catch {
+    /* jsdom / detached: class + inline signals only */
+  }
+  return false;
+}
+
+/**
+ * The horizontally scrollable snap container holding the slides.
+ * Walks the ancestor chain of every slide (photo, video and
+ * poster alike) and only accepts an ancestor that actually
+ * contains at least two slides, so a slide's own wrapper never
+ * qualifies. Preference: innermost ancestor with native scroll
+ * signals (isPotentialScrollX); fallback: innermost ancestor
+ * whose content geometrically overflows — programmatic
+ * scrollLeft paging still works on an overflow:hidden clipper,
+ * and claiming the arrow there beats opening the lightbox.
+ * No scrollWidth>clientWidth requirement on the signal path:
+ * a lazy carousel whose slides have not laid out yet is still
+ * the carousel, and must not lose its identity (idempotent).
+ */
 export function carouselContainerOf(root: Element): HTMLElement | null {
-  const imgs = postImagesOf(root);
-  if (imgs.length < 2) return null;
+  const slides = carouselSlidesOf(root);
+  if (slides.length < 2) return null;
+  let geometric: HTMLElement | null = null;
   const seen = new Set<HTMLElement>();
-  for (const img of imgs) {
-    for (let el = img.parentElement; el && el !== root; el = el.parentElement) {
+  for (const slide of slides) {
+    for (let el = slide.parentElement; el && el !== root; el = el.parentElement) {
       if (seen.has(el)) break;
       seen.add(el);
-      if (el.scrollWidth > el.clientWidth + 4) {
-        let ox = '';
-        try {
-          ox = getComputedStyle(el).overflowX;
-        } catch {
-          /* jsdom */
-        }
-        if (ox === 'auto' || ox === 'scroll' || el.scrollLeft > 0) return el;
-      }
+      const held = slides.filter((s) => el.contains(s)).length;
+      if (held < 2) continue;
+      if (isPotentialScrollX(el)) return el;
+      if (!geometric && el.scrollWidth > el.clientWidth + 4) geometric = el;
     }
   }
-  return null;
+  return geometric;
+}
+
+/** Snap target (scrollLeft) for each slide, by slide element. */
+function carouselTargets(root: Element, container: HTMLElement): number[] {
+  const max = Math.max(0, container.scrollWidth - container.clientWidth);
+  const containerLeft = container.getBoundingClientRect().left;
+  const raw = carouselSlidesOf(root).map((media) => {
+    // The media element itself is the slide box (photo img, video,
+    // poster img all fill their slide); fall back to the photo
+    // anchor only when the img has no box of its own.
+    let slide: Element = media;
+    if (media.getBoundingClientRect().width === 0) {
+      slide = media.closest('a') || media.parentElement || media;
+    }
+    return container.scrollLeft + slide.getBoundingClientRect().left - containerLeft;
+  });
+  if (raw.length === 0) return [];
+  // Normalise: the first slide sits at a padding/centring offset
+  // (~65px real X), not 0 — unnormalised, "next" targeted that
+  // offset and mandatory snap pulled straight back to 0.
+  const base = Math.min(...raw);
+  return raw.map((x) => Math.max(0, Math.min(max, x - base)));
+}
+
+function applyCarouselScroll(container: HTMLElement, next: number): void {
+  container.dataset.omxCarouselTarget = String(Math.round(next));
+  // Instant, not smooth: smooth scrolls in the popup clone were
+  // observed never to move (phaseU/V) while manual smooth from
+  // page JS worked; snap-mandatory lands on the same target.
+  container.scrollLeft = next;
 }
 
 /** Page the carousel one snap position; wraps at the ends.
@@ -300,35 +423,127 @@ export function scrollCarousel(root: Element, dir: -1 | 1): boolean {
   if (!container) return false;
   const max = container.scrollWidth - container.clientWidth;
   if (max <= 4) return false;
-  // Snap targets from photo offsets (slides are not full-width:
-  // real X shows ~1.4 photos, step ≈ photo width + gap).
-  const containerLeft = container.getBoundingClientRect().left;
-  const raw = postImagesOf(root).map((img) => {
-    const slide = img.closest('a') || img;
-    return container.scrollLeft + slide.getBoundingClientRect().left - containerLeft;
-  });
-  // Normalise: the first slide sits at a padding/centring offset
-  // (~65px real X), not 0 — unnormalised, "next" targeted that
-  // offset and mandatory snap pulled straight back to 0.
-  const base = Math.min(...raw);
-  const targets = raw
-    .map((x) => Math.max(0, Math.min(max, x - base)))
-    .sort((a, b) => a - b);
+  const targets = [...carouselTargets(root, container)].sort((a, b) => a - b);
   const cur = container.scrollLeft;
   let next: number | undefined;
-  // Ignore near-duplicate targets (extra/stray photos offset by
+  // Ignore near-duplicate targets (extra/stray media offset by
   // a few px gave target=13, snap pulled back to 0 — phaseW).
   if (dir > 0) {
     next = targets.find((x) => x > cur + 80) ?? (cur >= max - 4 ? 0 : max);
   } else {
     next = [...targets].reverse().find((x) => x < cur - 80) ?? (cur <= 4 ? max : 0);
   }
-  container.dataset.omxCarouselTarget = String(Math.round(next));
-  // Instant, not smooth: smooth scrolls in the popup clone were
-  // observed never to move (phaseU/V) while manual smooth from
-  // page JS worked; snap-mandatory lands on the same target.
-  container.scrollLeft = next;
+  applyCarouselScroll(container, next);
   return true;
+}
+
+/** Scroll the carousel to slide `index` (dot navigation).
+ *  Returns false when there is no carousel / that slide. */
+export function scrollCarouselTo(root: Element, index: number): boolean {
+  const container = carouselContainerOf(root);
+  if (!container) return false;
+  const targets = carouselTargets(root, container);
+  if (index < 0 || index >= targets.length) return false;
+  // Already fitting / not yet laid out: the dot click is still
+  // ours to claim, there is simply nowhere to scroll yet.
+  applyCarouselScroll(container, targets[index]);
+  return true;
+}
+
+export interface CarouselDot {
+  el: HTMLElement;
+  index: number;
+}
+
+const CAROUSEL_DOT_LABEL_RE =
+  /(?:转到第|轉到第|go to slide|slide|幻灯片|幻燈片|第)\s*(\d+)|(\d+)\s*\/\s*\d+\s*[-–—]?\s*(?:轮播|輪播|carousel|幻灯片|幻燈片|slide)/i;
+
+/**
+ * Carousel indicator dots. X's dots carry no stable testid, so
+ * they are recognised by (a) a slide-number aria-label /
+ * aria-posinset, or (b) structure: a sibling group of >=2 small
+ * empty buttons (not arrows, not engagement/video controls)
+ * inside the media frame / beside the scroll container, whose
+ * count matches the slide count. Index comes from the label
+ * when present, else group order. Dots are pointer-events:none
+ * at rest like the arrows, so clicks land on the media under
+ * them — callers must geometry-hit-test (carouselDotAt) and
+ * page via scrollCarouselTo instead of letting the click open
+ * the lightbox / popup or die in the popup clone sweep.
+ */
+export function carouselDotsOf(root: Element): CarouselDot[] {
+  const slides = carouselSlidesOf(root);
+  if (slides.length < 2) return [];
+  const arrows = new Set(carouselArrowsOf(root).map((a) => a.el));
+  const candidates = Array.from(
+    root.querySelectorAll<HTMLElement>('button, [role="button"], [role="tab"], [role="radio"]'),
+  ).filter((el) => {
+    if (arrows.has(el)) return false;
+    if (el.classList.contains('x-engagement-button')) return false;
+    if (el.closest('[role="group"]')?.querySelector('.x-engagement-button')) return false;
+    // Inside the media area: a frame/shell ancestor, or sharing an
+    // ancestor with a slide below the post root. Action-bar and
+    // header buttons never qualify.
+    if (el.closest('.omx-media-frame, .omx-media-shell')) return true;
+    for (let p = el.parentElement; p && p !== root; p = p.parentElement) {
+      if (slides.some((s) => p.contains(s))) return true;
+    }
+    return false;
+  });
+  const labelled: CarouselDot[] = [];
+  for (const el of candidates) {
+    const posinset = parseInt(el.getAttribute('aria-posinset') || '', 10);
+    const m = (el.getAttribute('aria-label') || '').match(CAROUSEL_DOT_LABEL_RE);
+    const n = Number.isFinite(posinset) && posinset > 0 ? posinset : m ? parseInt(m[1] || m[2], 10) : NaN;
+    if (Number.isFinite(n) && n >= 1 && n <= slides.length) {
+      labelled.push({ el, index: n - 1 });
+    }
+  }
+  if (labelled.length >= 2) {
+    const byIndex = new Map<number, CarouselDot>();
+    for (const dot of labelled) if (!byIndex.has(dot.index)) byIndex.set(dot.index, dot);
+    return [...byIndex.values()].sort((a, b) => a.index - b.index);
+  }
+  // Structural fallback: sibling groups of empty buttons whose
+  // count equals the slide count (the dot row). A group inside a
+  // video player (controls) is excluded by the media-area filter
+  // only partially, so also require no text and no play label.
+  const groups = new Map<Element, HTMLElement[]>();
+  for (const el of candidates) {
+    if ((el.textContent || '').trim()) continue;
+    if (PLAY_LABEL_RE.test(el.getAttribute('aria-label') || '')) continue;
+    const parent = el.parentElement;
+    if (!parent) continue;
+    const group = groups.get(parent) ?? [];
+    group.push(el);
+    groups.set(parent, group);
+  }
+  for (const group of groups.values()) {
+    if (group.length === slides.length) {
+      return group.map((el, index) => ({ el, index }));
+    }
+  }
+  return [];
+}
+
+/** Dot whose box contains the click point (dots may be
+ *  pointer-events:none, so the event target is the media). */
+export function carouselDotAt(
+  root: Element,
+  clientX: number,
+  clientY: number,
+): CarouselDot | null {
+  for (const dot of carouselDotsOf(root)) {
+    const r = dot.el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    if (
+      clientX >= r.left - 4 && clientX <= r.right + 4 &&
+      clientY >= r.top - 4 && clientY <= r.bottom + 4
+    ) {
+      return dot;
+    }
+  }
+  return null;
 }
 
 const VIDEO_POSTER_ALT_RE =

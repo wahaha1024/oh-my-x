@@ -363,13 +363,54 @@ function cellForArticle(article: HTMLElement): HTMLElement | null {
 }
 
 /**
+ * Contexts the filter must never hide posts in (0.9.38 audit
+ * subset C #11), however strong the verdict:
+ *  - our own tweet-popup clone (and any script UI): the user
+ *    explicitly opened this post; hiding the clone left a
+ *    placeholder bar inside the popup instead of the post.
+ *  - the detail page's focal post (URL /status/<id> == post id):
+ *    explicitly navigated to. Replies on the same page are still
+ *    judged — only the focal post is exempt.
+ *  - DM conversations (/i/chat, /messages): a post someone sent
+ *    you is not timeline spam to silently collapse.
+ *  - bookmarks (/i/bookmarks, and /i/history whose default tab is
+ *    书签 — phaseZ3; /i/history/likes is a different tab and stays
+ *    filterable): deliberately saved posts.
+ *  - native dialogs (quote/reply compose previews, share sheets):
+ *    the post is shown as context for an action in progress.
+ * Exclusion is per-context, not a pardon: FILTERED_IDS / network
+ * verdicts are left untouched, so the same post is hidden again
+ * when it appears on the timeline.
+ */
+function isFilterExcludedContext(article: Element): boolean {
+  if (
+    article.closest(
+      '.omx-tweet-popup, .omx-lightbox, #omx-root, ' +
+        '[role="dialog"], [aria-modal="true"], [data-testid="DMConversation"]',
+    )
+  ) {
+    return true;
+  }
+  const path = location.pathname;
+  if (/^\/(i\/chat|messages)(\/|$)/.test(path)) return true;
+  if (/^\/i\/bookmarks(\/|$)/.test(path) || /^\/i\/history\/?$/.test(path)) {
+    return true;
+  }
+  const focalId = path.match(/\/status\/(\d+)/)?.[1];
+  if (focalId && tweetIdOf(article) === focalId) return true;
+  return false;
+}
+
+/**
  * Every post the filter judges independently: outermost posts
  * plus thread-nested focal/reply posts. postElements() alone
  * returns only the outermost element, which on a detail page is
  * the id-less thread container — network verdicts for the inner
  * posts could never be matched to a DOM node, and a settings
  * change never unhid/re-hid them. Quoted posts stay excluded
- * (see isThreadNested).
+ * (see isThreadNested), as do the contexts above (popup clone,
+ * detail focal, DM, bookmarks, dialogs) so network verdicts
+ * (flushHideById indexes through here) cannot hide them either.
  */
 function filterableArticles(): HTMLElement[] {
   const all = Array.from(document.querySelectorAll<HTMLElement>(ARTICLE_SELECTOR));
@@ -382,7 +423,11 @@ function filterableArticles(): HTMLElement[] {
     }
     return id;
   };
-  return all.filter((article) => ancestorArticles(article).every((a) => idOf(a) === ''));
+  return all.filter(
+    (article) =>
+      !isFilterExcludedContext(article) &&
+      ancestorArticles(article).every((a) => idOf(a) === ''),
+  );
 }
 
 // Placeholder bars (v0.9.32, audit #3): a hidden post leaves a
@@ -843,6 +888,11 @@ function matchedBlockWord(text: string, handle: string): string {
 function shouldHide(article: Element): string {
   const settings = getSettings();
   if (!settings.enabled) return '';
+  // Popup clone / detail focal / DM / bookmarks / dialog contexts
+  // are never hidden (see isFilterExcludedContext). scanArticles
+  // checks too (to unhide a cell that moved into such a context);
+  // this guard keeps every other caller honest.
+  if (isFilterExcludedContext(article)) return '';
   const id = tweetIdOf(article);
   const text = articleText(article);
   const handle = handleOf(article);
@@ -909,6 +959,14 @@ function scanArticles(articles: Iterable<HTMLElement>): void {
     ) continue;
     const cell = cellForArticle(article);
     if (!cell) continue;
+    // Excluded context (popup clone, detail focal, DM, bookmarks,
+    // dialog): never hide, and restore a cell hidden earlier on
+    // the timeline whose node SPA navigation reused here. The
+    // cached verdict stays, so returning to the timeline re-hides.
+    if (isFilterExcludedContext(article)) {
+      if (HIDDEN_CELLS.has(cell)) unhideCell(cell);
+      continue;
+    }
     const verdict = shouldHide(article);
     if (verdict) {
       const { reason, detail } = splitVerdict(verdict);
@@ -974,7 +1032,10 @@ export function startFiltering(): void {
     node instanceof Element &&
     (node.classList.contains('omx-hidden-bar') ||
       node.classList.contains('omx-inline-btn') ||
-      node.id === 'omx-root');
+      node.id === 'omx-root' ||
+      // Popup clone churn (open, comment load, media wiring) is
+      // an excluded context; never queue scans for it.
+      node.closest('.omx-tweet-popup, .omx-lightbox, #omx-root') !== null);
 
   if (observer) observer.disconnect();
   observer = new MutationObserver((mutations) => {
@@ -988,14 +1049,24 @@ export function startFiltering(): void {
     // proportional to hidden count × batch rate.
     for (const cell of HIDDEN_CELLS.keys()) {
       if (!cell.isConnected || isExpandedCell(cell)) continue;
+      const article = cell.matches(ARTICLE_SELECTOR)
+        ? cell
+        : cell.querySelector<HTMLElement>(ARTICLE_SELECTOR);
+      // A hidden cell SPA navigation reused in an excluded
+      // context (bookmarks/DM/detail focal/dialog) must be
+      // restored even though its hidden class/bar are intact —
+      // scanArticles unhides it. Route changes always produce a
+      // mutation batch, so this recheck sees the new pathname.
+      if (article && isFilterExcludedContext(article)) {
+        dirty.add(article);
+        flush();
+        continue;
+      }
       if (
         cell.classList.contains('omx-cell-hidden') &&
         cell.getAttribute(HIDDEN_ATTR) === HIDDEN_REASON.get(cell) &&
         HIDDEN_BARS.get(cell)?.parentNode === cell
       ) continue;
-      const article = cell.matches(ARTICLE_SELECTOR)
-        ? cell
-        : cell.querySelector<HTMLElement>(ARTICLE_SELECTOR);
       if (article) {
         dirty.add(article);
         flush();

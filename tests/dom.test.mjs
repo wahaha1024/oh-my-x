@@ -6,7 +6,7 @@ import { indexedDB } from 'fake-indexeddb';
 
 const bundle = await readFile(new URL('../dist/oh-my-x.user.js', import.meta.url), 'utf8');
 
-function makeDom(bodyHtml, seedSettings) {
+function makeDom(bodyHtml, seedSettings, url) {
   const dom = new JSDOM(
     `<!doctype html><html><head></head><body>
       ${bodyHtml ?? `<main>
@@ -17,7 +17,7 @@ function makeDom(bodyHtml, seedSettings) {
         </article>
       </main>`}
     </body></html>`,
-    { url: 'https://x.com/home', runScripts: 'outside-only', pretendToBeVisual: true },
+    { url: url ?? 'https://x.com/home', runScripts: 'outside-only', pretendToBeVisual: true },
   );
   const { window } = dom;
   const store = new Map();
@@ -3390,4 +3390,508 @@ test('carousel arrows page timeline + popup, lightbox has nav', async () => {
   assert.equal(clone.car.scrollLeft, 300, 'trailing click does not page twice');
   clone.prev.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 18, clientY: 100 }));
   assert.equal(clone.car.scrollLeft, 0, 'popup prev pages back');
+});
+
+// --- 0.9.39: 12 interaction-hijack categories --------------------
+
+test('0.9.39 carousel: mixed media dots page timeline + popup clone, scroll-x tagged', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">mixed media post</div>
+      <div class="flex flex-col"><div class="relative overflow-hidden">
+        <div class="car snap-x" style="overflow-x:auto">
+          <div><video src="https://video.twimg.com/v1.mp4" poster="https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg"></video></div>
+          <a href="/alice/status/111/photo/2"><img src="https://pbs.twimg.com/media/p2.jpg"></a>
+          <a href="/alice/status/111/photo/3"><img src="https://pbs.twimg.com/media/p3.jpg"></a>
+        </div>
+        <button aria-label="上一个">‹</button>
+        <button aria-label="下一步">›</button>
+        <div class="dots">
+          <button aria-label="转到第 1 张幻灯片"></button>
+          <button aria-label="转到第 2 张幻灯片"></button>
+          <button aria-label="转到第 3 张幻灯片"></button>
+        </div>
+      </div></div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+    <div role="article"><article role="none">
+      <div><a href="/bob"><span>Bob</span></a>
+      <a href="/bob/status/222"><time>2h</time></a></div>
+      <div dir="auto" class="text-body font-normal">single video</div>
+      <div class="flex flex-col"><div class="relative overflow-hidden single-vid">
+        <video src="https://video.twimg.com/v2.mp4"></video>
+      </div></div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const doc = window.document;
+  const stub = (root) => {
+    const car = root.querySelector('.car');
+    Object.defineProperty(car, 'scrollWidth', { value: 900, configurable: true });
+    Object.defineProperty(car, 'clientWidth', { value: 300, configurable: true });
+    car.scrollLeft = 0;
+    car.getBoundingClientRect = () => ({ left: 0, top: 0, right: 300, bottom: 200, width: 300, height: 200 });
+    const slides = [...car.querySelectorAll('video, img')];
+    slides.forEach((el, i) => {
+      el.getBoundingClientRect = () => ({ left: i * 300 - car.scrollLeft, top: 0, right: i * 300 + 300 - car.scrollLeft, bottom: 200, width: 300, height: 200 });
+    });
+    const dots = [...root.querySelectorAll('.dots button')];
+    dots.forEach((d, i) => {
+      d.getBoundingClientRect = () => ({ left: 130 + i * 16, top: 182, right: 138 + i * 16, bottom: 190, width: 8, height: 8 });
+    });
+    const next = root.querySelector('button[aria-label="下一步"]');
+    next.getBoundingClientRect = () => ({ left: 264, top: 82, right: 300, bottom: 118, width: 36, height: 36 });
+    return { car, slides, dots, next };
+  };
+  const tl = stub(doc);
+  // Overflow residue: the snap scroller keeps scroll-x identity;
+  // a lone video wrapper must not gain it.
+  assert.ok(doc.querySelector('.car').classList.contains('omx-scroll-x') ||
+    doc.querySelector('.omx-multi-photo .omx-scroll-x, .omx-scroll-x'),
+    'carousel scroller tagged omx-scroll-x');
+  assert.equal(doc.querySelector('.single-vid').classList.contains('omx-scroll-x'), false,
+    'single video wrapper not scroll-x');
+  // Dot 3 press lands on the photo under the pointer-events:none
+  // dot: pages to slide 3, no lightbox.
+  tl.slides[1].dispatchEvent(new window.MouseEvent('click',
+    { bubbles: true, cancelable: true, clientX: 166, clientY: 186 }));
+  assert.equal(tl.car.scrollLeft, 600, 'timeline dot click pages to slide 3');
+  let lb = doc.querySelector('.omx-lightbox');
+  assert.ok(!lb || lb.hidden, 'no lightbox on dot click');
+  // Next-arrow press over the VIDEO slide pages instead of
+  // toggling playback (arrow check precedes video exclusion).
+  tl.car.scrollLeft = 0;
+  tl.slides[0].dispatchEvent(new window.MouseEvent('click',
+    { bubbles: true, cancelable: true, clientX: 280, clientY: 100 }));
+  assert.equal(tl.car.scrollLeft, 300, 'arrow over video slide pages carousel');
+  // Popup clone: dots wired (not dead-swept), pointerup geometry
+  // pages, trailing click does not page twice.
+  doc.querySelector('.text-body').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const clone = stub(popup);
+  for (const d of clone.dots) {
+    assert.equal(d.hasAttribute('data-omx-dead'), false, 'clone dot not dead');
+    assert.equal(d.hasAttribute('data-omx-wired'), true, 'clone dot wired');
+    assert.equal(d.style.pointerEvents, 'auto', 'clone dot clickable');
+  }
+  clone.slides[1].dispatchEvent(new window.MouseEvent('pointerup',
+    { bubbles: true, cancelable: true, clientX: 150, clientY: 186 }));
+  assert.equal(clone.car.scrollLeft, 300, 'popup dot pointerup pages clone');
+  clone.slides[1].dispatchEvent(new window.MouseEvent('click',
+    { bubbles: true, cancelable: true, clientX: 150, clientY: 186 }));
+  assert.equal(clone.car.scrollLeft, 300, 'trailing click does not page twice');
+  clone.dots[0].dispatchEvent(new window.MouseEvent('click',
+    { bubbles: true, cancelable: true, clientX: 134, clientY: 186 }));
+  assert.equal(clone.car.scrollLeft, 0, 'clone dot click pages back to slide 1');
+});
+
+test('0.9.39 popup menu scrolls original into view; identity forwarding survives reorder', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a>
+      <button data-testid="caret" aria-label="更多">…</button></div>
+      <div dir="auto" class="text-body font-normal">menu post</div>
+      <div role="group">
+        <button class="x-engagement-button" data-testid="reply" aria-label="回复">r</button>
+        <button class="x-engagement-button" data-testid="like" aria-label="喜欢 5">l</button>
+        <button class="x-engagement-button" data-testid="bookmark" aria-label="书签">b</button>
+      </div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  const orig = doc.querySelector('main article');
+  const origLike = orig.querySelector('[data-testid="like"]');
+  const origBookmark = orig.querySelector('[data-testid="bookmark"]');
+  const origCaret = orig.querySelector('[data-testid="caret"]');
+  const clicks = [];
+  for (const [name, el] of [['like', origLike], ['bookmark', origBookmark], ['caret', origCaret]]) {
+    el.addEventListener('click', () => clicks.push(name));
+  }
+  doc.querySelector('.text-body').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  // React re-renders the original bar in a different order with
+  // new counts; index matching would hit bookmark for like.
+  const bar = orig.querySelector('[role="group"]');
+  bar.append(origLike, origBookmark);
+  origLike.setAttribute('aria-label', '喜欢 9');
+  popup.querySelector('[data-testid="like"]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.deepEqual(clicks, ['like'], 'clone like forwards to original like by identity');
+  // Caret menu: original is off-screen; forwarding must scroll it
+  // into view first, then close the popup so the portal menu shows.
+  let scrolled = 0;
+  origCaret.scrollIntoView = () => { scrolled++; };
+  origCaret.getBoundingClientRect = () => ({ left: 10, top: -400, right: 40, bottom: -370, width: 30, height: 30 });
+  window.scrollBy = () => {};
+  popup.querySelector('[data-testid="caret"]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.ok(scrolled >= 1, 'original caret scrolled into view before forward');
+  assert.deepEqual(clicks, ['like', 'caret'], 'caret forwarded');
+  assert.equal(popup.hidden, true, 'popup closes for portal menu');
+});
+
+test('0.9.39 popup swallows X shortcuts + scroll keys; drag-select does not navigate', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">shortcut post</div>
+      <div role="link" class="quote-card">
+        <div><a href="/bob"><span>Bob</span></a>
+        <a href="/bob/status/222"><time>2h</time></a></div>
+        <div dir="auto" class="text-body font-normal">quoted text here</div>
+      </div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  // Timeline drag-select: travelled press on body must not pop up.
+  const body = doc.querySelector('main .text-body');
+  body.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+  const dragClick = new window.MouseEvent('click', { bubbles: true, cancelable: true, clientX: 120, clientY: 10 });
+  body.dispatchEvent(dragClick);
+  let popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(!popup || popup.hidden, 'drag-select does not open popup');
+  assert.equal(dragClick.defaultPrevented, true, 'drag trailing click swallowed');
+  // Plain click opens.
+  body.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+  body.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, clientX: 12, clientY: 10 }));
+  await new Promise((r) => setTimeout(r, 60));
+  popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens on plain click');
+  const seen = [];
+  doc.addEventListener('keydown', (e) => seen.push(e.key));
+  const popupBody = popup.querySelector('.omx-tp-body');
+  Object.defineProperty(popupBody, 'clientHeight', { value: 400, configurable: true });
+  Object.defineProperty(popupBody, 'scrollHeight', { value: 2000, configurable: true });
+  popupBody.scrollTop = 0;
+  for (const k of ['l', 'r', 'n', '/', 'j', 'k', 'g', 'b', 'm', 't', '?']) {
+    const ev = new window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true });
+    popupBody.dispatchEvent(ev);
+    assert.equal(ev.defaultPrevented, true, `shortcut ${k} swallowed`);
+  }
+  assert.deepEqual(seen, [], 'no X shortcut reaches page handlers');
+  const arrow = new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+  popupBody.dispatchEvent(arrow);
+  assert.equal(arrow.defaultPrevented, true, 'scroll key claimed');
+  assert.ok(popupBody.scrollTop > 0, 'ArrowDown scrolls popup body, not timeline');
+  assert.deepEqual(seen, [], 'scroll key shielded');
+  const ctrl = new window.KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true, cancelable: true });
+  popupBody.dispatchEvent(ctrl);
+  assert.equal(ctrl.defaultPrevented, false, 'Ctrl combo passes through');
+  // Drag-select inside the quoted card must not navigate.
+  const opened = [];
+  window.open = (url) => { opened.push(url); return null; };
+  const quoteText = [...popup.querySelectorAll('.text-body')].find((el) => el.textContent.includes('quoted'));
+  quoteText.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+  quoteText.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, clientX: 140, clientY: 10 }));
+  assert.deepEqual(opened, [], 'quote drag-select does not navigate');
+  assert.equal(popup.hidden, false, 'popup stays open after drag-select');
+});
+
+test('0.9.39 popup sensitive reveal + ALT badge are wired, not dead', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">sensitive post</div>
+      <div class="flex flex-col"><div class="relative overflow-hidden">
+        <img src="https://pbs.twimg.com/media/s1.jpg">
+        <button class="reveal" aria-label="显示媒体">显示</button>
+        <button class="alt" aria-label="替代文本">ALT</button>
+      </div></div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  const clicks = [];
+  doc.querySelector('main .reveal').addEventListener('click', () => clicks.push('reveal'));
+  doc.querySelector('main .alt').addEventListener('click', () => clicks.push('alt'));
+  window.scrollBy = () => {};
+  const open = async () => {
+    doc.querySelector('main .text-body')
+      .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 60));
+    return doc.querySelector('.omx-tweet-popup');
+  };
+  let popup = await open();
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  for (const sel of ['.reveal', '.alt']) {
+    const el = popup.querySelector(sel);
+    assert.ok(el, `clone ${sel} exists`);
+    assert.equal(el.hasAttribute('data-omx-dead'), false, `clone ${sel} not dead`);
+    assert.equal(el.hasAttribute('data-omx-wired'), true, `clone ${sel} wired`);
+  }
+  // Sensitive reveal forwards and keeps the popup open (re-clone
+  // once the original unblurs).
+  popup.querySelector('.reveal')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.deepEqual(clicks, ['reveal'], 'reveal forwarded to original');
+  assert.equal(popup.hidden, false, 'popup stays open after reveal');
+  popup.querySelector('.omx-tp-close')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  // ALT opens X portal UI: forward + close.
+  popup = await open();
+  popup.querySelector('.alt')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.deepEqual(clicks, ['reveal', 'alt'], 'ALT forwarded to original');
+  assert.equal(popup.hidden, true, 'popup closes for ALT portal');
+});
+
+test('0.9.39 popup multi-video/GIF identity + rich long-text links', async () => {
+  const fullText = 'Hi @bob see #topic and example.com/story plus tail https://t.co/media1';
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">Hi @bob see</div>
+      <button><span>显示更多</span></button>
+      <div class="omx-media-frame"><video src="blob:https://x.com/a" poster="https://pbs.twimg.com/amplify_video_thumb/VID1/img/a.jpg"></video></div>
+      <div class="omx-media-frame"><video src="blob:https://x.com/b" poster="https://pbs.twimg.com/amplify_video_thumb/VID2/img/b.jpg"></video></div>
+      <div class="omx-media-frame"><video src="blob:https://x.com/c" poster="https://pbs.twimg.com/tweet_video_thumb/GIF1.jpg"></video></div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { popup: { enabled: true, autoExpandShowMore: false } });
+  const { window } = dom;
+  const doc = window.document;
+  doc.cookie = 'ct0=testct0';
+  const media = (id, type, poster, url) => ({
+    media_key: id, type, media_url_https: poster,
+    video_info: { variants: [{ content_type: 'video/mp4', bitrate: 900, url }] },
+  });
+  const focal = {
+    rest_id: '111',
+    core: { user_results: { result: { core: { screen_name: 'alice', name: 'alice' } } } },
+    legacy: {
+      full_text: fullText, reply_count: 0,
+      entities: {
+        user_mentions: [{ screen_name: 'bob', indices: [3, 7] }],
+        hashtags: [{ text: 'topic', indices: [12, 18] }],
+        urls: [{ display_url: 'example.com/story', expanded_url: 'https://example.com/story', url: 'https://t.co/x1', indices: [23, 40] }],
+        media: [{ display_url: 'pic.x.com/media1', expanded_url: 'https://x.com/alice/status/111/photo/1', url: 'https://t.co/media1', indices: [51, 69] }],
+      },
+      extended_entities: { media: [
+        // Payload order deliberately differs from DOM order:
+        // identity (poster key), not position, must assign URLs.
+        media('m2', 'video', 'https://pbs.twimg.com/amplify_video_thumb/VID2/img/b.jpg', 'https://video.twimg.com/v2.mp4'),
+        media('m1', 'video', 'https://pbs.twimg.com/amplify_video_thumb/VID1/img/a.jpg', 'https://video.twimg.com/v1.mp4'),
+        media('m3', 'animated_gif', 'https://pbs.twimg.com/tweet_video_thumb/GIF1.jpg', 'https://video.twimg.com/gif1.mp4'),
+      ] },
+    },
+  };
+  const payload = { data: { threaded_conversation_with_injections_v2: { instructions: [
+    { type: 'TimelineAddEntries', entries: [
+      { entryId: 'tweet-111', content: { entryType: 'TimelineTimelineItem',
+        itemContent: { tweet_results: { result: focal } } } },
+    ] },
+  ] } } };
+  window.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/i/web/status/')) {
+      return { ok: true, status: 200, text: async () =>
+        'key:"qid12345{\\"focalTweetId\\":\\"111\\"}",name:"TweetDetail"' };
+    }
+    if (u.includes('/i/api/graphql/')) {
+      return { ok: true, status: 200, json: async () => payload };
+    }
+    throw new Error('unexpected fetch ' + u);
+  };
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  doc.querySelector('main .text-body')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 350));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const videos = [...popup.querySelectorAll('video')];
+  assert.equal(videos.length, 3, 'three clone videos');
+  assert.equal(videos[0].src, 'https://video.twimg.com/v1.mp4', 'first video gets its own mp4');
+  assert.equal(videos[1].src, 'https://video.twimg.com/v2.mp4', 'second video not dead / not first mp4');
+  assert.equal(videos[2].src, 'https://video.twimg.com/gif1.mp4', 'GIF gets its mp4');
+  assert.equal(videos[0].controls, true, 'video native controls');
+  assert.equal(videos[0].autoplay, false, 'video does not autoplay');
+  assert.equal(videos[2].controls, false, 'GIF no controls');
+  assert.equal(videos[2].loop, true, 'GIF loops');
+  assert.equal(videos[2].muted, true, 'GIF muted');
+  const textEl = popup.querySelector('.text-body');
+  assert.match(textEl.textContent, /plus tail/, 'full text swapped in');
+  assert.doesNotMatch(textEl.textContent, /t\.co\/media1/, 'trailing media t.co dropped');
+  const hrefs = [...textEl.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+  assert.ok(hrefs.includes('https://x.com/bob'), 'mention link preserved: ' + hrefs);
+  assert.ok(hrefs.includes('https://x.com/hashtag/topic'), 'hashtag link preserved: ' + hrefs);
+  assert.ok(hrefs.includes('https://example.com/story'), 'url entity expanded: ' + hrefs);
+});
+
+test('0.9.39 timeline click exclusion: slider/menu/article/link-card native, body popup', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">body text</div>
+      <div class="player"><video src="https://video.twimg.com/v.mp4"></video>
+        <div class="seek-track"><div role="slider" aria-label="seek"></div></div>
+      </div>
+      <div role="menu"><div role="menuitem" class="mi">menu item</div></div>
+      <div class="linkcard">
+        <img src="https://pbs.twimg.com/card_img/9.jpg">
+        <div class="card-title">Card title</div>
+      </div>
+      <div class="articlecard">
+        <div data-testid="article-cover-image"></div>
+        <div class="article-title">Article title</div>
+      </div>
+      <div role="link" class="quote-card">
+        <div role="article"><article role="none">
+          <div><a href="/bob/status/222"><time>2h</time></a></div>
+          <div dir="auto" class="text-body font-normal quoted-body">quoted inner</div>
+        </article></div>
+      </div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  for (const sel of ['.seek-track', '[role="slider"]', '.mi', '.card-title', '.article-title', '.quoted-body']) {
+    const ev = new window.MouseEvent('click', { bubbles: true, cancelable: true });
+    doc.querySelector(sel).dispatchEvent(ev);
+    const popup = doc.querySelector('.omx-tweet-popup');
+    assert.ok(!popup || popup.hidden, `${sel} click not hijacked into popup`);
+    assert.equal(ev.defaultPrevented, false, `${sel} click left to X`);
+  }
+  doc.querySelector('.text-body')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(doc.querySelector('.omx-tweet-popup').hidden, false, 'body click still opens popup');
+});
+
+test('0.9.39 browse hotkeys: g-sequence/compose blocked, hover expiry on scroll', async () => {
+  const dom = makeDom(`<main>
+    <div class="composer"><div data-testid="tweetTextarea_0" contenteditable="true"></div></div>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">hotkey post</div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { hotkeys: true });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  const toasts = () => [...doc.querySelectorAll('.omx-toast')].map((t) => t.textContent);
+  const press = (target, k, extra = {}) =>
+    target.dispatchEvent(new window.KeyboardEvent('keydown',
+      { key: k, bubbles: true, cancelable: true, ...extra }));
+  doc.querySelector('.text-body')
+    .dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, cancelable: true }));
+  press(doc.body, 'g');
+  press(doc.body, 's');
+  assert.deepEqual(toasts(), [], 'g+s is X settings, no screenshot');
+  press(doc.querySelector('[data-testid="tweetTextarea_0"]'), 's');
+  assert.deepEqual(toasts(), [], 's in composer does not screenshot');
+  press(doc.body, 'S', { shiftKey: true });
+  assert.deepEqual(toasts(), [], 'Shift+S does not screenshot');
+  // Scroll that moves the hovered post out from under the
+  // pointer expires it; a scroll keeping it under the pointer
+  // (scrollIntoView-to-hover) does not.
+  const article = doc.querySelector('article');
+  article.getBoundingClientRect = () =>
+    ({ left: 0, top: 0, right: 400, bottom: 200, width: 400, height: 200 });
+  doc.querySelector('.text-body').dispatchEvent(new window.MouseEvent('mouseover',
+    { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
+  window.dispatchEvent(new window.Event('scroll'));
+  press(doc.body, 'g');
+  press(doc.body, 'x'); // consume nothing; hover must survive scroll
+  article.getBoundingClientRect = () =>
+    ({ left: 0, top: 600, right: 400, bottom: 800, width: 400, height: 200 });
+  window.dispatchEvent(new window.Event('scroll'));
+  press(doc.body, 's');
+  assert.deepEqual(toasts(), [], 's after scroll-away: hover expired');
+  // Re-hover: bare s screenshots (toast appears).
+  doc.querySelector('.text-body')
+    .dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, cancelable: true }));
+  press(doc.body, 's');
+  assert.ok(toasts().length >= 1, 'bare s screenshots hovered post: ' + toasts());
+});
+
+test('0.9.39 filter contexts: bookmarks/DM/dialog/detail-focal exempt, reply judged', async () => {
+  const spam = (id, handle) => omxPost(id, handle, '福利姬私信我 t.me/abc');
+  const seed = { filter: { adultSpam: true, adultSpamLevel: 'standard' } };
+  const run = async (html, url) => {
+    const dom = makeDom(html, seed, url);
+    dom.window.eval(bundle);
+    await new Promise((r) => setTimeout(r, 450));
+    return dom.window.document;
+  };
+  // Timeline baseline: hidden.
+  let doc = await run(`<main><ul>${spam(9101, 'spambot')}</ul></main>`, 'https://x.com/home');
+  assert.ok(doc.getElementById('cell9101').classList.contains('omx-cell-hidden'),
+    'timeline spam hidden');
+  // Bookmarks + DM: exempt.
+  doc = await run(`<main><ul>${spam(9102, 'spambot')}</ul></main>`, 'https://x.com/i/bookmarks');
+  assert.equal(doc.getElementById('cell9102').classList.contains('omx-cell-hidden'), false,
+    'bookmarked post not hidden');
+  doc = await run(`<main><ul>${spam(9103, 'spambot')}</ul></main>`, 'https://x.com/messages/123');
+  assert.equal(doc.getElementById('cell9103').classList.contains('omx-cell-hidden'), false,
+    'DM post not hidden');
+  // Native dialog preview: exempt.
+  doc = await run(`<main><div role="dialog"><ul>${spam(9104, 'spambot')}</ul></div></main>`,
+    'https://x.com/home');
+  assert.equal(doc.getElementById('cell9104').classList.contains('omx-cell-hidden'), false,
+    'dialog preview not hidden');
+  // Detail page: focal exempt, spam reply still judged.
+  doc = await run(`<main><ul>${spam(9105, 'spambot')}${spam(9106, 'spambot2')}</ul></main>`,
+    'https://x.com/spambot/status/9105');
+  assert.equal(doc.getElementById('cell9105').classList.contains('omx-cell-hidden'), false,
+    'detail focal not hidden');
+  assert.ok(doc.getElementById('cell9106').classList.contains('omx-cell-hidden'),
+    'detail reply still filtered');
+});
+
+test('0.9.39 popup scroll lock never overflow-hides html/body (virtual list survives)', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">lock post</div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  doc.querySelector('.text-body')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  assert.notEqual(doc.documentElement.style.overflow, 'hidden',
+    'html overflow not hidden (Firefox scroll reset unmounts original)');
+  assert.notEqual(doc.body.style.overflow, 'hidden', 'body overflow not hidden');
+  assert.equal(doc.body.style.overscrollBehavior, 'contain', 'overscroll contained');
+  popup.querySelector('.omx-tp-close')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.equal(doc.body.style.overscrollBehavior, '', 'overscroll restored on close');
 });

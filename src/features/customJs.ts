@@ -31,12 +31,44 @@ function pageWindow(): OmxWindow {
 // page access. The remote URL is fetched with GM_xmlhttpRequest, so
 // it must be on a host the script is allowed to connect to
 // (raw.githubusercontent.com); other hosts fail the fetch.
-function exposeDebugHandle(): void {
-  try {
-    const w = pageWindow();
-    w.__omx = {
+// The master switch gates custom JS exactly like every other
+// feature: master off => no execution (not even a manual "Run
+// now") and no window.__omx exposure, whatever customJs.enabled
+// says. Turning the master off retracts the handle (see
+// startCustomJs) and stops a run between its remote/inline stages.
+function masterEnabled(): boolean {
+  return getSettings().enabled === true;
+}
+
+// window.__omx hardening (audit §8): a non-configurable,
+// non-writable data property could never be retracted — delete and
+// defineProperty both fail on configurable:false — so the handle
+// would outlive the master/custom-JS switch. Instead the property
+// is a non-configurable ACCESSOR whose getter returns the handle
+// only while we keep it exposed (exposedHandle below, reachable
+// only from this module's closure). Page scripts therefore cannot
+// assign over it (no setter), delete it, or redefine it
+// (configurable:false), while our own unexpose just flips the
+// closure flag and window.__omx reads as undefined again.
+// Residual: once installed, `'__omx' in window` stays true and the
+// (non-enumerable) descriptor remains visible to the page even
+// while unexposed; the value/methods do not. If the page planted
+// its own non-configurable __omx before we ran, defineProperty
+// throws, we log once and never replace it — custom code then sees
+// that planted value as `omx`, so snippets must not trust it
+// blindly in that (already page-controlled) case.
+let debugHandle: OmxDebugHandle | null = null;
+let exposedHandle: OmxDebugHandle | null = null;
+let handleInstalled = false;
+let handleInstallBlocked = false;
+
+function makeDebugHandle(): OmxDebugHandle {
+  if (!debugHandle) {
+    // Frozen handle; getSettings hands out a copy, not the live
+    // cache object.
+    debugHandle = Object.freeze({
       version: (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '0.1.0',
-      getSettings,
+      getSettings: () => JSON.parse(JSON.stringify(getSettings())) as ReturnType<typeof getSettings>,
       updateSettings,
       patchSection,
       importSettings,
@@ -44,9 +76,57 @@ function exposeDebugHandle(): void {
       applyLayout: () => applyLayout(getSettings().layout),
       applyReading: () => applyReading(getSettings().reading, getSettings().layout),
       toast,
-    };
+    });
+  }
+  return debugHandle;
+}
+
+function exposeDebugHandle(): void {
+  if (!masterEnabled()) {
+    unexposeDebugHandle();
+    return;
+  }
+  try {
+    const w = pageWindow();
+    const handle = makeDebugHandle();
+    if (!handleInstalled && !handleInstallBlocked) {
+      try {
+        Object.defineProperty(w, '__omx', {
+          get: () => exposedHandle ?? undefined,
+          // No setter: assignment throws in strict mode and is a
+          // no-op in sloppy mode; delete/defineProperty throw or
+          // fail because configurable is false.
+          configurable: false,
+          enumerable: false,
+        });
+        handleInstalled = true;
+      } catch (err) {
+        // A pre-existing non-configurable __omx (planted by the
+        // page, or another copy of the script) cannot be replaced
+        // by anyone, us included. Don't retry/log on every
+        // settings change.
+        handleInstallBlocked = true;
+        console.error('[Oh My X] failed to expose debug handle', err);
+      }
+    }
+    if (handleInstalled) exposedHandle = handle;
   } catch (err) {
     console.error('[Oh My X] failed to expose debug handle', err);
+  }
+}
+
+function unexposeDebugHandle(): void {
+  // Our accessor stays installed (it is non-configurable by
+  // design); flipping the closure flag is the retraction.
+  exposedHandle = null;
+  if (handleInstalled) return;
+  try {
+    const w = pageWindow();
+    // Never installed (or install blocked): clear a configurable
+    // leftover so master/custom-JS off still means no __omx value.
+    if (w.__omx) delete w.__omx;
+  } catch {
+    /* page window not writable from here; nothing was exposed */
   }
 }
 
@@ -106,11 +186,31 @@ function runCustomJsCode(code: string, source: string): Promise<CustomJsResult> 
 }
 
 export async function runCustomJs(force = false): Promise<CustomJsResult> {
-  const s = getSettings().customJs;
+  const settings = getSettings();
+  const s = settings.customJs;
+  // Master switch first: master off means no custom JS at all —
+  // the automatic run and a manual "Run now" alike — and no
+  // __omx exposure. A manual click may bypass the customJs toggle,
+  // never the master switch.
+  if (!settings.enabled) {
+    unexposeDebugHandle();
+    return force
+      ? { ok: false, skipped: true, error: '主开关已关闭，自定义 JS 未运行' }
+      : { ok: false, skipped: true };
+  }
   // A manual "Run now" click runs even while the toggle is off; the
   // automatic run on page load respects the toggle.
   if (!s || (!s.enabled && !force)) return { ok: false, skipped: true };
+  // Re-checked between stages: flipping the master (or, for the
+  // automatic run, the customJs toggle) off while the remote file
+  // is fetching / the remote code is running must stop the next
+  // stage from executing.
+  const stillAllowed = (): boolean => {
+    const now = getSettings();
+    return now.enabled === true && (force || now.customJs.enabled === true);
+  };
   exposeDebugHandle();
+  try {
   const fetchRemote = (): Promise<string | null> =>
     new Promise((resolve) => {
       const url = (s.url || '').trim();
@@ -149,12 +249,14 @@ export async function runCustomJs(force = false): Promise<CustomJsResult> {
   let ran = false;
   let error = '';
   const remote = await fetchRemote();
-  if (remote && remote.trim()) {
+  if (remote && remote.trim() && stillAllowed()) {
     const r = await runCustomJsCode(remote, 'remote');
     if (r.ok) ran = true;
     else error = r.error || '';
   }
-  const inline = await runInline();
+  const inline = stillAllowed()
+    ? await runInline()
+    : { ok: true, ran: false, error: undefined };
   if (inline.ok && inline.ran) ran = true;
   else if (!inline.ok) error = inline.error || error;
   if (ran) {
@@ -166,14 +268,12 @@ export async function runCustomJs(force = false): Promise<CustomJsResult> {
     return { ok: false, error };
   }
   return { ok: true, ran: false };
-}
-
-function unexposeDebugHandle(): void {
-  try {
-    const w = pageWindow();
-    if (w.__omx) delete w.__omx;
-  } catch {
-    /* page window not writable from here; nothing was exposed */
+  } finally {
+    // A manual "Run now" while the toggle is off must not leave
+    // the settings handle on the page afterwards (audit #3), and
+    // neither may a run that the master switch cut short.
+    const now = getSettings();
+    if (!now.enabled || !now.customJs.enabled) unexposeDebugHandle();
   }
 }
 
@@ -181,10 +281,13 @@ export function startCustomJs(): void {
   // v0.9.32: window.__omx carries full settings read/write, so it
   // is exposed only while custom JS is enabled (runCustomJs also
   // exposes for a manual "Run now"). Previously it was hung on the
-  // page unconditionally, readable/callable by X itself.
-  if (getSettings().customJs.enabled) exposeDebugHandle();
+  // page unconditionally, readable/callable by X itself. The
+  // master switch gates both exposure and execution: master off
+  // retracts the handle and runCustomJs() below skips.
+  if (masterEnabled() && getSettings().customJs.enabled) exposeDebugHandle();
+  else unexposeDebugHandle();
   onSettingsChange((settings) => {
-    if (settings.customJs.enabled) exposeDebugHandle();
+    if (settings.enabled && settings.customJs.enabled) exposeDebugHandle();
     else unexposeDebugHandle();
   });
   void runCustomJs();

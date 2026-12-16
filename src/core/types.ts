@@ -149,6 +149,10 @@ export interface Settings {
 export interface MediaItem {
   kind: 'image' | 'video' | 'gif';
   url: string;
+  /** Set when the media exists but cannot be downloaded directly
+   *  (blob:/MSE video with no exposed stream URL). Such items must
+   *  surface as an explicit failure, never as a poster-JPG success. */
+  undownloadable?: string;
   thumb?: string;
   ext: string;
   width?: number;

@@ -27,9 +27,37 @@ function blobToSave(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+// Anti-reentry: repeated clicks used to stack concurrent vendor
+// jobs, so one capture at a time while it is running. The slot is
+// released as soon as the capture settles OR the overall timeout
+// fires, whichever comes first — previously a timed-out capture
+// held the slot until the (unabortable) vendor promise settled,
+// up to overall+35s, so retrying after a timeout was refused with
+// "截图正在生成中" for up to 35s (audit §10). The vendor job may
+// keep fetching in the background after a timeout; its late
+// result is discarded (the race below already settled) and it
+// cannot release a newer capture's slot (token check).
+let captureToken = 0;
+let activeCapture = 0;
+
 export async function captureArticle(article: Element): Promise<void> {
-  const settings = getSettings().screenshot;
-  if (!settings.enabled) return;
+  const all = getSettings();
+  const settings = all.screenshot;
+  if (!all.enabled || !settings.enabled) return;
+  if (activeCapture !== 0) throw new Error('截图正在生成中，请稍候');
+  const token = ++captureToken;
+  activeCapture = token;
+  try {
+    await captureArticleInner(article, settings);
+  } finally {
+    if (activeCapture === token) activeCapture = 0;
+  }
+}
+
+async function captureArticleInner(
+  article: Element,
+  settings: ReturnType<typeof getSettings>['screenshot'],
+): Promise<void> {
   const options: CaptureOptions = {
     format: settings.format,
     quality: settings.quality,
@@ -79,9 +107,20 @@ export async function captureArticle(article: Element): Promise<void> {
     options.format === 'jpeg'
       ? domtoimage.toJpeg(article, { ...baseOptions, quality: options.quality })
       : domtoimage.toBlob(article, baseOptions);
+  // Normalize inside the timed race so the JPEG data-URL -> Blob
+  // conversion is also covered by the overall budget (and by the
+  // prompt slot release on timeout). toJpeg resolves a data URL
+  // string, toBlob a Blob (vendor dom-to-image-more);
+  // createObjectURL(string) throws, which made every JPEG capture
+  // fail before this normalization existed.
+  const normalized = (async (): Promise<Blob> => {
+    const result = (await capture) as Blob | string;
+    if (!result) throw new Error('截图生成失败（空结果）');
+    return typeof result === 'string' ? await (await fetch(result)).blob() : result;
+  })();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const blob = (await Promise.race([
-    capture,
+  const out = await Promise.race([
+    normalized,
     new Promise<never>((_resolve, reject) => {
       timer = setTimeout(
         () =>
@@ -93,14 +132,11 @@ export async function captureArticle(article: Element): Promise<void> {
         overallMs,
       );
     }),
-  ]).finally(() => clearTimeout(timer))) as Blob;
-  if (!blob) throw new Error('截图生成失败（空结果）');
+  ]).finally(() => clearTimeout(timer));
+  // Reaching here means we beat the timeout; a late vendor result
+  // after a timeout never gets here (race already rejected), so
+  // nothing is saved for a capture the user was told failed.
   const ext = options.format === 'jpeg' ? 'jpg' : 'png';
-  // toJpeg resolves a data URL string, toBlob a Blob (vendor
-  // dom-to-image-more); createObjectURL(string) throws, which made
-  // every JPEG capture fail. Normalize both to a Blob.
-  const out =
-    typeof blob === 'string' ? await (await fetch(blob)).blob() : (blob as Blob);
   blobToSave(out, `${base}.${ext}`);
 }
 

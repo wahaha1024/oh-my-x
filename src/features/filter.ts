@@ -6,10 +6,14 @@ import {
   articleTextOf,
   engagementFromLabel,
   handleOf as domHandleOf,
-  postElements,
   tweetIdOf as domTweetIdOf,
 } from '../core/dom';
-import { matchesCustomBlock, onTweet } from '../core/network';
+import {
+  adultSpamSignals,
+  classifyAdultSpam,
+  matchesCustomBlock,
+  onTweet,
+} from '../core/network';
 import { t } from '../core/i18n';
 import { debounce } from '../core/utils';
 import type { HarvestedTweet } from '../core/types';
@@ -30,15 +34,187 @@ const normLabel = (s: string): string =>
 const FILTERED_IDS = new Map<string, string>();
 const FILTERED_IDS_CAP = 2000;
 
-/** Bounded insert: long sessions harvested ids forever (audit #2). */
-function setFilteredId(id: string, reason: string): void {
+/** Bounded insert: long sessions harvested ids forever (audit #2).
+ *  Value is the reason category, optionally `\t<hit detail>` for
+ *  the placeholder bar (e.g. adult-spam\t命中「福利姬」+私信我）. */
+function setFilteredId(id: string, reason: string, detail = ''): void {
   if (FILTERED_IDS.has(id)) FILTERED_IDS.delete(id);
-  FILTERED_IDS.set(id, reason);
+  FILTERED_IDS.set(id, detail ? `${reason}\t${detail}` : reason);
   while (FILTERED_IDS.size > FILTERED_IDS_CAP) {
     const oldest = FILTERED_IDS.keys().next().value;
     if (oldest === undefined) break;
     FILTERED_IDS.delete(oldest);
   }
+}
+
+function filteredEntry(id: string): { reason: string; detail: string } | undefined {
+  const raw = FILTERED_IDS.get(id);
+  if (raw === undefined) return undefined;
+  const tab = raw.indexOf('\t');
+  return tab < 0
+    ? { reason: raw, detail: '' }
+    : { reason: raw.slice(0, tab), detail: raw.slice(tab + 1) };
+}
+
+/** Split a `reason` / `reason\thit detail` verdict string. */
+function splitVerdict(verdict: string): { reason: string; detail: string } {
+  const tab = verdict.indexOf('\t');
+  return tab < 0
+    ? { reason: verdict, detail: '' }
+    : { reason: verdict.slice(0, tab), detail: verdict.slice(tab + 1) };
+}
+
+/**
+ * Preserved network verdict inputs, keyed by tweet id.
+ *
+ * FILTERED_IDS alone is not enough to re-judge a post after a
+ * settings change: deleting the cached adult-spam verdict and
+ * re-judging from the DOM loses the followers/account-age bonus
+ * points the network payload carried, so a post hidden by
+ * "strong(2) + low followers(1)" at the aggressive level stayed
+ * visible after toggling the filter off/on, changing the level
+ * away and back, or removing the author from the whitelist —
+ * until a fresh payload or a page refresh. Keeping the score
+ * inputs (text, handle, promoted flag, followers, account
+ * creation time, original spam reason) lets every revalidation
+ * re-run the exact network classifier under the CURRENT
+ * settings, in both directions: stricter settings unhide,
+ * looser settings re-hide, no new payload needed.
+ *
+ * Only potentially-hideable tweets are kept (promoted, a strong
+ * adult signal — the classifier's necessary condition — or a
+ * current custom-word match), so ordinary timeline traffic does
+ * not accumulate post text in memory.
+ */
+interface NetworkMeta {
+  text: string;
+  handle: string;
+  isPromoted: boolean;
+  spamReason: string;
+  followers: number | null;
+  userCreatedAt: number | null;
+  /** Last verdict + the settings key it was computed under, so
+   *  repeated scans of the same post do not re-run the classifier
+   *  (observer batches re-judge posts often). */
+  verdictKey?: string;
+  verdict?: string;
+}
+const NETWORK_META = new Map<string, NetworkMeta>();
+const NETWORK_META_CAP = 2000;
+
+/** Followers / account creation from the raw GraphQL result —
+ *  the same fields core/network.ts scores with. HarvestedTweet
+ *  does not surface them, so they are read off `raw` here. */
+function networkMetaOf(tweet: HarvestedTweet): NetworkMeta {
+  const user = (tweet.raw as {
+    core?: {
+      user_results?: {
+        result?: {
+          legacy?: { followers_count?: number; created_at?: string };
+          core?: { followers_count?: number; created_at?: string };
+        };
+      };
+    };
+  } | undefined)?.core?.user_results?.result;
+  const followersRaw = user?.legacy?.followers_count ?? user?.core?.followers_count;
+  let followers =
+    typeof followersRaw === 'number' && Number.isFinite(followersRaw) ? followersRaw : null;
+  const createdRaw = user?.legacy?.created_at || user?.core?.created_at;
+  const createdParsed = createdRaw ? Date.parse(createdRaw) : NaN;
+  let userCreatedAt = Number.isNaN(createdParsed) ? null : createdParsed;
+  // Raw shape drifted / absent: the original spam reason still
+  // names the bonuses that were applied (+低粉 / +新号), and the
+  // text re-derives every other score input exactly, so
+  // synthesize bonus-equivalent inputs rather than losing them.
+  if (followers === null && tweet.spamReason.includes('低粉')) followers = 0;
+  if (userCreatedAt === null && tweet.spamReason.includes('新号')) userCreatedAt = Date.now();
+  return {
+    text: tweet.text,
+    handle: tweet.handle,
+    isPromoted: tweet.isPromoted,
+    spamReason: tweet.spamReason,
+    followers,
+    userCreatedAt,
+  };
+}
+
+function rememberNetworkMeta(tweet: HarvestedTweet): void {
+  if (!tweet.id) return;
+  if (
+    !tweet.isPromoted &&
+    !tweet.isAdultSpam &&
+    adultSpamSignals(tweet.text).strong.length === 0 &&
+    !matchesCustomBlock(tweet.text, tweet.handle)
+  ) {
+    return;
+  }
+  if (NETWORK_META.has(tweet.id)) NETWORK_META.delete(tweet.id);
+  NETWORK_META.set(tweet.id, networkMetaOf(tweet));
+  while (NETWORK_META.size > NETWORK_META_CAP) {
+    const oldest = NETWORK_META.keys().next().value;
+    if (oldest === undefined) break;
+    NETWORK_META.delete(oldest);
+  }
+}
+
+/**
+ * Re-judge a harvested tweet under the CURRENT settings from its
+ * preserved inputs. Returns '' or `reason` / `reason\thit detail`
+ * with the same precedence as the live network path
+ * (ad > adult-spam > custom-word). '' also when no meta was
+ * preserved for the id (never harvested, or evicted).
+ */
+function networkVerdict(id: string, handleHint = ''): string {
+  const meta = NETWORK_META.get(id);
+  if (!meta) return '';
+  const settings = getSettings();
+  const f = settings.filter;
+  // Day bucket: the young-account bonus can age out mid-session.
+  const key = JSON.stringify([
+    settings.enabled, f.ads, f.adultSpam, f.adultSpamLevel,
+    f.whitelist, f.customBlockWords, f.excludeWords,
+    meta.handle ? '' : handleHint,
+    Math.floor(Date.now() / 86_400_000),
+  ]);
+  if (meta.verdictKey === key && meta.verdict !== undefined) return meta.verdict;
+  let verdict = '';
+  if (settings.enabled) {
+    const handle = meta.handle || handleHint;
+    if (meta.isPromoted && f.ads) {
+      verdict = 'ad';
+    } else if (f.adultSpam && !isWhitelisted(handle)) {
+      const detail = classifyAdultSpam(meta.text, {
+        level: f.adultSpamLevel,
+        followers: meta.followers,
+        accountAgeDays:
+          meta.userCreatedAt !== null ? (Date.now() - meta.userCreatedAt) / 86_400_000 : null,
+      });
+      if (detail) verdict = `adult-spam\t${detail}`;
+    }
+    if (!verdict && matchesCustomBlock(meta.text, handle)) {
+      const word = matchedBlockWord(meta.text, handle);
+      verdict = word ? `custom-word\t命中「${word}」` : 'custom-word';
+    }
+  }
+  meta.verdictKey = key;
+  meta.verdict = verdict;
+  return verdict;
+}
+
+/** Bring FILTERED_IDS for one id in line with its preserved
+ *  network inputs under current settings. Returns the verdict. */
+function syncFilteredId(id: string, handleHint = ''): string {
+  const verdict = networkVerdict(id, handleHint);
+  if (verdict) {
+    const { reason, detail } = splitVerdict(verdict);
+    const cached = filteredEntry(id);
+    if (!cached || cached.reason !== reason || cached.detail !== detail) {
+      setFilteredId(id, reason, detail);
+    }
+  } else if (NETWORK_META.has(id)) {
+    FILTERED_IDS.delete(id);
+  }
+  return verdict;
 }
 // cell -> tweet id it was hidden for. X recycles DOM nodes in the
 // virtual timeline: a node hidden for post A can be reused for
@@ -154,6 +330,61 @@ function cellOf(article: Element): HTMLElement | null {
   return post;
 }
 
+/** Post elements enclosing `article` (quoted post, or the detail
+ *  page's thread container), innermost first. */
+function ancestorArticles(article: Element): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  for (let p = article.parentElement; p; p = p.parentElement) {
+    if (p.matches(ARTICLE_SELECTOR)) out.push(p);
+  }
+  return out;
+}
+
+/**
+ * A post nested inside a detail thread container: every enclosing
+ * post element is a container with no status link of its own, so
+ * the inner focal/reply posts are the real posts. A quoted post
+ * is the opposite shape — its enclosing post HAS its own id — and
+ * must not be treated as an independent cell (its verdict would
+ * hide a slice of the quoting post; the quoting post is judged
+ * as a whole, as before).
+ */
+function isThreadNested(article: Element, idOf: (el: Element) => string = tweetIdOf): boolean {
+  const ancestors = ancestorArticles(article);
+  return ancestors.length > 0 && ancestors.every((a) => idOf(a) === '');
+}
+
+/** The element to hide for a judged post. Thread-nested focal /
+ *  reply posts hide as themselves: cellOf would climb to the
+ *  thread's cell/li and take the whole conversation down. */
+function cellForArticle(article: HTMLElement): HTMLElement | null {
+  if (isThreadNested(article)) return article;
+  return cellOf(article);
+}
+
+/**
+ * Every post the filter judges independently: outermost posts
+ * plus thread-nested focal/reply posts. postElements() alone
+ * returns only the outermost element, which on a detail page is
+ * the id-less thread container — network verdicts for the inner
+ * posts could never be matched to a DOM node, and a settings
+ * change never unhid/re-hid them. Quoted posts stay excluded
+ * (see isThreadNested).
+ */
+function filterableArticles(): HTMLElement[] {
+  const all = Array.from(document.querySelectorAll<HTMLElement>(ARTICLE_SELECTOR));
+  const idCache = new Map<Element, string>();
+  const idOf = (el: Element): string => {
+    let id = idCache.get(el);
+    if (id === undefined) {
+      id = tweetIdOf(el);
+      idCache.set(el, id);
+    }
+    return id;
+  };
+  return all.filter((article) => ancestorArticles(article).every((a) => idOf(a) === ''));
+}
+
 // Placeholder bars (v0.9.32, audit #3): a hidden post leaves a
 // low-key bar instead of vanishing silently, so a false positive
 // is visible and one click expands the original post.
@@ -183,14 +414,24 @@ const REASON_LABEL_KEYS: Record<string, string> = {
   'low-engagement': 'filter.reason.lowEngagement',
 };
 
-function barLabel(reason: string, expanded: boolean): string {
-  const label = t(REASON_LABEL_KEYS[reason] || 'filter.reason.other');
+// Hit detail per hidden cell (e.g. 命中「福利姬」+私信我）, shown on
+// the placeholder bar so a false positive explains itself.
+const HIDDEN_DETAIL = new Map<HTMLElement, string>();
+// Reason category per hidden cell. HIDDEN_ATTR mirrors it in the
+// DOM, but React can wipe the attribute; the map is the record
+// hideCell compares against to decide whether a re-judgement
+// actually changed anything (reason/detail/attr refresh).
+const HIDDEN_REASON = new Map<HTMLElement, string>();
+
+function barLabel(reason: string, expanded: boolean, detail = ''): string {
+  const base = t(REASON_LABEL_KEYS[reason] || 'filter.reason.other');
+  const label = detail ? `${base}（${detail}）` : base;
   return expanded
     ? t('filter.hiddenBarCollapse', { label })
     : t('filter.hiddenBar', { label });
 }
 
-function ensureBar(cell: HTMLElement, reason: string, id: string): void {
+function ensureBar(cell: HTMLElement, reason: string, id: string, detail = ''): void {
   let bar = HIDDEN_BARS.get(cell);
   if (!bar) {
     bar = document.createElement('button');
@@ -200,21 +441,27 @@ function ensureBar(cell: HTMLElement, reason: string, id: string): void {
       event.preventDefault();
       event.stopPropagation();
       const cellId = HIDDEN_CELLS.get(cell) ?? id;
+      const cellReason = HIDDEN_REASON.get(cell) || cell.getAttribute(HIDDEN_ATTR) || reason;
       if (EXPANDED_CELLS.get(cell) === cellId && !cell.classList.contains('omx-cell-hidden')) {
         EXPANDED_CELLS.delete(cell);
         cell.classList.add('omx-cell-hidden');
-        bar!.textContent = barLabel(cell.getAttribute(HIDDEN_ATTR) || reason, false);
+        bar!.textContent = barLabel(cellReason, false, HIDDEN_DETAIL.get(cell) || '');
       } else {
         EXPANDED_CELLS.set(cell, cellId);
         cell.classList.remove('omx-cell-hidden');
-        bar!.textContent = barLabel(cell.getAttribute(HIDDEN_ATTR) || reason, true);
+        bar!.textContent = barLabel(cellReason, true, HIDDEN_DETAIL.get(cell) || '');
       }
       scheduleRegroup();
     });
     HIDDEN_BARS.set(cell, bar);
   }
+  if (detail) HIDDEN_DETAIL.set(cell, detail);
+  else HIDDEN_DETAIL.delete(cell);
   const expanded = EXPANDED_CELLS.get(cell) === id && id !== '';
-  bar.textContent = barLabel(reason, expanded);
+  const label = barLabel(reason, expanded, detail);
+  // Guarded like setBarText: rewriting identical text still
+  // replaces the text node and feeds our own mutation observer.
+  if (bar.textContent !== label) bar.textContent = label;
   // Inside the cell, first child: as a sibling the bar reserved no
   // space in X's virtual-list layout and the next post overlapped
   // it (live 2026-12-14). Inside, the cell collapses to bar height
@@ -238,6 +485,8 @@ function removeBar(cell: HTMLElement): void {
   cell.classList.remove('omx-cell-merged-away');
   EXPANDED_CELLS.delete(cell);
   EXPANDED_GROUPS.delete(cell);
+  HIDDEN_DETAIL.delete(cell);
+  HIDDEN_REASON.delete(cell);
 }
 
 function isExpandedCell(cell: HTMLElement): boolean {
@@ -284,7 +533,9 @@ function hiddenGroups(): HTMLElement[][] {
 }
 
 function mergedReasonLabel(group: HTMLElement[]): string {
-  const reasons = new Set(group.map((cell) => cell.getAttribute(HIDDEN_ATTR) || ''));
+  const reasons = new Set(
+    group.map((cell) => HIDDEN_REASON.get(cell) || cell.getAttribute(HIDDEN_ATTR) || ''),
+  );
   if (reasons.size === 1) {
     const [only] = reasons;
     return t(REASON_LABEL_KEYS[only] || 'filter.reason.other');
@@ -377,25 +628,44 @@ function scheduleRegroup(): void {
   }, 60);
 }
 
-function hideCell(cell: HTMLElement, reason: string, id = ''): void {
+function hideCell(cell: HTMLElement, reason: string, id = '', detail = ''): void {
   const prev = HIDDEN_CELLS.get(cell);
+  const prevReason = HIDDEN_REASON.get(cell);
   const expanded = id !== '' && EXPANDED_CELLS.get(cell) === id;
   // React re-render can wipe our display:none; trusting the Map
-  // alone meant the ad resurfaced and was never re-hidden.
+  // alone meant the ad resurfaced and was never re-hidden. The
+  // early return must also verify reason/detail/attribute: the
+  // same post re-judged under a different category (block word
+  // removed, adult-spam now the reason) kept the stale bar label
+  // and data-omx-hidden forever, and a lone wiped HIDDEN_ATTR
+  // was never restored, so the observer re-queued the cell on
+  // every mutation batch without ever fixing it.
   if (
     prev !== undefined && prev === id &&
+    prevReason === reason &&
+    (HIDDEN_DETAIL.get(cell) || '') === detail &&
+    cell.getAttribute(HIDDEN_ATTR) === reason &&
     (expanded || cell.classList.contains('omx-cell-hidden')) &&
     HIDDEN_BARS.get(cell)?.parentNode === cell
   ) return;
   HIDDEN_CELLS.set(cell, id);
+  HIDDEN_REASON.set(cell, reason);
   cell.setAttribute(HIDDEN_ATTR, reason);
   // Hide the cell's contents, not the cell: .omx-cell-hidden keeps
   // the placeholder bar visible inside the cell (see ensureBar).
   cell.style.removeProperty('display');
   if (!expanded) cell.classList.add('omx-cell-hidden');
   else cell.classList.remove('omx-cell-hidden');
-  ensureBar(cell, reason, id);
-  if (prev === undefined) hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
+  ensureBar(cell, reason, id, detail);
+  if (prev === undefined || prev !== id) {
+    // Newly hidden post (a recycled cell hiding a different post
+    // counts too; the old post's count stands).
+    hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
+  } else if (prevReason && prevReason !== reason) {
+    // Same post, new category: move the count, don't double it.
+    if ((hiddenStats[prevReason] || 0) > 0) hiddenStats[prevReason] -= 1;
+    hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
+  }
   scheduleRegroup();
 }
 
@@ -544,31 +814,63 @@ function isPromotedCell(article: Element): boolean {
   return false;
 }
 
-// telegram only as contact signal, not adult signal: mentioning
-// Telegram alone must not hide a post. vx needs word boundaries.
-const DOM_ADULT_RE = /(onlyfans|fansly|fanvue|nsfw|porn|18\+|成人|约炮|裸聊|福利姬|门槛|电报|加我|私信|包养|外围|楼凤|空降|看片|黄片|主页看|点我主页|看我简介)/i;
-const DOM_CONTACT_RE = /(t\.me\/|https?:\/\/|\bvx\b|微信|扫码|二维码|telegram)/i;
-
-/** DOM-only fallback: no account stats are available here, so require a contact signal. */
-function domAdultSpam(text: string, handle: string): boolean {
-  const settings = getSettings().filter;
-  const whitelist = settings.whitelist.map((h) => h.replace(/^@/, '').toLowerCase());
-  if (whitelist.includes(handle.toLowerCase())) return false;
-  if (!DOM_ADULT_RE.test(text)) return false;
-  if (settings.adultSpamLevel === 'aggressive') return true;
-  return DOM_CONTACT_RE.test(text);
+function isWhitelisted(handle: string): boolean {
+  return getSettings().filter.whitelist.some(
+    (h) => h.replace(/^@/, '').toLowerCase() === handle.toLowerCase(),
+  );
 }
 
+/** DOM fallback uses the exact network classifier (core/network.ts)
+ *  minus account stats, which the DOM does not carry: unknown
+ *  followers/age add no bonus. Returns the hit detail or ''. */
+function domAdultSpamDetail(text: string, handle: string): string {
+  if (isWhitelisted(handle)) return '';
+  return classifyAdultSpam(text, { level: getSettings().filter.adultSpamLevel });
+}
+
+/** The block word that matched, for the placeholder detail. */
+function matchedBlockWord(text: string, handle: string): string {
+  const { customBlockWords, excludeWords } = getSettings().filter;
+  const hay = `${text}\n${handle}`.toLowerCase();
+  for (const word of [...customBlockWords, ...excludeWords]) {
+    const w = word.trim();
+    if (w && hay.includes(w.toLowerCase())) return w;
+  }
+  return '';
+}
+
+/** Returns '' or `reason` / `reason\thit detail`. */
 function shouldHide(article: Element): string {
   const settings = getSettings();
   if (!settings.enabled) return '';
   const id = tweetIdOf(article);
-  const networkReason = id ? FILTERED_IDS.get(id) : undefined;
-  if (networkReason === 'ad' && settings.filter.ads) return 'ad';
-  if (networkReason === 'adult-spam' && settings.filter.adultSpam) return 'adult-spam';
-  if (networkReason === 'custom-word') return 'custom-word';
   const text = articleText(article);
   const handle = handleOf(article);
+  // Preserved network inputs are authoritative when present:
+  // re-judge with the payload's followers/age bonuses under the
+  // CURRENT level/whitelist/switches instead of trusting (or
+  // having deleted) the cached verdict. A '' here means the
+  // network reasons no longer apply; DOM checks below still run
+  // (promoted label, retweet/quote/engagement, DOM text rules).
+  if (id && NETWORK_META.has(id)) {
+    const verdict = syncFilteredId(id, handle);
+    if (verdict) return verdict;
+  } else {
+    const cached = id ? filteredEntry(id) : undefined;
+    if (cached?.reason === 'ad' && settings.filter.ads) return 'ad';
+    if (cached?.reason === 'adult-spam' && settings.filter.adultSpam && !isWhitelisted(handle)) {
+      return cached.detail ? `adult-spam\t${cached.detail}` : 'adult-spam';
+    }
+    if (cached?.reason === 'custom-word') {
+      // Revalidate against the CURRENT word list: deleting the word
+      // (or clearing the list) must restore the post without a
+      // refresh. The old unconditional return kept it hidden for
+      // the whole page lifetime (audit #4).
+      const word = matchedBlockWord(text, handle);
+      if (word) return `custom-word\t命中「${word}」`;
+      FILTERED_IDS.delete(id);
+    }
+  }
 
   if (settings.filter.ads && isPromotedCell(article)) return 'ad';
   if (settings.filter.hideGrokTweets && article.querySelector('a[href^="/i/grok/share/"]')) return 'grok';
@@ -578,20 +880,39 @@ function shouldHide(article: Element): string {
     const engagement = engagementOf(article);
     if (engagement >= 0 && engagement < settings.filter.minEngagement) return 'low-engagement';
   }
-  if (matchesCustomBlock(text, handle)) return 'custom-word';
+  if (matchesCustomBlock(text, handle)) {
+    const word = matchedBlockWord(text, handle);
+    return word ? `custom-word\t命中「${word}」` : 'custom-word';
+  }
 
-  if (settings.filter.adultSpam && domAdultSpam(text, handle)) return 'adult-spam';
+  if (settings.filter.adultSpam) {
+    const detail = domAdultSpamDetail(text, handle);
+    if (detail) return `adult-spam\t${detail}`;
+  }
   return '';
 }
 
 function scanArticles(articles: Iterable<HTMLElement>): void {
   for (const article of articles) {
     if (!article.isConnected) continue;
-    const cell = cellOf(article);
+    // A pure detail thread container (no id of its own, real
+    // posts nested inside) is not a post: judging it reads the
+    // focal post's text as its own and can hide the whole
+    // conversation. The nested focal/reply posts are judged
+    // individually instead.
+    if (
+      article.querySelector(ARTICLE_SELECTOR) &&
+      tweetIdOf(article) === '' &&
+      Array.from(article.querySelectorAll<HTMLElement>(ARTICLE_SELECTOR)).some(
+        (inner) => tweetIdOf(inner) !== '' && isThreadNested(inner),
+      )
+    ) continue;
+    const cell = cellForArticle(article);
     if (!cell) continue;
-    const reason = shouldHide(article);
-    if (reason) {
-      hideCell(cell, reason, tweetIdOf(article));
+    const verdict = shouldHide(article);
+    if (verdict) {
+      const { reason, detail } = splitVerdict(verdict);
+      hideCell(cell, reason, tweetIdOf(article), detail);
     } else if (HIDDEN_CELLS.has(cell)) {
       // Filter turned off / threshold lowered / node recycled for
       // a different post: restore instead of staying hidden.
@@ -609,7 +930,10 @@ function scanArticles(articles: Iterable<HTMLElement>): void {
 }
 
 function scanAll(): void {
-  scanArticles(postElements(document));
+  // Outermost posts AND thread-nested focal/reply posts, so a
+  // settings change unhides/re-hides detail-page posts that were
+  // hidden by a network verdict, not just timeline posts.
+  scanArticles(filterableArticles());
 }
 
 /** Any filter that can hide a post currently switched on? */
@@ -654,11 +978,21 @@ export function startFiltering(): void {
 
   if (observer) observer.disconnect();
   observer = new MutationObserver((mutations) => {
-    // React can wipe our display:none on a hidden cell without a
-    // mutation inside that cell; re-assert hidden cells on any
-    // batch (the set is small) so ads never resurface for good.
+    // React can wipe our hidden class/attr on a hidden cell
+    // without a mutation inside that cell; on any batch, recheck
+    // ONLY the cells whose omx-cell-hidden class, hidden attr or
+    // placeholder bar actually went missing (user-expanded cells
+    // legitimately lack the class). The old code re-judged every
+    // hidden cell (full shouldHide) on every mutation batch —
+    // during scroll/video playback that is constant wasted work
+    // proportional to hidden count × batch rate.
     for (const cell of HIDDEN_CELLS.keys()) {
-      if (!cell.isConnected) continue;
+      if (!cell.isConnected || isExpandedCell(cell)) continue;
+      if (
+        cell.classList.contains('omx-cell-hidden') &&
+        cell.getAttribute(HIDDEN_ATTR) === HIDDEN_REASON.get(cell) &&
+        HIDDEN_BARS.get(cell)?.parentNode === cell
+      ) continue;
       const article = cell.matches(ARTICLE_SELECTOR)
         ? cell
         : cell.querySelector<HTMLElement>(ARTICLE_SELECTOR);
@@ -687,7 +1021,60 @@ export function startFiltering(): void {
     }
   });
 
+  // Cached network verdicts must not outlive the settings that
+  // produced them (audit #4) — but simply deleting the cache and
+  // re-judging from the DOM loses the network followers/age
+  // bonuses, so posts that only crossed the threshold with those
+  // bonuses never re-hid after a level/whitelist/toggle round
+  // trip. Instead: ids with preserved network inputs are
+  // RE-JUDGED under the new settings (syncFilteredId — stricter
+  // settings clear them, looser settings restore/keep them,
+  // including ids that were not hidden before, e.g. whitelist
+  // removal or adult-spam switched on). Only ids whose inputs
+  // were not preserved (evicted) fall back to the old selective
+  // per-category clear, so clearing custom words still cannot
+  // resurface a network-detected ad whose DOM label is absent.
+  let lastFilterKey = '';
+  const invalidateStaleVerdicts = (): void => {
+    const settings = getSettings();
+    const f = settings.filter;
+    const key = JSON.stringify([
+      settings.enabled,
+      f.customBlockWords, f.excludeWords, f.whitelist,
+      f.adultSpam, f.adultSpamLevel, f.ads,
+    ]);
+    if (lastFilterKey && key !== lastFilterKey) {
+      const prev = JSON.parse(lastFilterKey) as unknown[];
+      const next = JSON.parse(key) as unknown[];
+      const staleReasons = new Set<string>();
+      if (JSON.stringify(prev[1]) !== JSON.stringify(next[1]) ||
+          JSON.stringify(prev[2]) !== JSON.stringify(next[2])) {
+        staleReasons.add('custom-word');
+      }
+      if (JSON.stringify(prev[3]) !== JSON.stringify(next[3]) ||
+          prev[4] !== next[4] || prev[5] !== next[5]) {
+        staleReasons.add('adult-spam');
+      }
+      if (prev[6] !== next[6]) staleReasons.add('ad');
+      if (prev[0] !== next[0]) {
+        staleReasons.add('custom-word');
+        staleReasons.add('adult-spam');
+        staleReasons.add('ad');
+      }
+      // Re-judge everything with preserved inputs, in both
+      // directions (also picks up newly-hideable ids).
+      for (const id of NETWORK_META.keys()) syncFilteredId(id);
+      // No preserved inputs: drop only the affected categories.
+      for (const [id, raw] of FILTERED_IDS) {
+        if (NETWORK_META.has(id)) continue;
+        if (staleReasons.has(splitVerdict(raw).reason)) FILTERED_IDS.delete(id);
+      }
+    }
+    lastFilterKey = key;
+  };
+
   const syncObserver = (): void => {
+    invalidateStaleVerdicts();
     // One full scan on every settings change: applies new rules
     // and unhides cells that no longer match.
     scanAll();
@@ -707,34 +1094,106 @@ export function startFiltering(): void {
   onTweet((tweet: HarvestedTweet) => {
     const settings = getSettings();
     if (!settings.enabled) return;
-    if (tweet.isPromoted && settings.filter.ads) {
-      setFilteredId(tweet.id, 'ad');
-      hideById(tweet.id, 'ad');
-      return;
-    }
-    if (tweet.isAdultSpam && settings.filter.adultSpam) {
-      setFilteredId(tweet.id, 'adult-spam');
-      hideById(tweet.id, 'adult-spam');
-      return;
-    }
-    if (matchesCustomBlock(tweet.text, tweet.handle)) {
-      setFilteredId(tweet.id, 'custom-word');
-      hideById(tweet.id, 'custom-word');
-    }
+    // Preserve the score inputs BEFORE judging, and judge from
+    // them under current settings — not from the harvest-time
+    // isAdultSpam flag, which was computed under whatever
+    // level/whitelist/toggle happened to be set then. A tweet
+    // harvested while adult-spam was off, its author whitelisted,
+    // or the level too strict is remembered, so flipping the
+    // setting later re-judges it without a new payload.
+    rememberNetworkMeta(tweet);
+    const verdict = NETWORK_META.has(tweet.id)
+      ? syncFilteredId(tweet.id, tweet.handle)
+      : '';
+    if (!verdict) return;
+    const { reason, detail } = splitVerdict(verdict);
+    hideById(tweet.id, reason, detail, tweet.handle);
   });
 }
 
-function hideById(id: string, reason: string): void {
-  const links = document.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]');
-  for (const link of links) {
-    // Exact id (substring matched longer ids with this prefix) and
-    // only the post's OWN link: a quoted post's link inside an
-    // outer post must not hide the outer post.
-    if (link.href.match(/\/status\/(\d+)/)?.[1] !== id) continue;
-    const article = link.closest<HTMLElement>(ARTICLE_SELECTOR);
-    if (!article || tweetIdOf(article) !== id) continue;
-    const cell = cellOf(article);
-    if (cell) hideCell(cell, reason, id);
+// Network verdicts arrive in bursts (one payload = many onTweet
+// calls in one synchronous walk). Queue them and flush once per
+// tick with a single id -> article index built from the live
+// posts, instead of a full-document status-link scan per verdict.
+// setFilteredId already ran synchronously, so posts rendered
+// after the flush are still hidden by the observer scan path.
+const pendingHideById = new Map<
+  string,
+  { reason: string; detail: string; handle: string }
+>();
+let hideByIdTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Is a queued verdict still allowed by the CURRENT switches?
+ *  Fallback for ids whose network inputs were evicted between
+ *  queue and flush; with inputs preserved, flush re-judges the
+ *  full verdict instead. */
+function pendingStillAllowed(reason: string, detail: string, handle: string): boolean {
+  const settings = getSettings();
+  if (!settings.enabled) return false;
+  if (reason === 'ad') return settings.filter.ads;
+  if (reason === 'adult-spam') {
+    return settings.filter.adultSpam && !isWhitelisted(handle);
+  }
+  if (reason === 'custom-word') {
+    const words = [...settings.filter.customBlockWords, ...settings.filter.excludeWords];
+    const hit = detail.match(/命中「(.+)」/)?.[1];
+    if (!hit) return words.length > 0;
+    return words.some((w) => w.trim().toLowerCase() === hit.toLowerCase());
+  }
+  return false;
+}
+
+function flushHideById(): void {
+  hideByIdTimer = null;
+  if (pendingHideById.size === 0) return;
+  const pending = new Map(pendingHideById);
+  pendingHideById.clear();
+  // Re-validate against the settings in force NOW, not at queue
+  // time: a verdict queued in a payload burst must not hide a
+  // post after the user flipped the master/filter switch, raised
+  // the adult level, or whitelisted the author in the same tick.
+  // (Re-enabling later re-hides via the settings-change scan
+  // over preserved inputs, so dropping here loses nothing.)
+  if (!getSettings().enabled) return;
+  const approved = new Map<string, { reason: string; detail: string }>();
+  for (const [id, queued] of pending) {
+    if (NETWORK_META.has(id)) {
+      const verdict = syncFilteredId(id, queued.handle);
+      if (verdict) approved.set(id, splitVerdict(verdict));
+    } else if (pendingStillAllowed(queued.reason, queued.detail, queued.handle)) {
+      approved.set(id, { reason: queued.reason, detail: queued.detail });
+    }
+  }
+  if (approved.size === 0) return;
+  // Index every independently-judged post by its OWN id
+  // (tweetIdOf excludes quoted-post links): outermost posts AND
+  // thread-nested focal/reply posts on detail pages, whose
+  // enclosing container has no id of its own. Indexing only
+  // outermost posts (the old postElements batch) meant a network
+  // verdict could never locate a nested focal/reply post.
+  // Quoted posts stay unindexed, so their verdict can never hide
+  // the quoting post, and exact-id matching cannot
+  // prefix-collide.
+  const byId = new Map<string, HTMLElement[]>();
+  for (const article of filterableArticles()) {
+    const id = tweetIdOf(article);
+    if (!id || !approved.has(id)) continue;
+    const list = byId.get(id);
+    if (list) list.push(article);
+    else byId.set(id, [article]);
+  }
+  for (const [id, { reason, detail }] of approved) {
+    for (const article of byId.get(id) ?? []) {
+      const cell = cellForArticle(article);
+      if (cell) hideCell(cell, reason, id, detail);
+    }
+  }
+}
+
+function hideById(id: string, reason: string, detail = '', handle = ''): void {
+  pendingHideById.set(id, { reason, detail, handle });
+  if (hideByIdTimer === null) {
+    hideByIdTimer = setTimeout(flushHideById, 0);
   }
 }
 
@@ -742,4 +1201,7 @@ export function stopFiltering(): void {
   observer?.disconnect();
   observer = null;
   observing = false;
+  if (hideByIdTimer !== null) clearTimeout(hideByIdTimer);
+  hideByIdTimer = null;
+  pendingHideById.clear();
 }

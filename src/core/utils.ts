@@ -25,14 +25,35 @@ export function throttle<T extends (...args: never[]) => void>(fn: T, wait: numb
   }) as T;
 }
 
-export function debounce<T extends (...args: never[]) => void>(fn: T, wait: number): T {
+export function debounce<T extends (...args: never[]) => void>(
+  fn: T,
+  wait: number,
+  maxWait: number = wait * 4,
+): T {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let firstCallAt = 0;
+  let lastArgs: never[] | null = null;
+  const fire = () => {
+    timer = null;
+    firstCallAt = 0;
+    if (lastArgs) {
+      const args = lastArgs;
+      lastArgs = null;
+      fn(...args);
+    }
+  };
   return ((...args: never[]) => {
+    lastArgs = args;
+    const now = Date.now();
+    if (!firstCallAt) firstCallAt = now;
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      fn(...(args as never[]));
-    }, wait);
+    // Max-wait cap: under continuous churn (video progress, count
+    // animations, virtual-list recycling) a plain debounce can be
+    // starved indefinitely, so the flush never runs while the page
+    // is busy — exactly when it is needed. Fire at most maxWait
+    // after the first call in a burst.
+    const delay = Math.max(0, Math.min(wait, firstCallAt + maxWait - now));
+    timer = setTimeout(fire, delay);
   }) as T;
 }
 
@@ -100,6 +121,11 @@ export function escapeHtml(text: string): string {
 }
 
 export function clamp(value: number, min: number, max: number): number {
+  // Degenerate range (min > max, e.g. layout-editor bounds on a
+  // narrow viewport where the px floors exceed the % ceilings):
+  // the floor wins instead of returning max, which could be
+  // negative and got persisted as a negative column percentage.
+  if (max < min) return min;
   return Math.min(max, Math.max(min, value));
 }
 

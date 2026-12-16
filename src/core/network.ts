@@ -1,5 +1,5 @@
-import type { HarvestedTweet, MediaItem } from './types';
-import { getSettings } from './config';
+import type { HarvestedTweet, MediaItem, Settings } from './types';
+import { getSettings, onSettingsChange } from './config';
 
 type TweetSink = (tweet: HarvestedTweet) => void;
 
@@ -10,14 +10,121 @@ export function onTweet(fn: TweetSink): () => void {
   return () => sinks.delete(fn);
 }
 
-const ADULT_HINTS = [
-  'onlyfans', 'fansly', 'fanvue', 'nsfw', 'porn', 'xxx', '18+', '成人', '约炮', '裸聊',
-  '福利姬', '门槛', '电报群', 'telegram', 't\\.me/', 'vx', '微信', '加我', '私信',
-  '包养', '外围', '楼凤', 'spa', '同城', '空降', '下海', '资源', '看片', '黄片',
-  '线上下单', '扫码', '二维码', '主页看', '看我简介', '点我主页',
+/**
+ * Adult-spam signals, shared by the network path (here) and the
+ * DOM fallback (features/filter.ts) so both judge identically.
+ *
+ * A STRONG adult signal is a necessary condition: contact words,
+ * links, low followers and young accounts are only bonuses and can
+ * never hide a post on their own. The old flat hint list hid
+ * 15.8% of a real timeline sample (phaseQ, 2026-12-16) — ordinary
+ * tech posts mentioning 微信公众号 / 资源 / 扫码, or English words
+ * containing "spa" (space/Spanish), crossed the threshold with a
+ * link + low/unknown follower count. Ambiguous words therefore
+ * only count in adult context （外围女， not 外围设备； 门槛私信，
+ * not 技术门槛； 成人视频， not 成人教育）, short Latin words need
+ * word boundaries, and 资源/同城/微信/扫码/spa/vx are weak/contact
+ * signals at most.
+ */
+type Signal = readonly [label: string, re: RegExp];
+
+const STRONG_SIGNALS: Signal[] = [
+  ['onlyfans', /(?<![a-z0-9])(?:onlyfans|fansly|fanvue)(?![a-z0-9])/i],
+  ['nsfw', /\bnsfw\b/i],
+  ['porn', /\b(?:porn|porno|pornhub)\b/i],
+  ['xxx', /\bxxx\b/i],
+  ['18+', /(?:18\s*\+\s*(?:only|禁|成人|内容|视频|资源)|未满\s*18|18\s*岁以下勿|限\s*18\s*岁)/i],
+  ['约炮', /约炮|约p\b/i],
+  ['裸聊', /裸聊/],
+  ['福利姬', /福利姬/],
+  ['福利图/视频', /福利(?:图|照片|视频|私信|门槛|资源)/],
+  ['楼凤', /楼凤/],
+  ['黄片', /黄片|黄网|色情|卖淫|援交|一夜情|陪睡/],
+  ['包养', /包养/],
+  ['外围女', /外围[女妹]/],
+  ['空降妹', /空降[妹女]|同城空降/],
+  ['同城约', /同城(?:约|上门)/],
+  ['成人内容', /成人(?:视频|影片|网站|内容|直播|动漫)/],
+  ['看片', /(?:免费|在线|高清)看片|看片(?:神器|网站|资源|app)/i],
+  // 门槛 alone is everyday tech vocabulary （使用门槛）; only the
+  // paywall-solicitation pairing counts.
+  ['门槛私信', /门槛[^。！？\n]{0,8}(?:私信|福利|进群|解锁|领取)|(?:私信|福利)[^。！？\n]{0,8}门槛/],
+  ['主页有福利', /(?:主页|简介)(?:里|中)?有(?:福利|资源|视频|链接)/],
 ];
 
-const ADULT_HINT_RE = new RegExp(ADULT_HINTS.join('|'), 'i');
+// Solicitation / off-platform contact: bonus only, never enough
+// alone. Chinese alternatives must not sit inside \b…\b — CJK
+// characters are non-\w in JS, so \b私信\b never matched between
+// Chinese characters (the old contact regex was dead for Chinese).
+const CONTACT_SIGNALS: Signal[] = [
+  ['私信我', /私信(?:我|领取|获取|发你|看)/],
+  ['加我', /加我|加微信|微信号\s*[:：]?\s*[a-z0-9_-]{4,}/i],
+  ['vx', /(?<![a-z0-9])vx\s*[:：]?\s*[a-z0-9_-]{4,}/i],
+  ['telegram', /\btelegram\b|t\.me\//i],
+  ['电报群', /电报(?:群|频道)|加电报/],
+  ['dm', /\bdm\s*(?:me)?\b/i],
+  ['看我主页', /看我主页|点我主页|主页看|看我简介|简介里有|主页链接/],
+  ['扫码进群', /扫码(?:进群|添加|加|领取|看)/],
+];
+
+// Weak context: at most one bonus point in total.
+const WEAK_SIGNALS: Signal[] = [
+  ['同城', /同城/],
+  ['资源', /(?:免费|福利)资源|资源(?:包|领取|合集)/],
+  ['spa', /\bspa\b/i],
+  ['上门按摩', /上门(?:按摩|服务)|按摩上门/],
+  ['二维码', /二维码/],
+];
+
+export interface AdultSpamSignals {
+  strong: string[];
+  contact: string[];
+  weak: string[];
+}
+
+export function adultSpamSignals(text: string): AdultSpamSignals {
+  const pick = (signals: Signal[]): string[] =>
+    signals.filter(([, re]) => re.test(text)).map(([label]) => label);
+  return { strong: pick(STRONG_SIGNALS), contact: pick(CONTACT_SIGNALS), weak: pick(WEAK_SIGNALS) };
+}
+
+export interface AdultSpamContext {
+  level: 'conservative' | 'standard' | 'aggressive';
+  /** null/undefined = unknown (DOM path, or field absent): no bonus. */
+  followers?: number | null;
+  accountAgeDays?: number | null;
+}
+
+/**
+ * Judge post text. Returns a human-readable hit reason (shown on
+ * the placeholder bar) or '' when the post stays visible. Link,
+ * follower count and account age only add bonus points on top of
+ * a strong signal; unknown counts add nothing (treating a missing
+ * followers_count as 0 was a false-positive amplifier).
+ */
+export function classifyAdultSpam(text: string, ctx: AdultSpamContext): string {
+  const { strong, contact, weak } = adultSpamSignals(text);
+  if (strong.length === 0) return '';
+  const hasLink = /https?:\/\/|t\.co\/|t\.me\//i.test(text);
+  const lowFollowers = ctx.followers != null && ctx.followers < 50;
+  const youngAccount = ctx.accountAgeDays != null && ctx.accountAgeDays < 180;
+  const score =
+    strong.length * 2 +
+    Math.min(contact.length, 2) * 2 +
+    (weak.length > 0 ? 1 : 0) +
+    (hasLink ? 1 : 0) +
+    (lowFollowers ? 1 : 0) +
+    (youngAccount ? 1 : 0);
+  const threshold = ctx.level === 'conservative' ? 6 : ctx.level === 'aggressive' ? 3 : 4;
+  if (score < threshold) return '';
+  const bonuses = [
+    ...contact.slice(0, 2),
+    ...(hasLink ? ['链接'] : []),
+    ...(lowFollowers ? ['低粉'] : []),
+    ...(youngAccount ? ['新号'] : []),
+  ];
+  return `命中「${strong.slice(0, 3).join('、')}」${bonuses.length ? `+${bonuses.join('+')}` : ''}`;
+}
 
 function textOf(result: unknown): string {
   const obj = result as {
@@ -96,18 +203,23 @@ function createdAtOf(result: unknown): number {
   return Number.isNaN(parsed) ? Date.now() : parsed;
 }
 
-function followersOf(result: unknown): number {
-  const legacy = (result as { core?: { user_results?: { result?: { legacy?: { followers_count?: number } } } } })
-    ?.core?.user_results?.result?.legacy;
-  return legacy?.followers_count ?? 0;
+/** null when the field is absent — unknown is not zero. */
+function followersOf(result: unknown): number | null {
+  const user = (result as {
+    core?: { user_results?: { result?: { legacy?: { followers_count?: number }; core?: { followers_count?: number } } } };
+  })?.core?.user_results?.result;
+  const n = user?.legacy?.followers_count ?? user?.core?.followers_count;
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
 }
 
-function userCreatedAtOf(result: unknown): number {
-  const legacy = (result as { core?: { user_results?: { result?: { legacy?: { created_at?: string } } } } })
-    ?.core?.user_results?.result?.legacy;
-  if (!legacy?.created_at) return 0;
-  const parsed = Date.parse(legacy.created_at);
-  return Number.isNaN(parsed) ? 0 : parsed;
+function userCreatedAtOf(result: unknown): number | null {
+  const user = (result as {
+    core?: { user_results?: { result?: { legacy?: { created_at?: string }; core?: { created_at?: string } } } };
+  })?.core?.user_results?.result;
+  const raw = user?.legacy?.created_at || user?.core?.created_at;
+  if (!raw) return null;
+  const parsed = Date.parse(raw);
+  return Number.isNaN(parsed) ? null : parsed;
 }
 
 function isPromoted(result: unknown): boolean {
@@ -128,29 +240,12 @@ export function adultSpamReason(result: unknown, text: string, handle: string): 
   const whitelist = settings.whitelist.map((h) => h.replace(/^@/, '').toLowerCase());
   if (whitelist.includes(handle.toLowerCase())) return '';
 
-  const hasAdultWord = ADULT_HINT_RE.test(text);
-  const hasLink = /https?:\/\/|t\.co\/|t\.me\//i.test(text);
-  const followers = followersOf(result);
   const userCreated = userCreatedAtOf(result);
-  const accountAgeDays = userCreated ? (Date.now() - userCreated) / 86_400_000 : 9999;
-  const level = settings.adultSpamLevel;
-
-  if (!hasAdultWord && !hasLink) return '';
-
-  let score = 0;
-  if (hasAdultWord) score += 2;
-  if (hasLink) score += 1;
-  if (followers < 50) score += 2;
-  else if (followers < 200) score += 1;
-  if (accountAgeDays < 30) score += 2;
-  else if (accountAgeDays < 180) score += 1;
-  if (/\b(dm|私信|加我|门槛|电报|telegram|微信|vx)\b/i.test(text)) score += 2;
-
-  const threshold = level === 'conservative' ? 6 : level === 'aggressive' ? 3 : 4;
-  if (score >= threshold) {
-    return `score=${score} followers=${followers} age=${Math.round(accountAgeDays)}d`;
-  }
-  return '';
+  return classifyAdultSpam(text, {
+    level: settings.adultSpamLevel,
+    followers: followersOf(result),
+    accountAgeDays: userCreated ? (Date.now() - userCreated) / 86_400_000 : null,
+  });
 }
 
 export function matchesCustomBlock(text: string, handle: string): boolean {
@@ -223,8 +318,11 @@ function harvestPayload(payload: unknown): void {
   }
 }
 
+const MAX_PAYLOAD_CHARS = 16 * 1024 * 1024;
+
 function tryParse(text: string): unknown {
-  if (!text || (text[0] !== '{' && text[0] !== '[')) return null;
+  if (!text || text.length > MAX_PAYLOAD_CHARS) return null;
+  if (text[0] !== '{' && text[0] !== '[') return null;
   try {
     return JSON.parse(text);
   } catch {
@@ -232,8 +330,90 @@ function tryParse(text: string): unknown {
   }
 }
 
+/** Settings-side harvest gate: master switch on AND at least one
+ *  network consumer (post recording / network-relevant filters)
+ *  on. This is the value synced into the page world
+ *  (window.__omxHarvestEnabled) so the hook there can skip
+ *  clone/postMessage entirely while disabled, instead of cloning
+ *  every timeline response only for the sandbox to drop it. It
+ *  deliberately ignores sinks.size: sinks register after the hook
+ *  is installed (main.ts start()), so a sinks-aware initial value
+ *  would gate the hook off until the next settings change. */
+export function settingsHarvestNeeded(s: Settings = getSettings()): boolean {
+  if (!s.enabled) return false;
+  return Boolean(
+    s.posts.enabled ||
+      s.filter.ads ||
+      s.filter.adultSpam ||
+      s.filter.customBlockWords.length > 0 ||
+      s.filter.excludeWords.length > 0,
+  );
+}
+
+/** Is any sink actually going to use harvested tweets? When the
+ *  master switch / network-relevant filters / post recording are
+ *  all off, skip JSON.parse + tree walk entirely instead of
+ *  paying it for every GraphQL response on the main thread. This
+ *  sandbox-side check stays authoritative even if the page flips
+ *  its __omxHarvestEnabled flag back on: worst case the page makes
+ *  its own hook clone/postMessage its own responses, which are
+ *  then dropped here unparsed. */
+function harvestNeeded(): boolean {
+  return sinks.size > 0 && settingsHarvestNeeded();
+}
+
+// GraphQL operations that never carry timeline tweets worth
+// harvesting (DM, settings, uploads, badges, recommendations…).
+// Denylist, not allowlist: a new timeline operation must keep
+// working for filtering/recording without a script update, while
+// the known heavy/noisy non-tweet traffic (DM inbox polling,
+// settings, media upload) is skipped before clone/postMessage.
+const SKIP_OPERATION_RE =
+  /directmessage|inbox|conversation|settings|upload|badge|whotofollow|trends|payment|subscription|onboarding|premium|groksubscription/i;
+
+/**
+ * Only inspect responses that can contain tweets. Previously every
+ * /i/api/ response (DM, settings, upload, live_pipeline badge
+ * polls…) was cloned, postMessaged, JSON.parsed and tree-walked.
+ * Keep in sync with the page-world inspect() in hookSource below.
+ */
+export function shouldInspectUrl(url: string): boolean {
+  let path = url;
+  try {
+    path = new URL(url, 'https://x.com').pathname;
+  } catch {
+    /* keep raw string */
+  }
+  const lower = path.toLowerCase();
+  if (
+    lower.includes('/dm/') ||
+    lower.includes('direct_messages') ||
+    lower.includes('/inbox') ||
+    lower.includes('/settings') ||
+    lower.includes('/account/') ||
+    lower.includes('upload') ||
+    lower.includes('live_pipeline') ||
+    lower.includes('badge_count') ||
+    lower.includes('/onboarding')
+  ) {
+    return false;
+  }
+  if (lower.includes('/graphql/')) {
+    const operation = path.split('/').filter(Boolean).pop() || '';
+    if (/^dm/i.test(operation) || SKIP_OPERATION_RE.test(operation)) return false;
+    return true;
+  }
+  // Non-GraphQL API: only the tweet-bearing endpoints.
+  return (
+    lower.includes('/2/timeline') ||
+    lower.includes('/2/notifications') ||
+    lower.includes('/search/adaptive') ||
+    lower.includes('/2/search')
+  );
+}
+
 function shouldInspect(url: string): boolean {
-  return url.includes('/graphql/') || url.includes('/i/api/') || url.includes('/2/timeline');
+  return shouldInspectUrl(url);
 }
 
 function pageWindow(): Window & typeof globalThis {
@@ -283,20 +463,48 @@ function setHookStatus(next: NetworkHookStatus): void {
  * origin and channel before harvesting. The injected code only
  * reads response copies; it never alters requests or responses.
  */
-function hookSource(channel: string): string {
+export function hookSource(channel: string, harvestEnabled: boolean): string {
   return `;(function(){
   var CHANNEL = ${JSON.stringify(channel)};
+  // Master/consumer gate, synced from the sandbox (initial value
+  // here, updates via syncHarvestGate). While false the hook must
+  // not clone, read or postMessage any response — master off used
+  // to keep cloning every timeline response for the sandbox to
+  // drop unparsed. The flag is page-visible/flippable by design
+  // (perf gate, not a security boundary): the sandbox re-checks
+  // harvestNeeded() before JSON.parse/harvest regardless.
+  window.__omxHarvestEnabled = ${harvestEnabled ? 'true' : 'false'};
   if (window.__omxHooked) {
     window.postMessage({ __omxBridge: CHANNEL, kind: 'ready' }, location.origin);
     return;
   }
   window.__omxHooked = true;
+  function gate() { return window.__omxHarvestEnabled === true; }
+  // Keep in sync with shouldInspectUrl in the sandbox: only
+  // tweet-bearing responses are cloned/postMessaged; DM, settings,
+  // upload and other non-tweet API traffic is skipped here, before
+  // the expensive copy, not after it.
   function inspect(url) {
-    return url.indexOf('/graphql/') !== -1 || url.indexOf('/i/api/') !== -1 || url.indexOf('/2/timeline') !== -1;
+    var path = String(url).split('?')[0];
+    var lower = path.toLowerCase();
+    if (lower.indexOf('/dm/') !== -1 || lower.indexOf('direct_messages') !== -1 ||
+        lower.indexOf('/inbox') !== -1 || lower.indexOf('/settings') !== -1 ||
+        lower.indexOf('/account/') !== -1 || lower.indexOf('upload') !== -1 ||
+        lower.indexOf('live_pipeline') !== -1 || lower.indexOf('badge_count') !== -1 ||
+        lower.indexOf('/onboarding') !== -1) return false;
+    if (lower.indexOf('/graphql/') !== -1) {
+      var parts = path.split('/').filter(Boolean);
+      var operation = parts[parts.length - 1] || '';
+      if (/^dm/i.test(operation)) return false;
+      return !/directmessage|inbox|conversation|settings|upload|badge|whotofollow|trends|payment|subscription|onboarding|premium|groksubscription/i.test(operation);
+    }
+    return lower.indexOf('/2/timeline') !== -1 || lower.indexOf('/2/notifications') !== -1 ||
+      lower.indexOf('/search/adaptive') !== -1 || lower.indexOf('/2/search') !== -1;
   }
   function send(url, text) {
     try {
-      if (!text || (text[0] !== '{' && text[0] !== '[')) return;
+      if (!gate()) return;
+      if (!text || text.length > ${MAX_PAYLOAD_CHARS} || (text[0] !== '{' && text[0] !== '[')) return;
       window.postMessage({ __omxBridge: CHANNEL, kind: 'payload', url: url, text: text }, location.origin);
     } catch (e) { /* bridge closed */ }
   }
@@ -306,7 +514,11 @@ function hookSource(channel: string): string {
     var url = typeof input === 'string' ? input : (input && input.url) || String(input);
     var promise = originalFetch.apply(this, arguments);
     if (inspect(url)) {
+      // Gate checked when the response lands, before clone():
+      // turning the master off mid-flight stops the copy, turning
+      // it back on before the response arrives still harvests.
       promise.then(function(res) {
+        if (!gate()) return;
         res.clone().text().then(function(text) { send(url, text); }).catch(function() {});
       }).catch(function() {});
     }
@@ -332,13 +544,19 @@ function hookSource(channel: string): string {
   });
   patch(OrigXHR.prototype, 'send', function() {
     var self = this;
-    this.addEventListener('load', function() {
-      var url = self.__omxUrl || '';
-      if (!inspect(url)) return;
-      try {
-        if (!self.responseType || self.responseType === 'text') send(url, self.responseText);
-      } catch (e) { /* ignore */ }
-    });
+    // Bind once per XHR instance: X reuses instances, and adding a
+    // load listener on every send() stacked them, so one response
+    // was cloned/postMessaged once per previous request.
+    if (!this.__omxLoadBound) {
+      this.__omxLoadBound = true;
+      this.addEventListener('load', function() {
+        var url = self.__omxUrl || '';
+        if (!inspect(url) || !gate()) return;
+        try {
+          if (!self.responseType || self.responseType === 'text') send(url, self.responseText);
+        } catch (e) { /* ignore */ }
+      });
+    }
     return origSend.apply(this, arguments);
   });
   window.postMessage({ __omxBridge: CHANNEL, kind: 'ready' }, location.origin);
@@ -373,12 +591,15 @@ export function installNetworkHooks(): void {
     }
     if (data.kind === 'payload' && typeof data.text === 'string') {
       hookPayloads += 1;
+      // Gate before JSON.parse: master/filter/record all off must
+      // not pay parse + tree walk for every timeline response.
+      if (!harvestNeeded()) return;
       const parsed = tryParse(data.text);
       if (parsed) harvestPayload(parsed);
     }
   });
 
-  const inject = (): void => {
+  const injectScript = (source: string): void => {
     try {
       const script = document.createElement('script');
       // X's CSP carries a nonce, which disables 'unsafe-inline';
@@ -391,12 +612,45 @@ export function installNetworkHooks(): void {
         script.nonce = nonce;
         script.setAttribute('nonce', nonce);
       }
-      script.textContent = hookSource(channel);
+      script.textContent = source;
       (document.head || document.documentElement).appendChild(script);
       script.remove();
     } catch {
       /* status stays pending; retry/fallback decides */
     }
+  };
+
+  // Keep the page-world gate in step with settings. Only actual
+  // gate flips cross over (badge drags etc. save settings often);
+  // the hook itself is installed even while the master is off so
+  // re-enabling works without a reload, but gated off it neither
+  // clones nor postMessages. Delivery is belt-and-braces: direct
+  // unsafeWindow assignment (Chrome + Tampermonkey) plus an
+  // injected setter script (the proven sandbox->page path, and
+  // the only one that lands under Firefox + Violentmonkey). If
+  // both were blocked the sandbox harvestNeeded() check still
+  // drops payloads unparsed; only the clone cost would remain.
+  let lastGate = settingsHarvestNeeded();
+  const syncHarvestGate = (gate: boolean): void => {
+    try {
+      (pageWindow() as Window & { __omxHarvestEnabled?: boolean }).__omxHarvestEnabled = gate;
+    } catch {
+      /* injected setter below is the real path */
+    }
+    injectScript(`window.__omxHarvestEnabled = ${gate ? 'true' : 'false'};`);
+  };
+  onSettingsChange((settings) => {
+    const gate = settingsHarvestNeeded(settings);
+    if (gate === lastGate) return;
+    lastGate = gate;
+    syncHarvestGate(gate);
+  });
+
+  const inject = (): void => {
+    // Carry the CURRENT gate: a retry landing after the user
+    // flipped the master must not resurrect the install-time one.
+    lastGate = settingsHarvestNeeded();
+    injectScript(hookSource(channel, lastGate));
   };
 
   inject();
@@ -444,11 +698,16 @@ function installDirectHooks(channel: string): boolean {
       if (shouldInspect(url)) {
         promise
           .then((res) => {
+            // Gate BEFORE clone(): master/consumers off must not
+            // copy the response body at all (checked at response
+            // time, so mid-flight master flips take effect).
+            if (!harvestNeeded()) return;
             res
               .clone()
               .text()
               .then((text) => {
                 hookPayloads += 1;
+                if (!harvestNeeded()) return;
                 const data = tryParse(text);
                 if (data) harvestPayload(data);
               })
@@ -471,22 +730,28 @@ function installDirectHooks(channel: string): boolean {
       return (origOpen as (...a: unknown[]) => void).call(this, method, url, ...rest);
     } as typeof OrigXHR.prototype.open;
     OrigXHR.prototype.send = function patchedSend(
-      this: XMLHttpRequest & { __omxUrl?: string },
+      this: XMLHttpRequest & { __omxUrl?: string; __omxLoadBound?: boolean },
       ...args: unknown[]
     ) {
-      this.addEventListener('load', () => {
-        const url = this.__omxUrl || '';
-        if (!shouldInspect(url)) return;
-        try {
-          if (!this.responseType || this.responseType === 'text') {
-            hookPayloads += 1;
-            const data = tryParse(this.responseText);
-            if (data) harvestPayload(data);
+      // Once per instance (see hookSource): reused XHRs must not
+      // stack a load listener per send().
+      if (!this.__omxLoadBound) {
+        this.__omxLoadBound = true;
+        this.addEventListener('load', () => {
+          const url = this.__omxUrl || '';
+          // Gate before touching responseText (see fetch above).
+          if (!shouldInspect(url) || !harvestNeeded()) return;
+          try {
+            if (!this.responseType || this.responseType === 'text') {
+              hookPayloads += 1;
+              const data = tryParse(this.responseText);
+              if (data) harvestPayload(data);
+            }
+          } catch {
+            /* ignore */
           }
-        } catch {
-          /* ignore */
-        }
-      });
+        });
+      }
       return (origSend as (...a: unknown[]) => void).apply(this, args);
     } as typeof OrigXHR.prototype.send;
     win.__omxHooked = true;

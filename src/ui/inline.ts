@@ -52,7 +52,9 @@ async function downloadWithToast(article: HTMLElement): Promise<void> {
   try {
     const result = await downloadArticleMedia(article);
     if (silent) return;
-    if (result.total === 0) {
+    if (result.busy) {
+      toast('该帖子正在下载中');
+    } else if (result.total === 0) {
       toast(t('action.noMedia'));
     } else if (result.failed === 0) {
       toast(t('action.downloadDone', { n: result.succeeded }));
@@ -156,6 +158,7 @@ function openOverflowMenu(article: HTMLElement, anchor: HTMLButtonElement): void
   }
   closeOverflowMenu();
   const settings = getSettings();
+  if (!settings.enabled) return;
   const menu = document.createElement('div');
   menu.className = 'omx-inline-menu';
   menu.setAttribute('role', 'menu');
@@ -242,6 +245,13 @@ function installOverflowListeners(): void {
 
 function inject(article: HTMLElement): void {
   const settings = getSettings();
+  if (!settings.enabled) {
+    // Master off: strip any buttons injected earlier instead of
+    // leaving live script controls in the action bar.
+    for (const btn of article.querySelectorAll('.omx-inline-btn')) btn.remove();
+    closeOverflowMenu();
+    return;
+  }
   // Action bar via .x-engagement-button (new DOM); a video post's
   // player group must not receive the buttons.
   const bar = actionBarOf(article);
@@ -255,7 +265,16 @@ function inject(article: HTMLElement): void {
   // Re-checked on every scan, so late-loading media gains the
   // button and recycled nodes lose it.
   const existingDownload = bar.querySelector(`[${DOWNLOAD_ATTR}]`);
-  const hasMedia = settings.download.enabled && mediaFromArticle(article).length > 0;
+  // Kind-aware: a blob-video-only post with video download off
+  // (or images-only-off) must not show a button that can only
+  // report no-media. Undownloadable items still count when their
+  // kind is on, so the click can explain the failure.
+  const dl = settings.download;
+  const hasMedia =
+    dl.enabled &&
+    mediaFromArticle(article).some((m) =>
+      m.kind === 'image' ? dl.images : m.kind === 'video' ? dl.videos : dl.gifs,
+    );
   if (hasMedia && !existingDownload) {
     const more = bar.querySelector('[data-omx-more]');
     const btn = makeButton(DOWNLOAD_ATTR, 'download', t('action.download'), () => {
@@ -287,7 +306,8 @@ export function startHotkeys(): void {
   document.addEventListener(
     'keydown',
     (event) => {
-      if (!getSettings().hotkeys) return;
+      const settings = getSettings();
+      if (!settings.enabled || !settings.hotkeys) return;
       if (event.repeat) return;
       if (event.altKey || event.ctrlKey || event.metaKey || isTypingTarget(event.target)) return;
       if (!last || !last.isConnected) return;
@@ -313,6 +333,27 @@ export function startHotkeys(): void {
 /** 长按图片 500ms 下载原图；灯箱开启时让位给灯箱点击。 */
 export function startLongPress(): void {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // After a long-press download fires, the release still produces
+  // a click on the image, which used to also open the lightbox /
+  // popup / X photo view on top of the download. Swallow exactly
+  // that next click (same image, short window). Registered before
+  // the lightbox/popup handlers in main.ts, and
+  // stopImmediatePropagation keeps same-node capture listeners
+  // from seeing it.
+  let suppressClickFor: Element | null = null;
+  let suppressClickUntil = 0;
+  document.addEventListener(
+    'click',
+    (event) => {
+      if (!suppressClickFor || Date.now() > suppressClickUntil) return;
+      const target = event.target as Element;
+      if (target !== suppressClickFor && !suppressClickFor.contains(target)) return;
+      suppressClickFor = null;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },
+    true,
+  );
   const clear = () => {
     if (timer) {
       clearTimeout(timer);
@@ -324,14 +365,17 @@ export function startLongPress(): void {
     (event) => {
       if (event.pointerType === 'mouse' && event.button !== 0) return;
       clear();
-      const s = getSettings().download;
-      if (!s.longPressSelect || s.lightbox) return;
+      const settings = getSettings();
+      const s = settings.download;
+      if (!settings.enabled || !s.longPressSelect || s.lightbox) return;
       if (isVideoTarget(event.target as Element)) return;
       const img = (event.target as Element).closest?.('img') as HTMLImageElement | null;
       if (!img || !isPostImage(img) || isVideoPoster(img)) return;
       const url = withMediaName(img.src, 'orig');
       timer = setTimeout(() => {
         timer = null;
+        suppressClickFor = img;
+        suppressClickUntil = Date.now() + 1000;
         const a = document.createElement('a');
         a.href = url;
         a.download = safeFilename(`x_${Date.now()}.jpg`);
@@ -389,7 +433,24 @@ export function startInlineButtons(): void {
   };
   scanAll();
   const observer = new MutationObserver((mutations) => {
+    // Master off: no injection work at all (buttons were stripped
+    // on the settings change that disabled it).
+    if (!getSettings().enabled) return;
     for (const m of mutations) {
+      // Text-only churn (video progress time, animated counts)
+      // cannot strip buttons or add media; skip it instead of
+      // re-injecting the whole article several times a second.
+      // (A removed omx-inline-btn DOES count: React stripping our
+      // buttons is exactly what re-injection must repair. An added
+      // one does not: that was us.)
+      const hasElementChange =
+        [...m.addedNodes].some(
+          (node) =>
+            node instanceof Element &&
+            !node.classList.contains('omx-inline-btn') &&
+            !node.classList.contains('omx-hidden-bar'),
+        ) || [...m.removedNodes].some((node) => node instanceof Element);
+      if (!hasElementChange) continue;
       // Buttons stripped by a React re-render show up as removals
       // inside the post; new posts/content as additions.
       const target = m.target as Element;
@@ -408,5 +469,13 @@ export function startInlineButtons(): void {
     }
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });
-  onSettingsChange(scanAll);
+  onSettingsChange((settings) => {
+    if (!settings.enabled) {
+      for (const btn of document.querySelectorAll('.omx-inline-btn')) btn.remove();
+      closeOverflowMenu();
+      dirty.clear();
+      return;
+    }
+    scanAll();
+  });
 }

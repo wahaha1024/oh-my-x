@@ -189,8 +189,36 @@ function sanitize(s: Settings): Settings {
   s.reading.lineHeight = clamp(s.reading.lineHeight, 1, 2.5, 1.6);
   s.reading.contentWidth = clamp(s.reading.contentWidth, 320, 2000, 655);
   s.layout.leftPct = clamp(s.layout.leftPct, 0, 80, 16);
-  s.layout.centerPct = clamp(s.layout.centerPct, 10, 100, 68);
+  s.layout.centerPct = clamp(s.layout.centerPct, 0, 100, 68);
   s.layout.rightPct = clamp(s.layout.rightPct, 0, 80, 16);
+  // Column percentages: with centerFill on, the centre is the
+  // residual column (three sum to 100, types.ts) and absorbs any
+  // drift (center-fill drags only patch a side column; imports /
+  // narrow-viewport editor bounds could persist negatives or sums
+  // != 100). With centerFill OFF the centre width is explicit and
+  // the three deliberately sum to less than 100 — the slack is
+  // placed by align (styles.ts) — so centerPct must be preserved,
+  // only capped so the tracks cannot overflow the viewport.
+  // (Unconditionally recomputing the residual here silently undid
+  // every centerFill-off width: premortem 40% centre rendered 68%.)
+  // Side columns are scaled down together if they alone exceed
+  // 90, so the centre keeps at least 10.
+  {
+    let { leftPct, rightPct } = s.layout;
+    const sideSum = leftPct + rightPct;
+    if (sideSum > 90) {
+      const scale = 90 / sideSum;
+      leftPct = Math.round(leftPct * scale * 10) / 10;
+      rightPct = Math.round((90 - leftPct) * 10) / 10;
+    }
+    s.layout.leftPct = leftPct;
+    s.layout.rightPct = rightPct;
+    const residual = Math.round((100 - leftPct - rightPct) * 10) / 10;
+    s.layout.centerPct =
+      s.layout.centerFill === false
+        ? Math.min(s.layout.centerPct, residual)
+        : residual;
+  }
   s.layout.imageScale = clamp(s.layout.imageScale, 0.1, 1.6, 0.5);
   s.layout.imageMaxHeight = clamp(s.layout.imageMaxHeight, 10, 100, 50);
   s.layout.rightGap = clamp(s.layout.rightGap, 0, 200, 16);
@@ -310,25 +338,48 @@ let syncRegistered = false;
 /** Cross-tab sync: another tab's save must not be resurrected-over
  * by this tab's stale cache (whole-object write). Listen for
  * external GM value changes and re-read before patching. */
+function adoptExternalSettings(newValue: unknown): void {
+  if (!isObject(newValue)) return;
+  const next = sanitize(merge(cloneDefaults(), newValue));
+  if (cache && JSON.stringify(cache) === JSON.stringify(next)) return;
+  cache = next;
+  for (const fn of listeners) { try { fn(next); } catch { /* listener */ } }
+}
 function registerSettingsSync(): void {
   if (syncRegistered) return;
   syncRegistered = true;
   try {
     if (typeof GM_addValueChangeListener === 'function') {
       GM_addValueChangeListener(STORAGE_KEY, (_k, _old, newValue, remote) => {
-        if (!remote || !isObject(newValue)) return;
-        const next = sanitize(merge(cloneDefaults(), newValue));
-        if (cache && JSON.stringify(cache) === JSON.stringify(next)) return;
-        cache = next;
-        for (const fn of listeners) { try { fn(next); } catch { /* listener */ } }
+        if (!remote) return;
+        adoptExternalSettings(newValue);
       });
     }
   } catch { /* manager without listener: re-read below still guards */ }
+  // localStorage fallback path (no GM storage): the `storage`
+  // event fires in other tabs of the same origin, giving the same
+  // cross-tab sync the GM listener provides. It never fires in the
+  // tab that wrote, so no self-echo.
+  try {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('storage', (event) => {
+        if (event.key !== STORAGE_KEY || !event.newValue) return;
+        try {
+          adoptExternalSettings(JSON.parse(event.newValue));
+        } catch { /* malformed external value: keep cache */ }
+      });
+    }
+  } catch { /* no window (tests): GM path / re-read still guards */ }
 }
 function syncCacheFromStorage(): void {
   registerSettingsSync();
   try {
-    const stored = typeof GM_getValue === 'function' ? GM_getValue(STORAGE_KEY, undefined) : undefined;
+    let stored: unknown =
+      typeof GM_getValue === 'function' ? GM_getValue(STORAGE_KEY, undefined) : undefined;
+    if (stored === undefined) {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) stored = JSON.parse(raw);
+    }
     if (!isObject(stored) || !cache) return;
     const next = sanitize(merge(cloneDefaults(), stored));
     if (JSON.stringify(cache) !== JSON.stringify(next)) cache = next;
@@ -336,12 +387,24 @@ function syncCacheFromStorage(): void {
 }
 
 export function saveSettings(next: Settings): void {
+  // Last line of defence: every persist path (update / patch /
+  // import / reset / custom-JS handle) stores sanitized values, so
+  // a malformed patch can never poison storage and crash later
+  // loads. Callers that already sanitized pay one cheap re-check.
+  next = sanitize(next);
   cache = next;
   try {
     if (typeof GM_setValue === 'function') GM_setValue(STORAGE_KEY, next);
     else localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch (err) {
-    console.error('[Oh My X] failed to persist settings', err);
+    // GM storage can throw (quota / manager quirks); fall back to
+    // localStorage so the change at least persists on this origin
+    // (getSettings/syncCacheFromStorage read it back).
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      console.error('[Oh My X] failed to persist settings', err);
+    }
   }
   for (const fn of listeners) {
     try {
@@ -359,14 +422,15 @@ export function updateSettings(patch: Partial<Settings>): Settings {
   return next;
 }
 
-/** Mutate a nested section and persist. */
+/** Mutate a nested section and persist. The patch goes through
+ *  the same type-validating merge + sanitize as import/update:
+ *  previously it was spread raw, so a wrong-typed or out-of-range
+ *  value (negative layout %, NaN slider, enum typo from the
+ *  custom-JS handle) persisted unsanitized while rendering used
+ *  clamped values — stored state and UI disagreed. */
 export function patchSection<K extends keyof Settings>(key: K, patch: Partial<Settings[K]>): Settings {
   syncCacheFromStorage();
-  const current = getSettings();
-  const next = {
-    ...current,
-    [key]: isObject(current[key]) ? { ...(current[key] as object), ...(patch as object) } : patch,
-  } as Settings;
+  const next = sanitize(merge(getSettings(), { [key]: patch }));
   saveSettings(next);
   return next;
 }
@@ -398,6 +462,13 @@ export function importSettings(json: string): Settings {
     throw new Error('settings file from a newer version');
   }
   const next = sanitize(merge(getSettings(), parsed.settings));
+  // An imported file must never silently arm custom JS: a shared
+  // or downloaded backup carrying customJs.enabled + a remote URL
+  // would otherwise execute remote code on the next reload
+  // (audit #3). URL/code are kept for review, but the toggle is
+  // always off after import; re-enabling is a deliberate manual
+  // action in the settings page.
+  next.customJs = { ...next.customJs, enabled: false };
   saveSettings(next);
   return next;
 }

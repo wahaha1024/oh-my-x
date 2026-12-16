@@ -401,3 +401,16 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
     // Classification is best-effort; it must never break the page.
   }
 }
+
+/** Remove every media-frame tag (master switch turned off): the
+ *  layout CSS is already gone, but stale classes would still steer
+ *  lightbox/popup frame detection and leave inline vars behind. */
+export function clearMediaFrames(): void {
+  const taggedSelector =
+    `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}`;
+  for (const el of document.querySelectorAll<HTMLElement>(taggedSelector)) {
+    el.classList.remove(FRAME_CLASS, CAP_CLASS, SHELL_CLASS, MULTI_CLASS, INLINE_CLASS);
+    el.style.removeProperty('--omx-frame-w');
+    el.style.removeProperty('--omx-frame-ratio');
+  }
+}

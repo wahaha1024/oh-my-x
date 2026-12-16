@@ -2,7 +2,7 @@ import { applyLayout } from '../core/styles';
 import { getSettings, onSettingsChange } from '../core/config';
 import { ARTICLE_SELECTOR } from '../core/dom';
 import { throttle } from '../core/utils';
-import { classifyMediaFrames } from './mediaFrames';
+import { classifyMediaFrames, clearMediaFrames } from './mediaFrames';
 
 const ROOT_ATTR = 'data-omx-layout-root';
 const INNER_ATTR = 'data-omx-layout-inner';
@@ -82,11 +82,14 @@ function markLayoutRoot(): void {
 
 export function startLayout(): void {
   applyLayout(getSettings().layout);
-  markLayoutRoot();
-  // Tag multi-photo frames once up front; the observer below re-tags
-  // frames that arrive later (infinite scroll). Runs even when the
-  // layout toggle is off, because the photo rules are not gated by it.
-  classifyMediaFrames();
+  if (getSettings().enabled) {
+    markLayoutRoot();
+    // Tag multi-photo frames once up front; the observer below
+    // re-tags frames that arrive later (infinite scroll). Runs
+    // even when the layout toggle is off, because the photo rules
+    // are not gated by it — but never when the master switch is.
+    classifyMediaFrames();
+  }
 
   // X re-renders the shell on navigation; keep the marker on the
   // current root. Incremental (v0.9.32): classify only posts that
@@ -110,21 +113,60 @@ export function startLayout(): void {
     }
   }, 400);
   const observer = new MutationObserver((mutations) => {
+    if (!getSettings().enabled) return;
     for (const m of mutations) {
       const target = m.target as Element;
+      if (m.type === 'attributes') {
+        // Only media-relevant attribute churn can change frame
+        // classification. Video progress bars, count animations
+        // and other player chrome mutate style several times a
+        // second inside the article; queueing a whole-article
+        // classify (getComputedStyle ancestor walks) for each was
+        // pure scroll/playback jank. Relevant: src on media
+        // elements, style on media elements / tagged frames /
+        // containers that actually hold media (recycled shells).
+        if (!(target instanceof Element)) continue;
+        const tag = target.tagName;
+        const isMediaEl = tag === 'IMG' || tag === 'VIDEO' || tag === 'SOURCE';
+        if (m.attributeName === 'src' && !isMediaEl) continue;
+        if (
+          m.attributeName === 'style' &&
+          !isMediaEl &&
+          !target.classList.contains('omx-media-frame') &&
+          !target.classList.contains('omx-media-shell') &&
+          !target.classList.contains('omx-media-cap') &&
+          !target.querySelector('img, video')
+        ) {
+          continue;
+        }
+        const article = target.closest?.<HTMLElement>(ARTICLE_SELECTOR);
+        if (article) dirty.add(article);
+        continue;
+      }
+      // childList: text-only churn (progress time, animated
+      // counts) never changes media frames; only element
+      // additions/removals can.
+      const hasElementChange = [...m.addedNodes, ...m.removedNodes].some(
+        (node) =>
+          node instanceof Element &&
+          !node.classList.contains('omx-inline-btn') &&
+          !node.classList.contains('omx-hidden-bar') &&
+          node.id !== 'omx-root',
+      );
+      if (!hasElementChange) continue;
       if (target instanceof Element) {
         const article = target.closest?.<HTMLElement>(ARTICLE_SELECTOR);
         if (article) dirty.add(article);
-        else if (m.type === 'childList') shellDirty = true;
+        else shellDirty = true;
       }
-      if (m.type === 'childList') {
-        for (const node of m.addedNodes) {
-          if (!(node instanceof Element)) continue;
-          if (node.classList?.contains('omx-hidden-bar')) continue;
-          if (node.matches?.(ARTICLE_SELECTOR)) dirty.add(node as HTMLElement);
-          for (const inner of node.querySelectorAll?.<HTMLElement>(ARTICLE_SELECTOR) ?? []) {
-            dirty.add(inner);
-          }
+      for (const node of m.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        if (node.classList?.contains('omx-hidden-bar')) continue;
+        if (node.classList?.contains('omx-inline-btn')) continue;
+        if (node.id === 'omx-root') continue;
+        if (node.matches?.(ARTICLE_SELECTOR)) dirty.add(node as HTMLElement);
+        for (const inner of node.querySelectorAll?.<HTMLElement>(ARTICLE_SELECTOR) ?? []) {
+          dirty.add(inner);
         }
       }
     }
@@ -135,13 +177,37 @@ export function startLayout(): void {
   // a recycled frame keeps stale tags/inline vars and can render
   // zero-size after scroll (real-X 2026-12-13). class excluded:
   // our own tagging would retrigger the observer forever.
-  observer.observe(document.documentElement, {
-    childList: true, subtree: true, attributes: true,
-    attributeFilter: ['style', 'src'],
-  });
+  let observing = false;
+  const syncObserver = (): void => {
+    const enabled = getSettings().enabled;
+    if (enabled && !observing) {
+      observer.observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true,
+        attributeFilter: ['style', 'src'],
+      });
+      observing = true;
+    } else if (!enabled && observing) {
+      observer.disconnect();
+      observing = false;
+      dirty.clear();
+    }
+  };
+  syncObserver();
 
+  let wasEnabled = getSettings().enabled;
   onSettingsChange((settings) => {
     applyLayout(settings.layout);
+    syncObserver();
+    if (!settings.enabled) {
+      if (wasEnabled) clearMediaFrames();
+      wasEnabled = false;
+      return;
+    }
     if (settings.layout.enabled || settings.reading.focusMode) markLayoutRoot();
+    // Re-tag only on the off->on transition; ordinary settings
+    // edits (slider drags patch every ~90ms) must not pay a
+    // full-document classification each time.
+    if (!wasEnabled) classifyMediaFrames();
+    wasEnabled = true;
   });
 }

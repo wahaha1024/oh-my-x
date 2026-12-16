@@ -1623,9 +1623,13 @@ test('big5: settings import rejects wrong file, partial import keeps current', a
   await new Promise((r) => setTimeout(r, 100));
   assert.throws(() => window.__omx.importSettings(JSON.stringify({ version: 1, posts: [] })));
   assert.equal(window.__omx.getSettings().layout.imageScale, 0.9, 'wrong file must not wipe');
-  window.__omx.importSettings(JSON.stringify({ version: 1, settings: { theme: 'dark' } }));
-  assert.equal(window.__omx.getSettings().theme, 'dark');
-  assert.equal(window.__omx.getSettings().layout.imageScale, 0.9, 'partial import keeps current');
+  // Import forces customJs off, which retracts window.__omx;
+  // capture the handle first to inspect the result.
+  const omx = window.__omx;
+  omx.importSettings(JSON.stringify({ version: 1, settings: { theme: 'dark' } }));
+  assert.equal(omx.getSettings().theme, 'dark');
+  assert.equal(omx.getSettings().layout.imageScale, 0.9, 'partial import keeps current');
+  assert.equal(omx.getSettings().customJs.enabled, false, 'import never leaves customJs enabled');
 });
 
 test('big5: stale tab patch does not resurrect other tab settings', async () => {
@@ -1919,4 +1923,1371 @@ test('v0.9.36 popup: scroll reset, full text, promoted comments filtered, nested
   mainText.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(body.scrollTop, 0, 'scrollTop reset on reopen');
+});
+
+
+// --- Regression batch: 黄推 false positives / filter stickiness /
+// import-armed custom JS (audit #2/#4/#3, phaseQ 15.8% FP rate).
+
+const omxPost = (id, handle, text) => `<li id="cell${id}"><div role="article"><article role="none">
+  <div><span>Author</span><span>@${handle}</span><a href="/${handle}/status/${id}"><time>1h</time></a></div>
+  <div dir="auto" class="text-body font-normal">${text}</div>
+  <div role="group"><button class="x-engagement-button">like</button></div>
+  </article></div></li>`;
+
+test('regression: tech post stays visible, adult spam hidden with hit reason on bar', async () => {
+  const dom = makeDom(`<main><ul>
+    ${omxPost(8101, 'techie', '微信公众号自动化，免费资源整理 https://example.com 扫码看同城 space 教程')}
+    ${omxPost(8102, 'spambot', '福利姬私信我 t.me/abc')}
+  </ul></main>`, { filter: { adultSpam: true, adultSpamLevel: 'standard' } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(!window.document.getElementById('cell8101').classList.contains('omx-cell-hidden'),
+    'normal tech post not hidden');
+  const spamCell = window.document.getElementById('cell8102');
+  assert.ok(spamCell.classList.contains('omx-cell-hidden'), 'true adult spam hidden');
+  const bar = spamCell.querySelector('.omx-hidden-bar');
+  assert.ok(bar, 'placeholder bar exists');
+  assert.match(bar.textContent, /黄推过滤（命中「福利姬」/, 'bar shows hit reason');
+});
+
+test('regression: removing block word / lowering adult level unhides without refresh', async () => {
+  const dom = makeDom(`<main><ul>
+    ${omxPost(8201, 'alice', 'this post mentions BLOCKMEWORD clearly')}
+    ${omxPost(8202, 'bob', '成人视频 https://example.com')}
+  </ul></main>`, {
+    customJs: { enabled: true },
+    filter: { customBlockWords: ['blockmeword'], adultSpam: true, adultSpamLevel: 'aggressive' },
+  });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(window.document.getElementById('cell8201').classList.contains('omx-cell-hidden'), 'block word hides');
+  assert.ok(window.document.getElementById('cell8202').classList.contains('omx-cell-hidden'), 'aggressive hides single strong + link');
+  window.__omx.patchSection('filter', { customBlockWords: [], adultSpamLevel: 'conservative' });
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(!window.document.getElementById('cell8201').classList.contains('omx-cell-hidden'),
+    'post recovers after block word removed');
+  assert.ok(!window.document.getElementById('cell8202').classList.contains('omx-cell-hidden'),
+    'post recovers after adult level lowered');
+});
+
+// --- 0.9.37 filter P1s: hideById nested posts / hideCell reason
+// refresh / stale-cache invalidation losing network bonuses.
+// Network payloads reach the filter through the direct fetch hook,
+// which installs ~3s after boot in jsdom (the injected page-world
+// script never executes under runScripts:'outside-only').
+
+function networkPayload({ id, handle, text, followers, createdDaysAgo = 900 }) {
+  return {
+    data: {
+      home: {
+        home_timeline_urt: {
+          instructions: [{
+            entries: [{
+              entryId: `tweet-${id}`,
+              content: {
+                itemContent: {
+                  tweet_results: {
+                    result: {
+                      __typename: 'Tweet',
+                      rest_id: String(id),
+                      core: {
+                        user_results: {
+                          result: {
+                            legacy: {
+                              screen_name: handle,
+                              name: handle,
+                              followers_count: followers,
+                              created_at: new Date(Date.now() - createdDaysAgo * 864e5).toUTCString(),
+                            },
+                          },
+                        },
+                      },
+                      legacy: { full_text: text },
+                    },
+                  },
+                },
+              },
+            }],
+          }],
+        },
+      },
+    },
+  };
+}
+
+function mockNetworkFetch(window, getPayload) {
+  window.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/graphql/')) {
+      const payload = getPayload();
+      return {
+        ok: true,
+        status: 200,
+        json: async () => payload,
+        clone: () => ({ text: async () => JSON.stringify(payload) }),
+      };
+    }
+    return { ok: false, status: 404, text: async () => '', clone: () => ({ text: async () => '{}' }) };
+  };
+}
+
+async function deliverNetworkPayload(window) {
+  await window.fetch('https://x.com/i/api/graphql/qid/HomeTimeline');
+  await wait(250);
+}
+
+test('0.9.37 filter: network verdict hides nested detail focal post, not the thread', async () => {
+  const dom = makeDom(`<main>
+    <div role="article" id="thread"><article role="none">
+      <div dir="auto" class="text-body font-normal">thread container</div>
+      <div role="article" id="focal8301"><article role="none">
+        <div><span>@spambot</span><a href="/spambot/status/8301"><time>1h</time></a></div>
+        <div dir="auto" class="text-body font-normal">成人视频</div>
+        <div role="group" aria-label="1 回复"><button class="x-engagement-button">like</button></div>
+      </article></div>
+      <div role="article" id="reply8302"><article role="none">
+        <div><span>@bob</span><a href="/bob/status/8302"><time>1h</time></a></div>
+        <div dir="auto" class="text-body font-normal">normal reply</div>
+        <div role="group" aria-label="1 回复"><button class="x-engagement-button">like</button></div>
+      </article></div>
+    </article></div>
+  </main>`, {
+    customJs: { enabled: true },
+    filter: { ads: false, adultSpam: true, adultSpamLevel: 'standard' },
+  });
+  const { window } = dom;
+  // DOM alone scores 2 (one strong signal) < standard 4; only the
+  // network low-followers + young-account bonuses reach 4.
+  mockNetworkFetch(window, () => networkPayload({
+    id: 8301, handle: 'spambot', text: '成人视频', followers: 5, createdDaysAgo: 10,
+  }));
+  window.eval(bundle);
+  await wait(3300);
+  const doc = window.document;
+  const focal = doc.getElementById('focal8301');
+  assert.ok(!focal.classList.contains('omx-cell-hidden'), 'DOM-only score does not hide focal');
+  await deliverNetworkPayload(window);
+  assert.ok(focal.classList.contains('omx-cell-hidden'), 'network verdict hides nested focal post');
+  assert.equal(focal.getAttribute('data-omx-hidden'), 'adult-spam');
+  const bar = focal.querySelector(':scope > .omx-hidden-bar');
+  assert.ok(bar, 'placeholder bar inside the focal post itself');
+  assert.match(bar.textContent, /低粉/, 'bar shows network bonus reason');
+  assert.ok(!doc.getElementById('thread').classList.contains('omx-cell-hidden'),
+    'thread container stays visible');
+  assert.ok(!doc.getElementById('reply8302').classList.contains('omx-cell-hidden'),
+    'sibling reply stays visible');
+  // Settings round trip re-judges the nested post too.
+  window.__omx.patchSection('filter', { adultSpam: false });
+  await wait(250);
+  assert.ok(!focal.classList.contains('omx-cell-hidden'), 'toggle off unhides nested focal');
+  window.__omx.patchSection('filter', { adultSpam: true });
+  await wait(250);
+  assert.ok(focal.classList.contains('omx-cell-hidden'),
+    'toggle back on re-hides nested focal without a new payload');
+});
+
+test('0.9.37 filter: hideCell refreshes reason/detail/attr when re-judged', async () => {
+  const dom = makeDom(`<main><ul>
+    ${omxPost(8401, 'spambot', 'blockmeword 福利姬私信我')}
+  </ul></main>`, {
+    customJs: { enabled: true },
+    filter: { customBlockWords: ['blockmeword'], adultSpam: true, adultSpamLevel: 'standard' },
+  });
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(400);
+  const cell = window.document.getElementById('cell8401');
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'hidden initially');
+  assert.equal(cell.getAttribute('data-omx-hidden'), 'custom-word');
+  assert.match(cell.querySelector('.omx-hidden-bar').textContent, /blockmeword/);
+  // Removing the block word re-judges the same post as adult-spam:
+  // attr, bar label and detail must follow, not stay custom-word.
+  window.__omx.patchSection('filter', { customBlockWords: [] });
+  await wait(400);
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'still hidden under the new reason');
+  assert.equal(cell.getAttribute('data-omx-hidden'), 'adult-spam',
+    'hidden attr refreshed to the new reason');
+  const bar = cell.querySelector('.omx-hidden-bar');
+  assert.match(bar.textContent, /黄推过滤（命中「福利姬」/, 'bar label/detail refreshed');
+  // React wiping only the attribute must be repaired by the
+  // observer rescan (previously hideCell early-returned and the
+  // cell was re-queued on every mutation batch forever).
+  cell.removeAttribute('data-omx-hidden');
+  window.document.body.appendChild(window.document.createElement('div'));
+  await wait(600);
+  assert.equal(cell.getAttribute('data-omx-hidden'), 'adult-spam',
+    'wiped hidden attr restored');
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'still hidden after attr repair');
+});
+
+test('0.9.37 filter: cache invalidation preserves network-scored hide', async () => {
+  const dom = makeDom(`<main><ul>
+    ${omxPost(8501, 'spambot', '成人视频')}
+  </ul></main>`, {
+    customJs: { enabled: true },
+    filter: { ads: false, adultSpam: true, adultSpamLevel: 'aggressive' },
+  });
+  const { window } = dom;
+  // Strong(2) + low followers(1) = 3: hides only at aggressive,
+  // and only with the network bonus — DOM text alone scores 2.
+  mockNetworkFetch(window, () => networkPayload({
+    id: 8501, handle: 'spambot', text: '成人视频', followers: 5, createdDaysAgo: 900,
+  }));
+  window.eval(bundle);
+  await wait(3300);
+  const cell = window.document.getElementById('cell8501');
+  assert.ok(!cell.classList.contains('omx-cell-hidden'), 'DOM-only score stays visible');
+  await deliverNetworkPayload(window);
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'network bonus hides at aggressive');
+  assert.match(cell.querySelector('.omx-hidden-bar').textContent, /低粉/);
+  // Level round trip: standard unhides, aggressive re-hides from
+  // preserved inputs — no new payload is delivered.
+  window.__omx.patchSection('filter', { adultSpamLevel: 'standard' });
+  await wait(250);
+  assert.ok(!cell.classList.contains('omx-cell-hidden'), 'standard level unhides (score 3 < 4)');
+  window.__omx.patchSection('filter', { adultSpamLevel: 'aggressive' });
+  await wait(250);
+  assert.ok(cell.classList.contains('omx-cell-hidden'),
+    'aggressive re-hides without a new payload');
+  // Whitelist round trip.
+  window.__omx.patchSection('filter', { whitelist: ['spambot'] });
+  await wait(250);
+  assert.ok(!cell.classList.contains('omx-cell-hidden'), 'whitelist unhides');
+  window.__omx.patchSection('filter', { whitelist: [] });
+  await wait(250);
+  assert.ok(cell.classList.contains('omx-cell-hidden'),
+    'whitelist removal re-hides without a new payload');
+  // Toggle round trip.
+  window.__omx.patchSection('filter', { adultSpam: false });
+  await wait(250);
+  assert.ok(!cell.classList.contains('omx-cell-hidden'), 'adult-spam off unhides');
+  window.__omx.patchSection('filter', { adultSpam: true });
+  await wait(250);
+  assert.ok(cell.classList.contains('omx-cell-hidden'),
+    'adult-spam back on re-hides without a new payload');
+});
+
+test('regression: import never enables customJs, __omx not page-writable', async () => {
+  const dom = makeDom(undefined, { customJs: { enabled: true } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 150));
+  const omx = window.__omx;
+  assert.ok(omx, '__omx exposed while custom JS enabled');
+  const desc = Object.getOwnPropertyDescriptor(window, '__omx');
+  // Non-configurable accessor with no setter: page can neither
+  // assign, delete nor redefine it; we retract via the getter.
+  assert.equal(desc.configurable, false, '__omx property is not page-redefinable');
+  assert.equal(desc.set, undefined, '__omx property is not page-writable');
+  assert.ok(Object.isFrozen(omx), '__omx handle is frozen');
+  assert.throws(() => { window.__omx = {}; }, 'page assignment to __omx throws in strict mode');
+  assert.equal(window.__omx, omx, '__omx unchanged after overwrite attempt');
+  omx.importSettings(JSON.stringify({
+    version: 1,
+    settings: { customJs: { enabled: true, url: 'https://raw.githubusercontent.com/x/y.js', code: 'evil()' } },
+  }));
+  assert.equal(omx.getSettings().customJs.enabled, false, 'import forces customJs off');
+  assert.equal(omx.getSettings().customJs.url, 'https://raw.githubusercontent.com/x/y.js', 'url kept for review');
+  assert.equal(window.__omx, undefined, '__omx retracted once custom JS is off');
+});
+
+test('regression: manual custom-JS Run retracts __omx afterwards', async () => {
+  const dom = makeDom(undefined, { customJs: { enabled: false, code: 'window.__ran = 1;' } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(window.__omx, undefined, 'no handle while disabled');
+  const root = window.document.getElementById('omx-root');
+  root.querySelector('.omx-badge').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 80));
+  [...root.querySelectorAll('.omx-tab')].find((b) => b.textContent === '设置')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 80));
+  const runBtn = [...root.querySelectorAll('.omx-btn')].find((b) => b.textContent === '立即运行');
+  assert.ok(runBtn, 'run button exists');
+  runBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(window.__omx, 'handle exposed during manual run');
+  // Injected code cannot execute under jsdom, so the run resolves
+  // via its 5s no-result timeout; the handle must then be gone.
+  await new Promise((r) => setTimeout(r, 5200));
+  assert.equal(window.__omx, undefined, 'handle retracted after manual run');
+});
+
+// --- Popup problems 1/3/6/7 (0.9.36 follow-up) -------------------
+
+function popupFetchMock(window, payloadFor) {
+  window.document.cookie = 'ct0=testct0';
+  window.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/i/web/status/')) {
+      return { ok: true, status: 200, text: async () =>
+        'key:"qid12345{\\"focalTweetId\\":\\"111\\"}",name:"TweetDetail"' };
+    }
+    if (u.includes('/i/api/graphql/')) {
+      const payload = await payloadFor(u);
+      return { ok: true, status: 200, json: async () => payload };
+    }
+    throw new Error('unexpected fetch ' + u);
+  };
+}
+
+function detailPayloadFor(focalId, focalText, replies = []) {
+  const tweet = (id, name, text, extra = {}) => ({
+    rest_id: id,
+    core: { user_results: { result: { core: { screen_name: name, name } } } },
+    legacy: { full_text: text, reply_count: replies.length, ...extra },
+  });
+  return { data: { threaded_conversation_with_injections_v2: { instructions: [
+    { type: 'TimelineAddEntries', entries: [
+      { entryId: `tweet-${focalId}`, content: { itemContent: {
+        tweet_results: { result: tweet(focalId, 'alice', focalText) } } } },
+      ...replies.map((r) => ({
+        entryId: `conversationthread-${r.id}`,
+        content: { itemContent: { tweet_results: { result:
+          tweet(r.id, r.name, r.text, { in_reply_to_status_id_str: focalId }) } } },
+      })),
+    ] },
+  ] } } };
+}
+
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+const clickEl = (window, el, init = {}) =>
+  el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, ...init }));
+
+test('popup translation: full_text does not un-translate clone; toggle forwards + re-clones', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a>
+      <button data-testid="caret" aria-label="更多"><span>…</span></button></div>
+      <div><span class="tr-from">翻译自 英语</span><button class="tr-toggle"><span>显示原文</span></button></div>
+      <div dir="auto" class="text-body font-normal" lang="zh">埃隆把 Twitter 改名了，但没人停止叫它 Twitter。为什么？</div>
+      <button><span>显示更多</span></button>
+      <div role="group"><button data-testid="like" aria-label="9 喜欢次数。喜欢">9</button></div>
+    </article></div>
+  </main>`, { popup: { enabled: true, autoExpandShowMore: false } });
+  const { window } = dom;
+  const doc = window.document;
+  // Original toggle flips the timeline post between languages,
+  // like X does.
+  let translated = true;
+  doc.querySelector('.tr-toggle').addEventListener('click', () => {
+    translated = !translated;
+    doc.querySelector('main div[dir="auto"]').textContent = translated
+      ? '埃隆把 Twitter 改名了，但没人停止叫它 Twitter。为什么？'
+      : 'Elon renamed Twitter, but nobody stopped saying Twitter. Why?';
+    doc.querySelector('.tr-toggle span').textContent = translated ? '显示原文' : '显示翻译';
+    doc.querySelector('.tr-from').textContent = translated ? '翻译自 英语' : '';
+  });
+  popupFetchMock(window, () =>
+    detailPayloadFor('111', 'Elon renamed Twitter, but nobody stopped saying Twitter. Why? 😂 FULL'));
+  window.eval(bundle);
+  await sleepMs(50);
+  clickEl(window, doc.querySelector('main div[dir="auto"]'));
+  await sleepMs(350);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  // Focal full_text (original language, longer) must NOT replace
+  // the translated clone text.
+  assert.match(popup.querySelector('.omx-tp-body').textContent, /埃隆把 Twitter 改名了/);
+  assert.doesNotMatch(popup.querySelector('.omx-tp-body').textContent, /FULL/);
+  // Clone toggle is wired: forwards to original, re-clones.
+  const cloneToggle = [...popup.querySelectorAll('button')]
+    .find((b) => b.textContent.trim() === '显示原文');
+  assert.ok(cloneToggle, 'clone toggle exists');
+  assert.equal(cloneToggle.hasAttribute('data-omx-dead'), false, 'toggle not degraded');
+  clickEl(window, cloneToggle);
+  await sleepMs(400);
+  assert.equal(translated, false, 'original toggle was clicked');
+  assert.match(popup.querySelector('.omx-tp-body').textContent, /Elon renamed Twitter/);
+  assert.match(popup.querySelector('.omx-tp-body').textContent, /FULL/,
+    'full text swapped in once original language is showing');
+  // Toggle back to translated.
+  const backToggle = [...popup.querySelectorAll('button')]
+    .find((b) => b.textContent.trim() === '显示翻译');
+  assert.ok(backToggle, 'toggle flipped label');
+  clickEl(window, backToggle);
+  await sleepMs(400);
+  assert.equal(translated, true);
+  assert.match(popup.querySelector('.omx-tp-body').textContent, /埃隆把 Twitter 改名了/);
+});
+
+test('popup dead controls: engagement/caret/follow/poll forward, reply new tab, unknown degraded', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a>
+      <button data-testid="caret" aria-label="更多">…</button>
+      <button class="follow-btn">关注</button></div>
+      <div dir="auto" class="text-body font-normal">poll post</div>
+      <div class="poll">
+        <div role="radio" aria-checked="false"><span>Yes</span></div>
+        <div role="radio" aria-checked="false"><span>No</span></div>
+      </div>
+      <button class="mystery">???</button>
+      <div role="group">
+        <button data-testid="reply" aria-label="3 回复。回复">3</button>
+        <button data-testid="like" aria-label="9 喜欢次数。喜欢">9</button>
+        <button aria-label="分享帖子">share</button>
+        <a href="/alice/status/111/analytics">100 views</a>
+      </div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  const hits = { caret: 0, follow: 0, like: 0, share: 0, poll: -1 };
+  doc.querySelector('[data-testid="caret"]').addEventListener('click', () => hits.caret++);
+  doc.querySelector('.follow-btn').addEventListener('click', (e) => {
+    hits.follow++;
+    e.currentTarget.textContent = '正在关注';
+  });
+  doc.querySelector('[data-testid="like"]').addEventListener('click', (e) => {
+    hits.like++;
+    e.currentTarget.textContent = '10';
+    e.currentTarget.setAttribute('aria-label', '10 喜欢次数。喜欢');
+  });
+  doc.querySelector('main [aria-label="分享帖子"]').addEventListener('click', () => hits.share++);
+  doc.querySelectorAll('main [role="radio"]').forEach((opt, i) =>
+    opt.addEventListener('click', () => {
+      hits.poll = i;
+      doc.querySelector('.poll').innerHTML = '<div>Yes 70%</div><div>No 30%</div>';
+    }));
+  const opened = [];
+  window.open = (url) => { opened.push(url); return {}; };
+  popupFetchMock(window, () => detailPayloadFor('111', 'poll post'));
+  window.eval(bundle);
+  await sleepMs(50);
+  clickEl(window, doc.querySelector('main div[dir="auto"]'));
+  await sleepMs(200);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const inPopup = (sel) => popup.querySelector(sel);
+
+  // Unknown button: degraded, no tab stop, click swallowed.
+  const mystery = inPopup('.mystery');
+  assert.equal(mystery.dataset.omxDead, '1');
+  assert.equal(mystery.tabIndex, -1);
+  assert.equal(mystery.getAttribute('aria-disabled'), 'true');
+
+  // Like forwards to original and clone state syncs.
+  clickEl(window, inPopup('[data-testid="like"]'));
+  assert.equal(hits.like, 1, 'like forwarded');
+  await sleepMs(550);
+  assert.equal(inPopup('[data-testid="like"]').textContent, '10', 'clone like count synced');
+  assert.equal(popup.hidden, false, 'popup stays open after like');
+
+  // Follow forwards and syncs label.
+  clickEl(window, inPopup('.follow-btn'));
+  assert.equal(hits.follow, 1, 'follow forwarded');
+  await sleepMs(550);
+  assert.equal(inPopup('.follow-btn').textContent, '正在关注');
+
+  // Reply opens original in a new tab, does not forward.
+  clickEl(window, inPopup('[data-testid="reply"]'));
+  assert.deepEqual(opened, ['https://x.com/alice/status/111']);
+
+  // Poll vote forwards and re-clones with results.
+  clickEl(window, popup.querySelectorAll('[role="radio"]')[0]);
+  assert.equal(hits.poll, 0, 'poll vote forwarded');
+  await sleepMs(800);
+  assert.match(popup.querySelector('.omx-tp-body').textContent, /Yes 70%/);
+
+  // Share (menu) forwards and closes popup so X menu is visible.
+  clickEl(window, popup.querySelector('[aria-label="分享帖子"]'));
+  assert.equal(hits.share, 1, 'share forwarded');
+  assert.equal(popup.hidden, true, 'popup closed for menu');
+
+  // Reopen; caret forwards and closes.
+  clickEl(window, doc.querySelector('main div[dir="auto"]'));
+  await sleepMs(200);
+  assert.equal(popup.hidden, false, 'popup reopened');
+  // omx overflow button hidden in clone; copy button wired (not dead).
+  await sleepMs(100);
+  const more = popup.querySelector('[data-omx-more]');
+  if (more) assert.equal(window.getComputedStyle(more).display, 'none', 'omx overflow hidden in clone');
+  const copy = popup.querySelector('[data-omx-copytext]');
+  if (copy) assert.equal(copy.hasAttribute('data-omx-dead'), false, 'omx copy not degraded');
+  clickEl(window, popup.querySelector('[data-testid="caret"]'));
+  assert.equal(hits.caret, 1, 'caret forwarded');
+  assert.equal(popup.hidden, true, 'popup closed for caret menu');
+});
+
+test('popup click semantics: x.com links new tab, ctrl+click detail, dblclick selects, group gap opens', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">body text here</div>
+      <div role="group"><button data-testid="like" aria-label="9 喜欢次数。喜欢">9</button><span class="gap"> </span></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  const opened = [];
+  window.open = (url) => { opened.push(url); return {}; };
+  popupFetchMock(window, () => detailPayloadFor('111', 'body text here'));
+  window.eval(bundle);
+  await sleepMs(50);
+  const body = doc.querySelector('main div[dir="auto"]');
+
+  // Ctrl+click body: detail in new tab, no popup.
+  clickEl(window, body, { ctrlKey: true });
+  assert.deepEqual(opened, ['https://x.com/alice/status/111']);
+  assert.ok(!doc.querySelector('.omx-tweet-popup:not([hidden])'), 'no popup on ctrl+click');
+
+  // Double-click: first click waits, second cancels; popup never opens.
+  clickEl(window, body, { detail: 1 });
+  await sleepMs(60);
+  assert.ok(!doc.querySelector('.omx-tweet-popup:not([hidden])'), 'popup waits out dblclick window');
+  clickEl(window, body, { detail: 2 });
+  await sleepMs(400);
+  assert.ok(!doc.querySelector('.omx-tweet-popup:not([hidden])'), 'dblclick does not open popup');
+
+  // Single real click opens after the delay.
+  clickEl(window, body, { detail: 1 });
+  await sleepMs(400);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'single click opens after delay');
+
+  // x.com link inside popup gets target=_blank (default proceeds).
+  const author = popup.querySelector('a[href="/alice"]');
+  doc.addEventListener('click', (e) => {
+    if (e.target.closest?.('.omx-tweet-popup a')) e.preventDefault();
+  }, true);
+  // capture-phase preventDefault in this listener runs after the
+  // overlay handler? Both capture on ancestors: document first.
+  // So instead dispatch and inspect target set by overlay handler
+  // via a bubble listener check below.
+  clickEl(window, author);
+  assert.equal(author.target, '_blank', 'x.com popup link opens new tab');
+  assert.equal(author.rel, 'noopener');
+
+  // Close, then engagement-group gap click opens like body click.
+  clickEl(window, popup.querySelector('.omx-tp-close'));
+  assert.equal(popup.hidden, true);
+  clickEl(window, doc.querySelector('main .gap'));
+  await sleepMs(100);
+  assert.equal(popup.hidden, false, 'group gap click opens popup');
+});
+
+test('popup race/focus: dialog attrs, focus trap + restore, Esc swallowed and cancels pending', async () => {
+  const dom = makeDom(`<main>
+    <button id="before">before</button>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">truncated…</div>
+      <button><span>显示更多</span></button>
+      <div role="group"><button data-testid="like" aria-label="9 喜欢次数。喜欢">9</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  popupFetchMock(window, () => detailPayloadFor('111', 'truncated… FULL'));
+  window.eval(bundle);
+  await sleepMs(50);
+  const body = doc.querySelector('main div[dir="auto"]');
+  const esc = () => {
+    const ev = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    doc.body.dispatchEvent(ev);
+    return ev;
+  };
+  // Esc during the 120ms auto-expand delay cancels the open.
+  clickEl(window, body);
+  const escEv = esc();
+  assert.equal(escEv.defaultPrevented, true, 'Esc swallowed during pending open');
+  await sleepMs(300);
+  assert.ok(!doc.querySelector('.omx-tweet-popup:not([hidden])'), 'pending open cancelled by Esc');
+
+  // Open for real (expand delay), check dialog semantics + focus.
+  doc.querySelector('#before').focus();
+  clickEl(window, body);
+  await sleepMs(300);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const modal = popup.querySelector('.omx-tp-modal');
+  assert.equal(modal.getAttribute('role'), 'dialog');
+  assert.equal(modal.getAttribute('aria-modal'), 'true');
+  assert.equal(doc.activeElement, popup.querySelector('.omx-tp-close'), 'focus moves into dialog');
+
+  // Tab from last focusable wraps to first.
+  const focusables = [...modal.querySelectorAll('a[href], button:not([disabled])')]
+    .filter((el) => el.tabIndex >= 0 && window.getComputedStyle(el).display !== 'none');
+  const last = focusables[focusables.length - 1];
+  last.focus();
+  const tabEv = new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+  last.dispatchEvent(tabEv);
+  assert.equal(tabEv.defaultPrevented, true, 'Tab wrap prevented');
+  assert.equal(doc.activeElement, focusables[0], 'Tab wraps to first focusable');
+
+  // Esc closes, is swallowed, focus restored.
+  let docSawEsc = false;
+  doc.addEventListener('keydown', (e) => { if (e.key === 'Escape') docSawEsc = true; });
+  esc();
+  assert.equal(popup.hidden, true, 'Esc closes');
+  assert.equal(docSawEsc, false, 'Esc not propagated to page');
+  assert.equal(doc.activeElement, doc.querySelector('#before'), 'focus restored');
+});
+
+test('popup race: late TweetDetail for previous post does not cross into current popup', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a><a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">post A</div>
+      <div role="group"></div>
+    </article></div>
+    <div role="article"><article role="none">
+      <div><a href="/bob"><span>Bob</span></a><a href="/bob/status/222"><time>2h</time></a></div>
+      <div dir="auto" class="text-body font-normal">post B</div>
+      <div role="group"></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  let resolveA;
+  let graphqlCalls = 0;
+  popupFetchMock(window, () => {
+    graphqlCalls++;
+    if (graphqlCalls === 1) {
+      return new Promise((resolve) => { resolveA = () => resolve(
+        detailPayloadFor('111', 'post A', [{ id: '901', name: 'x', text: 'REPLY FOR A' }])); });
+    }
+    return detailPayloadFor('222', 'post B', [{ id: '902', name: 'y', text: 'REPLY FOR B' }]);
+  });
+  window.eval(bundle);
+  await sleepMs(50);
+  const texts = doc.querySelectorAll('main div[dir="auto"]');
+  clickEl(window, texts[0]);
+  await sleepMs(150);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup A opens');
+  clickEl(window, popup.querySelector('.omx-tp-close'));
+  clickEl(window, texts[1]);
+  await sleepMs(300);
+  assert.match(popup.textContent, /post B/);
+  assert.match(popup.textContent, /REPLY FOR B/);
+  // A's response lands late; B's popup must be untouched.
+  resolveA();
+  await sleepMs(300);
+  assert.match(popup.textContent, /post B/);
+  assert.doesNotMatch(popup.textContent, /REPLY FOR A/);
+  assert.match(popup.textContent, /REPLY FOR B/);
+});
+
+
+// --- Popup verify-0937 fixes: group choice, media scope, Esc, async reclone --
+
+test('popup video post: player role=group before engagement bar does not steal wiring', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">video post</div>
+      <div class="omx-media-frame"><div role="group" class="player">
+        <video poster="https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg"></video>
+        <button class="play-btn" aria-label="播放">play</button>
+        <button class="mute-btn" aria-label="静音">mute</button>
+      </div></div>
+      <div role="group" class="bar">
+        <button class="x-engagement-button" data-testid="reply" aria-label="3 回复。回复">3</button>
+        <button class="x-engagement-button" data-testid="like" aria-label="9 喜欢次数。喜欢">9</button>
+        <button class="x-engagement-button" aria-label="分享帖子">share</button>
+      </div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  const hits = { like: 0, share: 0, play: 0 };
+  doc.querySelector('main [data-testid="like"]').addEventListener('click', () => hits.like++);
+  doc.querySelector('main [aria-label="分享帖子"]').addEventListener('click', () => hits.share++);
+  doc.querySelector('main .play-btn').addEventListener('click', () => hits.play++);
+  const opened = [];
+  window.open = (url) => { opened.push(url); return {}; };
+  popupFetchMock(window, () => detailPayloadFor('111', 'video post'));
+  window.eval(bundle);
+  await sleepMs(50);
+  clickEl(window, doc.querySelector('main div[dir="auto"]'));
+  await sleepMs(200);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  for (const sel of ['[data-testid="reply"]', '[data-testid="like"]', '[aria-label="分享帖子"]']) {
+    const btn = popup.querySelector(sel);
+    assert.ok(btn, `${sel} in clone`);
+    assert.equal(btn.hasAttribute('data-omx-dead'), false, `${sel} not degraded`);
+    assert.equal(btn.dataset.omxWired, '1', `${sel} wired`);
+  }
+  clickEl(window, popup.querySelector('[data-testid="like"]'));
+  assert.equal(hits.like, 1, 'like forwards to original engagement bar');
+  assert.equal(popup.hidden, false, 'popup stays open after like');
+  clickEl(window, popup.querySelector('[data-testid="reply"]'));
+  assert.deepEqual(opened, ['https://x.com/alice/status/111'], 'reply opens new tab');
+  clickEl(window, popup.querySelector('[aria-label="分享帖子"]'));
+  assert.equal(hits.share, 1, 'share forwards');
+  assert.equal(hits.play, 0, 'player button never forwarded as engagement');
+  assert.equal(popup.hidden, true, 'popup closes for share menu');
+});
+
+test('popup prepareCloneMedia: frame parent is content root, only frame overlays click-through', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none"><div class="content">
+      <div class="head"><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">media post</div>
+      <div class="omx-media-frame"><div role="group" class="player">
+        <video poster="https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg"></video>
+        <div class="poster"></div>
+        <button class="play-btn" aria-label="播放">play</button>
+      </div></div>
+      <div class="omx-media-frame sibling-frame"><img class="sibling-photo" src="https://pbs.twimg.com/media/xyz.jpg"></div>
+      <a class="ext-link" href="https://example.com/">link</a>
+      <div role="group" class="bar">
+        <button class="x-engagement-button" data-testid="like" aria-label="9 喜欢次数。喜欢">9</button>
+      </div>
+    </div></article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  popupFetchMock(window, () => detailPayloadFor('111', 'media post'));
+  window.eval(bundle);
+  await sleepMs(50);
+  clickEl(window, doc.querySelector('main div[dir="auto"]'));
+  await sleepMs(200);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const pe = (sel) => popup.querySelector(sel).style.pointerEvents;
+  // Header / text / link / action / sibling media stay clickable.
+  for (const sel of ['.head', '.head a', 'div[dir="auto"]', '.ext-link',
+    '.bar', '[data-testid="like"]', '.sibling-frame', '.sibling-photo']) {
+    assert.notEqual(pe(sel), 'none', `${sel} must not be pointer-events:none`);
+  }
+  // Video overlays inside the frame are click-through; video is not.
+  assert.equal(pe('.poster'), 'none', 'poster overlay click-through');
+  assert.equal(pe('.play-btn'), 'none', 'player button click-through');
+  assert.notEqual(pe('video'), 'none', 'video itself clickable');
+});
+
+test('popup Esc on first open: cancels 250ms pending click and is swallowed', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">body text</div>
+      <div role="group"><button data-testid="like" aria-label="9 喜欢次数。喜欢">9</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  popupFetchMock(window, () => detailPayloadFor('111', 'body text'));
+  window.eval(bundle);
+  await sleepMs(50);
+  // Popup has never opened; a real click is pending for 250ms.
+  clickEl(window, doc.querySelector('main div[dir="auto"]'), { detail: 1 });
+  let pageSawEsc = false;
+  doc.addEventListener('keydown', (e) => { if (e.key === 'Escape') pageSawEsc = true; }, true);
+  const ev = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  doc.body.dispatchEvent(ev);
+  assert.equal(ev.defaultPrevented, true, 'Esc swallowed during first pending open');
+  assert.equal(pageSawEsc, false, 'later page handler does not see Esc');
+  await sleepMs(400);
+  assert.ok(!doc.querySelector('.omx-tweet-popup:not([hidden])'), 'pending open cancelled');
+});
+
+test('popup translation reclone waits for async original state change', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div><span class="tr-from">翻译自 英语</span><button class="tr-toggle"><span>显示原文</span></button></div>
+      <div dir="auto" class="text-body font-normal">译文内容</div>
+      <div role="group"><button data-testid="like" aria-label="9 喜欢次数。喜欢">9</button></div>
+    </article></div>
+  </main>`, { popup: { enabled: true, autoExpandShowMore: false } });
+  const { window } = dom;
+  const doc = window.document;
+  // X flips asynchronously (network): 700ms after the forwarded click.
+  doc.querySelector('.tr-toggle').addEventListener('click', () => {
+    setTimeout(() => {
+      doc.querySelector('main div[dir="auto"]').textContent = 'Original text';
+      doc.querySelector('.tr-toggle span').textContent = '显示翻译';
+      doc.querySelector('.tr-from').textContent = '';
+    }, 700);
+  });
+  popupFetchMock(window, () => detailPayloadFor('111', 'Original text'));
+  window.eval(bundle);
+  await sleepMs(50);
+  clickEl(window, doc.querySelector('main div[dir="auto"]'));
+  await sleepMs(200);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const toggle = [...popup.querySelectorAll('button')]
+    .find((b) => b.textContent.trim() === '显示原文');
+  assert.ok(toggle, 'clone toggle exists');
+  clickEl(window, toggle);
+  await sleepMs(400);
+  assert.match(popup.querySelector('.omx-tp-body').textContent, /译文内容/,
+    'still translated before original flips');
+  await sleepMs(1200);
+  assert.match(popup.querySelector('.omx-tp-body').textContent, /Original text/,
+    're-cloned once original state changed');
+});
+
+test('popup poll reclone waits for async results', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">poll post</div>
+      <div class="poll">
+        <div role="radio" aria-checked="false"><span>Yes</span></div>
+        <div role="radio" aria-checked="false"><span>No</span></div>
+      </div>
+      <div role="group"><button data-testid="like" aria-label="9 喜欢次数。喜欢">9</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  let voted = -1;
+  doc.querySelectorAll('main [role="radio"]').forEach((opt, i) =>
+    opt.addEventListener('click', () => {
+      voted = i;
+      setTimeout(() => {
+        doc.querySelector('.poll').innerHTML = '<div>Yes 70%</div><div>No 30%</div>';
+      }, 700);
+    }));
+  popupFetchMock(window, () => detailPayloadFor('111', 'poll post'));
+  window.eval(bundle);
+  await sleepMs(50);
+  clickEl(window, doc.querySelector('main div[dir="auto"]'));
+  await sleepMs(200);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  clickEl(window, popup.querySelectorAll('[role="radio"]')[0]);
+  assert.equal(voted, 0, 'vote forwarded');
+  await sleepMs(1600);
+  assert.match(popup.querySelector('.omx-tp-body').textContent, /Yes 70%/,
+    're-cloned once poll results landed');
+});
+
+// --- master switch / download bounds / layout sanitize (audit 5/9/10) ---
+
+test('master enabled=false gates inline buttons, lightbox, hotkeys, x-tweaks and page CSS', async () => {
+  const dom = makeDom(`<main>
+    <div role="tablist"><div role="tab">For you</div><div role="tab">Following</div></div>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">hello</div>
+      <img src="https://pbs.twimg.com/media/abc.jpg">
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, {
+    enabled: false,
+    hotkeys: true,
+    layout: { enabled: true, navDensity: 'compact', hideMetrics: true },
+    reading: { focusMode: true, theme: 'paper' },
+    filter: { hideSuggestedContent: true, quoteTweets: 'dim', hideForYouTimeline: true },
+    eyeCare: { enabled: true },
+    download: { lightbox: true, longPressSelect: true },
+    appearance: { customCss: 'body { color: red; }' },
+  });
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+
+  assert.equal(doc.querySelector('[data-omx-copytext]'), null, 'no inline buttons');
+  assert.equal(doc.querySelector('[data-omx-download]'), null, 'no download button');
+  assert.equal(doc.querySelector('[data-omx-more]'), null, 'no overflow button');
+  const html = doc.documentElement;
+  assert.equal(html.getAttribute('data-omx-enabled'), '0');
+  assert.equal(html.getAttribute('data-omx-nav'), 'default', 'nav density inert');
+  assert.equal(html.getAttribute('data-omx-hide-metrics'), '0', 'hide metrics inert');
+  assert.equal(html.getAttribute('data-omx-hide-suggested'), '0', 'hide recommended inert');
+  assert.equal(html.getAttribute('data-omx-focus'), '0', 'focus inert');
+  assert.equal(html.getAttribute('data-omx-quote'), 'show');
+  assert.equal(html.getAttribute('data-omx-page-theme'), 'follow');
+  assert.equal(doc.getElementById('omx-layout-style'), null, 'no layout CSS');
+  assert.equal(doc.getElementById('omx-reading-style'), null, 'no reading CSS');
+  assert.equal(doc.getElementById('omx-appearance-style'), null, 'no appearance CSS');
+  assert.equal(doc.getElementById('omx-custom-css'), null, 'no custom CSS');
+  assert.equal(doc.getElementById('omx-eye-care-overlay'), null, 'no eye-care overlay');
+  // Unconditional sticky-tab/banner rules must be master-gated.
+  const tweaksCss = doc.getElementById('omx-tweaks-style')?.textContent || '';
+  assert.match(tweaksCss, /html\[data-omx-enabled="1"\] main \[role="tablist"\]/);
+  assert.doesNotMatch(tweaksCss, /(^|\n)\s*main \[role="tablist"\],/);
+
+  // Lightbox must not claim the image click.
+  const img = doc.querySelector('img[src*="pbs.twimg.com/media/"]');
+  img.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  const lb = doc.querySelector('.omx-lightbox');
+  assert.ok(!lb || lb.hidden, 'lightbox stays closed');
+
+  // Hotkey d must not download.
+  const article = doc.querySelector('[role="article"]');
+  article.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  const toasts = [...doc.querySelectorAll('.omx-toast')].map((el) => el.textContent).join(' ');
+  assert.doesNotMatch(toasts, /下载/);
+});
+
+test('blob/MSE video download is an explicit failure, not a poster JPG success', async () => {
+  const fixture = `<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">video post</div>
+      <video src="blob:https://x.com/abc" poster="https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg"></video>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`;
+  const dom = makeDom(fixture, { download: { enabled: true, videos: true, images: true, zip: false } });
+  const { window } = dom;
+  const doc = window.document;
+  const gmCalls = [];
+  window.GM_download = (d) => { gmCalls.push(d); d.onload?.(); return { abort() {} }; };
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const btn = doc.querySelector('[data-omx-download]');
+  assert.ok(btn, 'download button exists so the click can explain');
+  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(gmCalls.length, 0, 'poster must not be downloaded as the video');
+  const toasts = [...doc.querySelectorAll('.omx-toast')].map((el) => el.textContent).join(' | ');
+  assert.match(toasts, /失败/, 'explicit failure toast: ' + toasts);
+  assert.match(toasts, /流媒体|blob|MSE/, 'reason names the stream: ' + toasts);
+
+  // Video download off: the poster must not sneak in as an image,
+  // and no dead download button is shown.
+  const dom2 = makeDom(fixture, { download: { enabled: true, videos: false, images: true, zip: false } });
+  dom2.window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(
+    dom2.window.document.querySelector('[data-omx-download]'), null,
+    'videos off + blob-only media: no download button',
+  );
+});
+
+test('quoted media is not downloaded; main post id wins without a timestamp', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a></div>
+      <div dir="auto" class="text-body font-normal">main text</div>
+      <img src="https://pbs.twimg.com/media/main.jpg">
+      <div role="article"><article role="none">
+        <div><a href="/bob"><span>Bob</span></a>
+        <a href="/bob/status/222"><time>2h</time></a></div>
+        <div dir="auto" class="text-body font-normal">quoted text</div>
+        <video src="https://video.twimg.com/quoted.mp4"></video>
+        <img src="https://pbs.twimg.com/card_img/quoted.jpg">
+      </article></div>
+      <div><a href="/alice/status/111">permalink</a></div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { download: { enabled: true, videos: true, images: true, zip: false } });
+  const { window } = dom;
+  const doc = window.document;
+  const gmCalls = [];
+  window.GM_download = (d) => { gmCalls.push(d); d.onload?.(); return { abort() {} }; };
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const btn = doc.querySelector('[data-omx-download]');
+  assert.ok(btn, 'download button exists');
+  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(gmCalls.length, 1, 'only the main post image: ' + JSON.stringify(gmCalls.map((c) => c.url)));
+  assert.match(gmCalls[0].url, /media\/main\.jpg/);
+  assert.match(gmCalls[0].name, /111/, 'filename uses main id');
+  assert.doesNotMatch(gmCalls[0].name, /222/, 'not the quoted id');
+});
+
+test('zip total cap: overflow files are saved individually, not dropped or ballooned', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">two images</div>
+      <img src="https://pbs.twimg.com/media/one.jpg">
+      <img src="https://pbs.twimg.com/media/two.jpg">
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { download: { enabled: true, images: true, zip: true } });
+  const { window } = dom;
+  const doc = window.document;
+  window.__OMX_ZIP_CAP_BYTES__ = 10;
+  window.GM_xmlhttpRequest = (d) => {
+    if (String(d.url).includes('placeholder.json')) {
+      d.onload?.({ status: 200, responseText: JSON.stringify({ TweetDetail: { queryId: 'qid12345' } }) });
+    } else {
+      d.onload?.({ status: 200, response: new ArrayBuffer(8), responseHeaders: 'content-length: 8' });
+    }
+    return { abort() {} };
+  };
+  window.URL.createObjectURL = () => 'blob:mock';
+  window.URL.revokeObjectURL = () => {};
+  const downloads = [];
+  window.HTMLAnchorElement.prototype.click = function () {
+    if (this.download) downloads.push(this.download);
+  };
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const btn = doc.querySelector('[data-omx-download]');
+  assert.ok(btn, 'download button exists');
+  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(downloads.length, 2, 'zip + overflow file: ' + downloads.join(','));
+  assert.ok(downloads.some((n) => n.endsWith('.zip')), 'one zip');
+  assert.ok(downloads.some((n) => n.endsWith('.jpg')), 'overflow saved individually');
+});
+
+test('long-press download suppresses the subsequent click', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">photo</div>
+      <img src="https://pbs.twimg.com/media/abc.jpg">
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { download: { enabled: true, longPressSelect: true, lightbox: false } });
+  const { window } = dom;
+  const doc = window.document;
+  const downloads = [];
+  window.HTMLAnchorElement.prototype.click = function () {
+    if (this.download) downloads.push(this.download);
+  };
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const img = doc.querySelector('img[src*="pbs.twimg.com/media/"]');
+  const down = new window.Event('pointerdown', { bubbles: true, cancelable: true });
+  Object.assign(down, { pointerType: 'touch', button: 0 });
+  img.dispatchEvent(down);
+  await new Promise((r) => setTimeout(r, 650));
+  assert.equal(downloads.length, 1, 'long-press downloaded once');
+  let clickReachedPage = false;
+  doc.addEventListener('click', () => { clickReachedPage = true; });
+  img.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.equal(clickReachedPage, false, 'release click swallowed (no lightbox/popup/photo view)');
+});
+
+test('layout percentages are sanitized: >= 0 and sum to 100', async () => {
+  const dom = makeDom(undefined, {
+    layout: { enabled: true, leftPct: -19, centerPct: 103, rightPct: 16 },
+  });
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const root = doc.getElementById('omx-root');
+  root.querySelector('.omx-badge').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  [...root.querySelectorAll('.omx-tab')].find((b) => b.textContent === '设置')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 120));
+  const total = doc.querySelector('.omx-layout-editor-total');
+  assert.ok(total, 'layout editor rendered');
+  assert.match(total.textContent, /合计 100%/, 'editor total is 100: ' + total.textContent);
+  for (const input of doc.querySelectorAll('.omx-lane-num')) {
+    assert.ok(Number(input.value) >= 0, 'lane >= 0: ' + input.value);
+  }
+  // Typing an out-of-range lane goes through patchSection sanitize.
+  const leftInput = doc.querySelector('.omx-lane-num');
+  leftInput.value = '999';
+  leftInput.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 50));
+  const stored = window.__gmStore.get('ohmyx.settings.v1');
+  const l = stored.layout;
+  assert.ok(l.leftPct >= 0 && l.centerPct >= 0 && l.rightPct >= 0, JSON.stringify(l));
+  assert.ok(Math.abs(l.leftPct + l.centerPct + l.rightPct - 100) < 0.11,
+    'stored sum 100: ' + JSON.stringify(l));
+});
+
+test('localStorage fallback: cross-tab storage event syncs settings', async () => {
+  const dom = makeDom();
+  const { window } = dom;
+  const doc = window.document;
+  window.GM_getValue = undefined;
+  window.GM_setValue = undefined;
+  window.localStorage.setItem('ohmyx.settings.v1', JSON.stringify({ enabled: true }));
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.ok(doc.querySelector('[data-omx-copytext]'), 'buttons present while enabled');
+  const ev = new window.Event('storage');
+  Object.assign(ev, {
+    key: 'ohmyx.settings.v1',
+    newValue: JSON.stringify({ enabled: false }),
+  });
+  window.dispatchEvent(ev);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(doc.querySelector('[data-omx-copytext]'), null,
+    'external disable removes inline buttons');
+  assert.equal(doc.documentElement.getAttribute('data-omx-enabled'), '0');
+});
+
+test('v0.9.37 popup: master switch gates open and closes open popup', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">main text</div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { customJs: { enabled: true }, popup: { enabled: true, autoExpandShowMore: false } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 50));
+  const doc = window.document;
+  const omx = window.__omx;
+  assert.ok(omx, '__omx handle for settings flips');
+  const mainText = doc.querySelector('main div[dir="auto"]');
+  const clickBody = () =>
+    mainText.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+
+  clickBody();
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens while enabled');
+
+  // Master switch off: open popup closes, body clicks no longer open it.
+  omx.updateSettings({ enabled: false });
+  assert.equal(popup.hidden, true, 'master switch off closes open popup');
+  clickBody();
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(popup.hidden, true, 'body click does not open popup while disabled');
+
+  // Re-enable: popup works again; popup switch off closes it too.
+  omx.updateSettings({ enabled: true });
+  clickBody();
+  assert.equal(popup.hidden, false, 'popup opens again after re-enable');
+  omx.patchSection('popup', { enabled: false });
+  assert.equal(popup.hidden, true, 'popup switch off closes open popup');
+  clickBody();
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(popup.hidden, true, 'body click does not open popup while popup switch off');
+});
+
+test('v0.9.37 layout: centerFill-off centerPct survives sanitize, capped at residual', async () => {
+  const dom = makeDom(undefined, { customJs: { enabled: true } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 50));
+  const omx = window.__omx;
+  omx.patchSection('layout', { centerFill: false, leftPct: 16, centerPct: 40, rightPct: 16 });
+  assert.equal(omx.getSettings().layout.centerPct, 40, 'explicit centre width kept');
+  omx.patchSection('layout', { centerPct: 95 });
+  assert.equal(omx.getSettings().layout.centerPct, 68, 'centre capped at residual, no overflow');
+  omx.patchSection('layout', { centerFill: true, leftPct: 20, rightPct: 20 });
+  assert.equal(omx.getSettings().layout.centerPct, 60, 'centerFill on: centre is residual');
+});
+
+// --- master switch / security (audit §5/§8/§9/§10) ---------------
+
+test('master switch gates customJs execution and __omx exposure', async () => {
+  // Master off at load + customJs on with a remote URL: the remote
+  // file must not even be fetched, and no handle is exposed.
+  const domOff = makeDom(undefined, {
+    enabled: false,
+    customJs: { enabled: true, url: 'https://raw.githubusercontent.com/x/custom.js', code: 'window.__ran = 1;' },
+  });
+  const gmUrls = [];
+  domOff.window.GM_xmlhttpRequest = (d) => {
+    gmUrls.push(String(d.url));
+    d.onerror?.(new Error('offline'));
+    return { abort() {} };
+  };
+  domOff.window.eval(bundle);
+  await sleepMs(200);
+  assert.equal(domOff.window.__omx, undefined, 'no __omx while master off');
+  assert.ok(!gmUrls.some((u) => u.includes('custom.js')), 'remote custom JS not fetched while master off: ' + gmUrls.join(','));
+
+  // Control: master on fetches it (and exposes the handle).
+  const domOn = makeDom(undefined, {
+    customJs: { enabled: true, url: 'https://raw.githubusercontent.com/x/custom.js' },
+  });
+  const gmUrlsOn = [];
+  domOn.window.GM_xmlhttpRequest = (d) => {
+    gmUrlsOn.push(String(d.url));
+    d.onerror?.(new Error('offline'));
+    return { abort() {} };
+  };
+  domOn.window.eval(bundle);
+  await sleepMs(200);
+  assert.ok(gmUrlsOn.some((u) => u.includes('custom.js')), 'remote custom JS fetched while master on');
+  assert.ok(domOn.window.__omx, '__omx exposed while master + customJs on');
+});
+
+test('manual custom-JS Run is refused while master switch is off', async () => {
+  const dom = makeDom(undefined, {
+    enabled: false,
+    customJs: { enabled: false, code: 'window.__ran = 1;' },
+  });
+  const { window } = dom;
+  window.eval(bundle);
+  await sleepMs(150);
+  assert.equal(window.__omx, undefined, 'no handle while master off');
+  const root = window.document.getElementById('omx-root');
+  root.querySelector('.omx-badge').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await sleepMs(80);
+  [...root.querySelectorAll('.omx-tab')].find((b) => b.textContent === '自定义 JS')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await sleepMs(80);
+  const runBtn = [...root.querySelectorAll('.omx-btn')].find((b) => b.textContent === '立即运行');
+  assert.ok(runBtn, 'run button exists');
+  runBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await sleepMs(300);
+  assert.equal(window.__omx, undefined, 'manual run does not expose __omx while master off');
+  assert.match(root.textContent, /主开关已关闭/, 'run refusal names the master switch');
+});
+
+test('__omx is a non-configurable accessor; master off unexposes the value', async () => {
+  const dom = makeDom(undefined, { customJs: { enabled: true } });
+  const { window } = dom;
+  window.eval(bundle);
+  await sleepMs(150);
+  const omx = window.__omx;
+  assert.ok(omx, '__omx exposed while custom JS enabled');
+  const desc = Object.getOwnPropertyDescriptor(window, '__omx');
+  assert.equal(desc.configurable, false, '__omx cannot be redefined/deleted by the page');
+  assert.equal(desc.enumerable, false);
+  assert.equal(typeof desc.get, 'function', 'accessor property (closure-gated value)');
+  assert.equal(desc.set, undefined, 'no setter: page assignment cannot replace it');
+  assert.throws(() => { window.__omx = {}; }, 'page assignment throws');
+  assert.throws(
+    () => Object.defineProperty(window, '__omx', { value: {} }),
+    'page defineProperty throws',
+  );
+  assert.throws(() => { delete window.__omx; }, 'page delete throws in strict mode');
+  assert.equal(window.__omx, omx, '__omx unchanged after tamper attempts');
+  assert.ok(Object.isFrozen(omx), 'handle itself is frozen');
+
+  // Master off: value retracts even though the non-configurable
+  // accessor itself necessarily remains (documented residual).
+  omx.updateSettings({ enabled: false });
+  assert.equal(window.__omx, undefined, 'master off unexposes __omx value');
+  assert.ok(Object.getOwnPropertyDescriptor(window, '__omx'), 'accessor descriptor remains');
+  // Master back on re-exposes the same handle through the getter.
+  omx.updateSettings({ enabled: true });
+  assert.equal(window.__omx, omx, 'master on re-exposes __omx');
+  // CustomJs toggle off also retracts.
+  omx.patchSection('customJs', { enabled: false });
+  assert.equal(window.__omx, undefined, 'customJs off unexposes __omx value');
+});
+
+test('network direct hook: master off => no response clone, master on => clone', async () => {
+  const dom = makeDom(undefined, { customJs: { enabled: true } });
+  const { window } = dom;
+  let clones = 0;
+  window.fetch = async () => ({
+    clone() {
+      clones += 1;
+      return { text: async () => '{"x":1}' };
+    },
+  });
+  window.eval(bundle);
+  await sleepMs(150);
+  const omx = window.__omx;
+  assert.ok(omx, '__omx handle for master flips');
+  // Injected page-world script cannot run under jsdom, so the
+  // direct unsafeWindow fallback installs at ~3s.
+  await sleepMs(3200);
+  const url = 'https://x.com/i/api/graphql/abc/HomeTimeline';
+
+  omx.updateSettings({ enabled: false });
+  assert.equal(window.__omxHarvestEnabled, false, 'gate flag synced off');
+  await window.fetch(url);
+  await sleepMs(30);
+  assert.equal(clones, 0, 'response not cloned while master off');
+
+  omx.updateSettings({ enabled: true });
+  assert.equal(window.__omxHarvestEnabled, true, 'gate flag synced on');
+  await window.fetch(url);
+  await sleepMs(30);
+  assert.equal(clones, 1, 'response cloned while master on');
+});
+
+test('screenshot timeout releases the slot promptly; running capture blocks reentry', async () => {
+  const dom = makeDom(shotFixture());
+  const { window } = dom;
+  const downloads = [];
+  setupCaptureMocks(window, downloads, { imageLoads: false });
+  window.__OMX_SCREENSHOT_TIMEOUT_MS__ = 700;
+  window.eval(bundle);
+  await sleepMs(50);
+  const toastCount = (needle) =>
+    [...window.document.querySelectorAll('.omx-toast')]
+      .filter((el) => el.textContent.includes(needle)).length;
+  const waitForToastCount = async (needle, count, deadlineMs) => {
+    const deadline = Date.now() + deadlineMs;
+    while (Date.now() < deadline && toastCount(needle) < count) await sleepMs(25);
+    return toastCount(needle);
+  };
+
+  clickShot(window);
+  // While the capture is running, a second click is refused.
+  await sleepMs(150);
+  clickShot(window);
+  assert.ok(await waitForToastCount('截图正在生成中', 1, 2000) >= 1,
+    'reentry refused while capture running');
+
+  // The capture times out; the slot must free immediately, not
+  // after the vendor settles (+35s hard unlock previously).
+  assert.ok(await waitForToastCount('截图超时', 1, 4000) >= 1, 'first capture timed out');
+  const busyBefore = toastCount('截图正在生成中');
+  clickShot(window);
+  await sleepMs(200);
+  assert.equal(toastCount('截图正在生成中'), busyBefore,
+    'retry right after timeout is not refused as busy');
+  // And the retry really runs (it reaches its own timeout).
+  assert.ok(await waitForToastCount('截图超时', 2, 4000) >= 2,
+    'retry capture ran to its own timeout');
+  assert.deepEqual(downloads, []);
+});
+
+test('zip fetch tolerates object-shaped GM responseHeaders', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">two images</div>
+      <img src="https://pbs.twimg.com/media/one.jpg">
+      <img src="https://pbs.twimg.com/media/two.jpg">
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { download: { enabled: true, images: true, zip: true } });
+  const { window } = dom;
+  const doc = window.document;
+  window.__OMX_ZIP_CAP_BYTES__ = 10;
+  window.GM_xmlhttpRequest = (d) => {
+    if (String(d.url).includes('placeholder.json')) {
+      d.onload?.({ status: 200, responseText: JSON.stringify({ TweetDetail: { queryId: 'qid12345' } }) });
+    } else {
+      // Object map instead of a raw header block: previously
+      // headers.match threw and both files fell back unzipped.
+      d.onload?.({
+        status: 200,
+        response: new ArrayBuffer(8),
+        responseHeaders: { 'content-length': 8, 'content-type': 'image/jpeg' },
+      });
+    }
+    return { abort() {} };
+  };
+  window.URL.createObjectURL = () => 'blob:mock';
+  window.URL.revokeObjectURL = () => {};
+  const downloads = [];
+  window.HTMLAnchorElement.prototype.click = function () {
+    if (this.download) downloads.push(this.download);
+  };
+  window.eval(bundle);
+  await sleepMs(80);
+  const btn = doc.querySelector('[data-omx-download]');
+  assert.ok(btn, 'download button exists');
+  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await sleepMs(150);
+  assert.ok(downloads.some((n) => n.endsWith('.zip')),
+    'first file zipped with object headers: ' + downloads.join(','));
+  assert.ok(downloads.some((n) => n.endsWith('.jpg')), 'overflow saved individually');
 });

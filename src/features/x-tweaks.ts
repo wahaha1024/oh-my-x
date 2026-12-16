@@ -159,15 +159,17 @@ const CSS = `
      text showed through and overlapped the tabs while scrolling
      (both themes, verified live). Solid X-coloured background +
      blur; --omx-x-bg is published by overlay setTheme from X's
-     own body background. */
-  main [role="tablist"],
-  main div:has(> [role="tablist"]),
-  [data-omx-layout-inner]:has(> aside) main header {
+     own body background. Gated on the master switch like every
+     other page-facing rule: these two blocks used to apply
+     unconditionally, even with the script disabled. */
+  html[data-omx-enabled="1"] main [role="tablist"],
+  html[data-omx-enabled="1"] main div:has(> [role="tablist"]),
+  html[data-omx-enabled="1"] [data-omx-layout-inner]:has(> aside) main header {
     background: var(--omx-x-bg, rgba(128, 128, 128, .88)) !important;
     -webkit-backdrop-filter: blur(12px) saturate(1.2) !important;
     backdrop-filter: blur(12px) saturate(1.2) !important;
   }
-  main div:has(> [role="tablist"]) {
+  html[data-omx-enabled="1"] main div:has(> [role="tablist"]) {
     position: sticky !important;
     top: 0 !important;
     z-index: 20 !important;
@@ -175,8 +177,8 @@ const CSS = `
 
   /* Profile banner: at a 68% centre column the 3:1 banner grows
      excessively tall. Cap its height, crop with cover. */
-  main img[src*="pbs.twimg.com/profile_banners/"],
-  main a[href$="/header_photo"] img {
+  html[data-omx-enabled="1"] main img[src*="pbs.twimg.com/profile_banners/"],
+  html[data-omx-enabled="1"] main a[href$="/header_photo"] img {
     max-height: 220px !important;
     width: 100% !important;
     object-fit: cover !important;
@@ -222,7 +224,8 @@ function installCss(): void {
 }
 
 function switchToFollowing(): void {
-  if (!getSettings().filter.hideForYouTimeline) return;
+  const s = getSettings();
+  if (!s.enabled || !s.filter.hideForYouTimeline) return;
   if (location.pathname !== '/home' && location.pathname !== '/') return;
   // Home can have several tab lists (timeline tabs + custom lists). Handle each
   // list independently so the "next" tab never crosses into another list.
@@ -250,7 +253,8 @@ const COUNT_TEXT_RE = /^[\d][\d,.]*\s*[KkMm万億亿]?$/;
  * untouched; aria-labels keep the counts.
  */
 function tagMetricCounts(): void {
-  if (!getSettings().layout.hideMetrics) return;
+  const s = getSettings();
+  if (!s.enabled || !s.layout.hideMetrics) return;
   const bars = new Set(
     document.querySelectorAll<HTMLElement>(
       ':is([role="article"], article[data-testid="tweet"]) [role="group"]',
@@ -289,9 +293,26 @@ function tagMainNav(): void {
 }
 
 function apply(): void {
-  tagMainNav();
   const s = getSettings();
   const root = document.documentElement;
+  // Master switch: every tweak attribute goes to its inert value
+  // (focus / hide-recommended / nav density / hide metrics / quote
+  // dim / page theme / For-you hiding), and the unconditional
+  // sticky-bar + banner rules key off data-omx-enabled.
+  root.setAttribute('data-omx-enabled', s.enabled ? '1' : '0');
+  if (!s.enabled) {
+    root.setAttribute('data-omx-nav', 'default');
+    root.setAttribute('data-omx-hide-metrics', '0');
+    root.setAttribute('data-omx-hide-suggested', '0');
+    root.setAttribute('data-omx-focus', '0');
+    root.setAttribute('data-omx-quote', 'show');
+    root.setAttribute('data-omx-page-theme', 'follow');
+    for (const el of document.querySelectorAll('[data-omx-foryou]')) el.removeAttribute('data-omx-foryou');
+    for (const el of document.querySelectorAll('.omx-metric-count')) el.classList.remove('omx-metric-count');
+    for (const nav of document.querySelectorAll('nav.omx-main-nav')) nav.classList.remove('omx-main-nav');
+    return;
+  }
+  tagMainNav();
   root.setAttribute('data-omx-nav', s.layout.navDensity);
   root.setAttribute('data-omx-hide-metrics', s.layout.hideMetrics ? '1' : '0');
   root.setAttribute('data-omx-hide-suggested', s.filter.hideSuggestedContent ? '1' : '0');
@@ -309,6 +330,7 @@ function apply(): void {
 /** Anything the mutation tick actually needs to maintain? */
 function tweaksNeedObserver(): boolean {
   const s = getSettings();
+  if (!s.enabled) return false;
   return Boolean(
     s.layout.navDensity !== 'default' ||
     s.reading.focusMode ||
@@ -323,6 +345,7 @@ export function startXTweaks(): void {
 
   const tick = throttle(() => {
     const s = getSettings();
+    if (!s.enabled) return;
     if (s.layout.navDensity !== 'default' || s.reading.focusMode) tagMainNav();
     if (s.layout.hideMetrics) tagMetricCounts();
     if (s.filter.hideForYouTimeline) switchToFollowing();

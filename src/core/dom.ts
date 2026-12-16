@@ -52,10 +52,32 @@ export function postElements(root: ParentNode = document): HTMLElement[] {
   });
 }
 
-/** The post's own status link (never the /analytics views link). */
+/**
+ * Does `node` belong to `article` itself rather than to a nested
+ * quoted/reply post inside it? The nearest post ancestor decides,
+ * except when that ancestor is not a proper descendant of
+ * `article` (the inner article[role="none"] case: the post element
+ * passed in does not match ARTICLE_SELECTOR, its own nodes resolve
+ * to the outer wrapper, quoted nodes to the quoted element inside).
+ */
+export function isOwnPostNode(article: Element, node: Element): boolean {
+  const owner = node.closest(ARTICLE_SELECTOR);
+  if (!owner || owner === article) return true;
+  return !article.contains(owner);
+}
+
+/** The post's own status link (never the /analytics views link,
+ *  never a quoted post's link). A main post without a timestamp
+ *  (ad / compact view / DOM drift) used to resolve to the quoted
+ *  post's timestamp link, so popup/download/filter acted on the
+ *  quoted id. Own links are scored: header block and <time> mark
+ *  the canonical permalink; a link inside a role="link" quote card
+ *  is deprioritised even when the card is not a nested article. */
 export function statusLinkOf(article: Element): HTMLAnchorElement | null {
   const links = article.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]');
-  let fallback: HTMLAnchorElement | null = null;
+  const head = contentRootOf(article).firstElementChild;
+  let best: HTMLAnchorElement | null = null;
+  let bestScore = -Infinity;
   for (const link of links) {
     let path = '';
     try {
@@ -65,11 +87,17 @@ export function statusLinkOf(article: Element): HTMLAnchorElement | null {
     }
     if (!/\/status\/\d+/.test(path)) continue;
     if (/\/analytics\/?$/.test(path)) continue;
-    // The timestamp link is the canonical one; prefer it when present.
-    if (link.querySelector('time')) return link;
-    fallback ??= link;
+    if (!isOwnPostNode(article, link)) continue;
+    let score = 0;
+    if (head && head.contains(link)) score += 2;
+    if (link.querySelector('time')) score += 1;
+    if (link.closest('[role="link"]')) score -= 2;
+    if (score > bestScore) {
+      bestScore = score;
+      best = link;
+    }
   }
-  return fallback;
+  return best;
 }
 
 export function tweetIdOf(article: Element): string {

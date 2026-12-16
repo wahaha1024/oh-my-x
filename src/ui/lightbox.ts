@@ -1,4 +1,4 @@
-import { getSettings } from '../core/config';
+import { getSettings, onSettingsChange } from '../core/config';
 import { ARTICLE_SELECTOR, isPostImage, isVideoPoster, isVideoTarget, postImagesOf } from '../core/dom';
 import { withMediaName } from '../core/utils';
 
@@ -121,10 +121,16 @@ function imagesOf(article: Element): string[] {
 }
 
 export function startLightbox(): void {
+  // Master switch off while the lightbox is open: close it instead
+  // of leaving script UI floating over a disabled script.
+  onSettingsChange((settings) => {
+    if (!settings.enabled || !settings.download.lightbox) close();
+  });
   document.addEventListener(
     'click',
     (event) => {
-      if (!getSettings().download.lightbox) return;
+      const settings = getSettings();
+      if (!settings.enabled || !settings.download.lightbox) return;
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       const target = event.target as Element;
       // Video player / poster / play button: never claim the click.

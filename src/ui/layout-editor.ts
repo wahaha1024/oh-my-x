@@ -87,7 +87,10 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   }
   function derivedCenter(): number {
     const s = getSettings().layout;
-    return Math.max(minCenterPct(), 100 - s.leftPct - s.rightPct);
+    // Residual column: always within [0, 100] so the three lanes
+    // sum to 100. Flooring at minCenterPct() broke that on narrow
+    // viewports (400px floor = 103% at 390px wide -> total > 100).
+    return Math.min(100, Math.max(0, 100 - s.leftPct - s.rightPct));
   }
   function currentWidth(key: 'left' | 'center' | 'right'): number {
     const s = getSettings().layout;
@@ -99,10 +102,16 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       render();
       return;
     }
-    if (key === 'left') setPct('leftPct', clamp(v, minLeftPct(), maxLeftPct()));
-    else if (key === 'right') setPct('rightPct', clamp(v, minRightPct(), maxRightPct()));
+    // Bounds intersected with [0, 100]: on a narrow viewport the
+    // px floors convert to >100% and the px ceilings to >100% too;
+    // typing a lane must still land inside the percentage range
+    // (setPct then rescales the others to keep the sum at 100).
+    const bound = (lo: number, hi: number): number =>
+      clamp(v, Math.min(lo, 100), Math.min(Math.max(hi, lo), 100));
+    if (key === 'left') setPct('leftPct', bound(minLeftPct(), maxLeftPct()));
+    else if (key === 'right') setPct('rightPct', bound(minRightPct(), maxRightPct()));
     else if (key === 'center') {
-      const c = clamp(v, minCenterPct(), maxCenterPct());
+      const c = bound(minCenterPct(), maxCenterPct());
       // Typing an explicit center width turns center fill off, or the
       // number would have no visible effect.
       setPct('centerPct', c, { centerFill: false });
@@ -365,30 +374,45 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
     const s = getSettings().layout;
     const showRight = !s.hideSidebar;
     const step = fine ? DRAG_FINE_STEP : DRAG_STEP;
+    // Drag bounds degrade on narrow viewports: the px floors can
+    // convert to percentages that leave no room for the centre
+    // (390px wide: minLeft 42%, minCenter 103%), and the old
+    // clamp(v, 42, -19) persisted a negative leftPct. Bounds are
+    // intersected with what keeps every lane >= 0 (centre >= 10)
+    // and the three summing to 100; config sanitize is the
+    // backstop, this keeps the drag itself sane.
+    const centerFloor = Math.min(Math.max(minCenterPct(), 30), 60);
+    const sideValue = (raw: number, loPx: number, absMax: number, hiWanted: number): number => {
+      const lo = Math.min(loPx, absMax);
+      const hi = Math.min(absMax, Math.max(lo, hiWanted));
+      return clamp(raw, lo, hi);
+    };
     if (which === 1) {
       if (isCenterFill()) {
         // Center fill: dragging the left divider only resizes the left
         // column; the center adapts to the remaining viewport width.
-        const newLeft = clamp(
+        const newLeft = sideValue(
           snap(drag!.left + dx, step),
           minLeftPct(),
-          Math.min(40, 100 - Math.max(minCenterPct(), 30) - drag!.right),
+          Math.max(0, 100 - drag!.right - 10),
+          Math.min(40, 100 - centerFloor - drag!.right),
         );
         drag!.left = Math.round(newLeft * 10) / 10;
         scheduleSave({ leftPct: drag!.left });
         render({
           left: drag!.left,
-          center: Math.max(minCenterPct(), 100 - drag!.left - drag!.right),
+          center: Math.max(0, 100 - drag!.left - drag!.right),
           right: drag!.right,
           gap: drag!.gap,
         });
         return;
       }
       const pair = drag!.left + drag!.center;
-      const newLeft = clamp(
+      const newLeft = sideValue(
         snap(drag!.left + dx, step),
         minLeftPct(),
-        Math.min(40, pair - Math.max(minCenterPct(), 30)),
+        Math.max(0, pair - 10),
+        Math.min(40, pair - centerFloor),
       );
       drag!.left = Math.round(newLeft * 10) / 10;
       drag!.center = Math.round((pair - drag!.left) * 10) / 10;
@@ -398,26 +422,28 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       if (isCenterFill()) {
         // Center fill: dragging the right divider only resizes the
         // right column; the center adapts.
-        const newRight = clamp(
+        const newRight = sideValue(
           snap(drag!.right - dx, step),
           minRightPct(),
-          Math.min(40, 100 - Math.max(minCenterPct(), 30) - drag!.left),
+          Math.max(0, 100 - drag!.left - 10),
+          Math.min(40, 100 - centerFloor - drag!.left),
         );
         drag!.right = Math.round(newRight * 10) / 10;
         scheduleSave({ rightPct: drag!.right });
         render({
           left: drag!.left,
-          center: Math.max(minCenterPct(), 100 - drag!.left - drag!.right),
+          center: Math.max(0, 100 - drag!.left - drag!.right),
           right: drag!.right,
           gap: drag!.gap,
         });
         return;
       }
       const pair = drag!.center + drag!.right;
-      const newRight = clamp(
+      const newRight = sideValue(
         snap(drag!.right - dx, step),
         minRightPct(),
-        Math.min(40, pair - Math.max(minCenterPct(), 30)),
+        Math.max(0, pair - 10),
+        Math.min(40, pair - centerFloor),
       );
       drag!.right = Math.round(newRight * 10) / 10;
       drag!.center = Math.round((pair - drag!.right) * 10) / 10;

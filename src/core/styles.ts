@@ -419,13 +419,24 @@ const BASE_CSS = `
   height: auto !important;
   min-height: 0 !important;
 }
-/* The cloned action bar is a copy of X's own buttons; React never
-   wires them up inside the popup, so make them inert rather than
-   letting users click dead buttons. */
-.omx-tp-body [role="group"] { pointer-events: none; }
-/* ...but links inside it (e.g. the views/analytics link) still
-   open with the browser's default behaviour. */
-.omx-tp-body [role="group"] a { pointer-events: auto; }
+/* Clone controls are rewired in tweetPopup.ts (forwarded to the
+   original post, or degraded with data-omx-dead). Wired controls
+   keep a pointer cursor; degraded ones must not look clickable.
+   Our own copy/download buttons are re-injected into the clone
+   with live handlers, but the overflow button's menu would render
+   under the popup overlay, so it is hidden in the clone. */
+.omx-tp-body [role="group"] button,
+.omx-tp-body [data-omx-wired] { cursor: pointer; }
+.omx-tp-body [data-omx-dead] {
+  cursor: default !important;
+  opacity: .55;
+}
+.omx-tp-body [data-omx-dead] * { cursor: default !important; }
+.omx-tp-body [data-omx-more] { display: none !important; }
+.omx-tweet-popup :focus-visible {
+  outline: 2px solid #1d9bf0;
+  outline-offset: 2px;
+}
 /* Popup media caps (live 2026-12-15): clone frames are sized for
    the widened timeline column; at 66.7vw they upscale past natural
    size and fill the first screen. Cap width at natural/680px and
@@ -452,9 +463,13 @@ const BASE_CSS = `
   object-fit: contain !important;
 }
 /* Cloned X video overlays (poster, play badge, gradient) cover the
-   video and its native controls; make them click-through. */
-.omx-tp-body .omx-media-frame:has(video) :not(video),
-.omx-tp-body .omx-media-shell:has(video) :not(video) {
+   video and its native controls; make them click-through. Only
+   inside a real media frame: a frame mis-tagged onto the whole
+   post (holds the action bar) must not disable text/links/buttons,
+   and a sibling post photo sharing the frame stays clickable.
+   prepareCloneMedia's inline pass covers the narrowed branch. */
+.omx-tp-body .omx-media-frame:has(video):not(:has(.x-engagement-button)) :not(video):not(img[src*="pbs.twimg.com/media/"]):not(img[src*="pbs.twimg.com/card_img/"]),
+.omx-tp-body .omx-media-shell:has(video):not(:has(.x-engagement-button)) :not(video):not(img[src*="pbs.twimg.com/media/"]):not(img[src*="pbs.twimg.com/card_img/"]) {
   pointer-events: none !important;
 }
 .omx-tp-body video { pointer-events: auto !important; }
@@ -969,7 +984,10 @@ export function applyLayout(layout: LayoutSettings): void {
   const old = document.getElementById(LAYOUT_STYLE_ID);
   if (old) old.remove();
   const root = document.documentElement;
-  if (!layout.enabled) {
+  // Master switch gates every page-facing style layer, not just
+  // the feature's own toggle: enabled=false must leave X untouched
+  // (the panel/badge stay so the user can turn it back on).
+  if (!layout.enabled || !getSettings().enabled) {
     root.removeAttribute('data-omx-hide-sidebar');
     root.removeAttribute('data-omx-hide-left');
     root.removeAttribute('data-omx-full-width');
@@ -1609,6 +1627,7 @@ const FONT_STACKS: Record<FontFamily, string> = {
 export function applyReading(reading: ReadingSettings, layout: LayoutSettings): void {
   const old = document.getElementById(READING_STYLE_ID);
   if (old) old.remove();
+  if (!getSettings().enabled) return;
   const family = FONT_STACKS[reading.fontFamily] ?? FONT_STACKS.system;
   // The text column width has two modes:
   //  - Follow-centre (default) with layout tuning on: the timeline
@@ -1697,9 +1716,10 @@ const EYE_CARE_COLORS: Record<EyeCareMode, string> = {
 };
 
 export function applyEyeCare(): void {
-  const s = getSettings().eyeCare;
+  const settings = getSettings();
+  const s = settings.eyeCare;
   let el = document.getElementById(EYE_CARE_OVERLAY_ID);
-  if (!s || !s.enabled) {
+  if (!settings.enabled || !s || !s.enabled) {
     if (el) el.remove();
     return;
   }
@@ -1731,6 +1751,11 @@ const CUSTOM_CSS_ID = 'omx-custom-css';
 export function applyAppearance(a: AppearanceSettings): void {
   const old = document.getElementById(APPEARANCE_STYLE_ID);
   if (old) old.remove();
+  if (!getSettings().enabled) {
+    // Custom CSS is page-facing too; drop it with the master off.
+    document.getElementById(CUSTOM_CSS_ID)?.remove();
+    return;
+  }
   const css = `
     :root { --omx-ui-accent: ${a.accent}; }
     [data-testid="tweetPhoto"] img,

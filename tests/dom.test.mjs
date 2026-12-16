@@ -1434,12 +1434,16 @@ test('filter toggle off unhides posts, recycled node restored', async () => {
   const doc = window.document;
   const li = doc.querySelector('li');
   assert.ok(li.classList.contains('omx-cell-hidden'), 'promoted hidden first');
-  // Simulate X recycling the node for a normal post.
-  li.querySelector('span:last-child')?.remove();
-  li.querySelector('a[href="/ibkr/status/301"]').setAttribute('href', '/alice/status/999');
-  const label = [...li.querySelectorAll('span')].find((s) => s.textContent === '广告');
-  label?.remove();
-  li.appendChild(doc.createElement('div'));
+  // Simulate X recycling the cell for a normal post (hidden
+  // content is stashed out of the cell; X inserts the new post).
+  const fresh = doc.createElement('div');
+  fresh.setAttribute('role', 'article');
+  fresh.innerHTML = `<article role="none">
+    <div><a href="/alice"><span>Alice</span></a><a href="/alice/status/999"><time>1h</time></a></div>
+    <div dir="auto" class="text-body font-normal">normal post</div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+  </article>`;
+  li.appendChild(fresh);
   await wait(400);
   assert.ok(!li.classList.contains('omx-cell-hidden'), 'recycled normal post visible again');
 });
@@ -4491,5 +4495,109 @@ test('audit0940 P2-10: lightbox opens at clicked slide via overlay geometry', as
   assert.ok(lb.querySelector('.omx-lb-img').src.includes('s3.jpg'),
     'opens at clicked third slide');
   assert.equal(lb.querySelector('.omx-lb-counter').textContent, '3 / 3');
+  window.close();
+});
+
+test('0.9.41 P1: time-only link card is own chrome; popup URL canonical', async () => {
+  const dom = makeDom(`<main><ul><li><div role="article"><article role="none">
+    <div><a href="/alice"><span>Alice</span></a>
+      <div role="link"><a href="/alice/status/111/photo/1"><time>1h</time></a></div></div>
+    <div dir="auto" class="text-body font-normal">own text post</div>
+    <a href="/alice/status/111/photo/1"><img src="https://pbs.twimg.com/media/a1.jpg"></a>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+  </article></div></li></ul></main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 120));
+  const doc = window.document;
+  doc.querySelector('.text-body').dispatchEvent(
+    new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 500));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  assert.equal(doc.querySelector('.omx-tp-open').href,
+    'https://x.com/alice/status/111', 'open-in-X is bare permalink, not /photo/1');
+  assert.ok(bundle.includes('.omx-tp-comments-more[hidden]'),
+    'retry hidden rule shipped');
+  assert.ok(bundle.includes('overflow-x: clip'), 'popup overflow-x clip shipped');
+  // popstate closes popup
+  window.dispatchEvent(new window.PopStateEvent('popstate'));
+  assert.equal(popup.hidden, true, 'popstate closes popup');
+  window.close();
+});
+
+test('0.9.41: native menu open -> timeline click not hijacked', async () => {
+  const dom = makeDom(`<main><div role="article"><article role="none">
+    <div><a href="/alice"><span>Alice</span></a>
+    <a href="/alice/status/111"><time>1h</time></a></div>
+    <div dir="auto" class="text-body font-normal">menu guard post</div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+  </article></div></main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 120));
+  const doc = window.document;
+  const menu = doc.createElement('div');
+  menu.setAttribute('role', 'menu');
+  menu.textContent = 'native menu';
+  doc.body.appendChild(menu);
+  const ev = new window.MouseEvent('click', { bubbles: true, cancelable: true });
+  doc.querySelector('.text-body').dispatchEvent(ev);
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(ev.defaultPrevented, false, 'click passes through to close native menu');
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(!popup || popup.hidden, 'popup did not open over native menu');
+  menu.remove();
+  window.close();
+});
+
+test('0.9.41: lightbox close button + popstate closes', async () => {
+  const dom = makeDom(`<main><div role="article"><article role="none">
+    <div><a href="/alice"><span>Alice</span></a>
+    <a href="/alice/status/111"><time>1h</time></a></div>
+    <div dir="auto" class="text-body font-normal">one photo</div>
+    <img src="https://pbs.twimg.com/media/b1.jpg">
+    <div role="group"><button class="x-engagement-button">like</button></div>
+  </article></div></main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 120));
+  const doc = window.document;
+  doc.querySelector('main img').dispatchEvent(
+    new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const lb = doc.querySelector('.omx-lightbox');
+  assert.ok(lb && !lb.hidden, 'lightbox opens');
+  const closeBtn = lb.querySelector('.omx-lb-close');
+  assert.ok(closeBtn && !closeBtn.hidden, 'visible close button even single image');
+  window.dispatchEvent(new window.PopStateEvent('popstate'));
+  assert.equal(lb.hidden, true, 'popstate closes lightbox');
+  window.close();
+});
+
+test('0.9.41 P2: placeholder expand clears nested stale hiding', async () => {
+  const dom = makeDom(`<main><ul>
+    <li id="cell801"><div role="article"><article role="none">
+      <div><a href="/shop"><span>Shop</span></a><span>广告</span></div>
+      <div dir="auto" class="text-body font-normal">direct ad expand me</div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li></ul></main>`, { filter: { ads: true } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 300));
+  const doc = window.document;
+  const cell = doc.getElementById('cell801');
+  const bar = cell.querySelector('.omx-hidden-bar');
+  assert.ok(bar, 'placeholder bar exists');
+  // Hidden content is stashed out of the cell (React deletes it
+  // otherwise on real X); expand must bring the post back.
+  assert.equal(cell.querySelector('[role="article"]'), null,
+    'content stashed while hidden');
+  bar.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(cell.classList.contains('omx-cell-hidden'), false);
+  assert.ok(cell.querySelector('[role="article"]'), 'article restored on expand');
+  assert.ok(cell.textContent.includes('direct ad expand me'),
+    'expanded content actually present');
+  assert.ok(cell.classList.contains('omx-cell-expanded'), 'expanded marker');
   window.close();
 });

@@ -73,9 +73,79 @@ export function isQuoteCard(article: Element, card: Element): boolean {
   if (card.querySelector('.x-engagement-button')) return false;
   const mainText = article.querySelector(POST_TEXT_SELECTOR);
   if (mainText && card.contains(mainText)) return false;
+  const statusIdIn = (href: string): string =>
+    href.match(/\/status\/(\d+)(?:\/|$|[?#])/)?.[1] ?? '';
+  const cardStatusIds = [
+    ...(card.matches('a[href*="/status/"]')
+      ? [card as HTMLAnchorElement]
+      : []),
+    ...Array.from(
+      card.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]'),
+    ),
+  ]
+    .map((a) => statusIdIn(a.getAttribute('href') || a.href))
+    .filter(Boolean);
+  // The post's own id, from a status link OUTSIDE the card (never
+  // statusLinkOf: that consults isQuoteCard via isOwnPostNode and
+  // would recurse). A card whose status links all point at the
+  // post itself is the post's own chrome — the timestamp wrapper
+  // (div[role="link"] around <a …/status/<own>><time>) or a media
+  // link — not a quoted region. A real quote's permalink id
+  // differs from the outer post's, so it is unaffected.
+  // Scored like statusLinkOf (header + <time> + bare permalink,
+  // role="link" and media suffixes penalised) and only trusted at
+  // a clear score: when the own timestamp is inside the card, the
+  // only outside <time> link may be the quoted post's, and taking
+  // it as "own" would invert the verdict.
+  const head = contentRootOf(article).firstElementChild;
+  let ownId = '';
+  let ownScore = 2; // require >= 3
+  for (const a of article.querySelectorAll<HTMLAnchorElement>(
+    'a[href*="/status/"]',
+  )) {
+    if (card.contains(a)) continue;
+    const href = a.getAttribute('href') || a.href;
+    const id = statusIdIn(href);
+    if (!id || /\/analytics(?:\/|$|[?#])/.test(href)) continue;
+    let score = 0;
+    if (head && head.contains(a)) score += 2;
+    if (a.querySelector('time')) score += 2;
+    if (/\/status\/\d+\/?(?:[?#]|$)/.test(href)) score += 1;
+    if (/\/status\/\d+\/(?:photo|video)(?:\/|$)/.test(href)) score -= 3;
+    if (a.closest('[role="link"]')) score -= 2;
+    if (score > ownScore) {
+      ownScore = score;
+      ownId = id;
+    }
+  }
+  if (
+    ownId &&
+    cardStatusIds.length > 0 &&
+    cardStatusIds.every((id) => id === ownId)
+  ) {
+    return false;
+  }
   if (card.querySelector(POST_TEXT_SELECTOR)) return true;
-  if (card.querySelector('a[href*="/status/"] time')) return true;
   const hasMedia = !!card.querySelector('img, video');
+  if (card.querySelector('a[href*="/status/"] time')) {
+    // Time-only link card: nothing but the timestamp (plus
+    // separators) — no body text (checked above), no media, no
+    // author name/handle/avatar. That is the post's own timestamp
+    // wrapper even when no outside status link proved the id
+    // above; a real quote card carries author chrome beside its
+    // time, so residual text / author markers keep it a quote.
+    let residual = card.textContent || '';
+    for (const time of card.querySelectorAll('time')) {
+      residual = residual.replace(time.textContent || '', ' ');
+    }
+    residual = residual.replace(/[\s\u00b7\u2022|/\\\-\u2013\u2014]+/g, '');
+    const hasAuthorChrome = !!card.querySelector(
+      '[data-testid="User-Name"], img[src*="profile_images/"], ' +
+        'a[href^="/"]:not([href*="/status/"]):not([href*="/photo/"])',
+    );
+    if (residual || hasMedia || hasAuthorChrome) return true;
+    return false;
+  }
   const hasAuthorChrome = !!card.querySelector(
     'a[href*="/status/"], a[href^="/"]:not([href*="/status/"]):not([href*="/photo/"]), time',
   );
@@ -147,13 +217,30 @@ export function statusLinkOf(article: Element): HTMLAnchorElement | null {
     } catch {
       path = link.getAttribute('href') || '';
     }
-    if (!/\/status\/\d+/.test(path)) continue;
+    const statusMatch = path.match(/\/status\/\d+(\/.*)?$/);
+    if (!statusMatch) continue;
     if (/\/analytics\/?$/.test(path)) continue;
     if (!isOwnPostNode(article, link)) continue;
     let score = 0;
     if (head && head.contains(link)) score += 2;
     if (link.querySelector('time')) score += 1;
     if (link.closest('[role="link"]')) score -= 2;
+    // A status link embedded in the body text points at some
+    // other post; the bare-permalink bonus below must not let it
+    // outrank the post's own (possibly media-suffixed) link.
+    if (!link.querySelector('time') && link.closest(POST_TEXT_SELECTOR)) {
+      score -= 10;
+    }
+    // Canonical permalink is the bare /status/<id>: a media link
+    // (/status/<id>/photo/1, …/video/1) must never outrank it, or
+    // popup/download/filter open the media view instead of the
+    // post. Strongly deprioritised rather than dropped, so a post
+    // whose ONLY own status link is a media link still yields its
+    // id/handle; callers needing a URL rebuild the bare form.
+    const suffix = statusMatch[1] || '';
+    if (!suffix || suffix === '/') score += 3;
+    else if (/^\/(?:photo|video)(?:\/|$)/.test(suffix)) score -= 6;
+    else score -= 3;
     if (score > bestScore) {
       bestScore = score;
       best = link;

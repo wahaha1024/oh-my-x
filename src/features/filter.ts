@@ -473,7 +473,16 @@ function expandedKey(
   detail = '',
 ): string {
   if (id) return id;
-  const article = cell.querySelector(ARTICLE_SELECTOR) || cell;
+  // Hidden content is stashed out of the cell; the signature
+  // must read the stashed article or it changes between hide
+  // (article present) and expand-click (article stashed), and
+  // the rescan re-hides the just-expanded ad.
+  const stashed = STASHED_CONTENT.get(cell)?.nodes
+    .flatMap((n) => n instanceof Element
+      ? [n, ...Array.from(n.querySelectorAll(ARTICLE_SELECTOR))]
+      : [])
+    .find((el) => el.matches(ARTICLE_SELECTOR));
+  const article = cell.querySelector(ARTICLE_SELECTOR) || stashed || cell;
   const text = (articleTextOf(article) || '').slice(0, 80);
   return `noid|${reason}|${detail}|${domHandleOf(article)}|${text}`;
 }
@@ -488,6 +497,260 @@ function expandedKey(
 const GROUP_BARS = new Map<HTMLElement, HTMLButtonElement>();
 // Members of groups the user expanded to per-post bars.
 const EXPANDED_GROUPS = new Set<HTMLElement>();
+
+/**
+ * Manual-expand must actually reveal the post (real X,
+ * 2026-12-16: bar flipped to 已展开 but the cell stayed ~30px
+ * and the article's innerText was empty). Removing
+ * .omx-cell-hidden from the one element hideCell happened to
+ * record is not enough: the same post can carry a second,
+ * nested/ancestor hide — cellOf resolves differently as X
+ * recycles/re-renders (li one scan, inner post div or
+ * cellInnerDiv the next), so a stale omx-cell-hidden /
+ * omx-cell-merged-away / inline display:none / hidden attribute
+ * can sit on an ancestor in the <li>, on the article chain, or
+ * on a descendant, and keep the content invisible after the
+ * recorded cell is unhidden. Worse, that second HIDDEN_CELLS
+ * entry then looks "wiped" to the observer recheck, which
+ * re-judges and re-hides it. So expanding clears every hiding
+ * mark in the cell's scope, marks the scope expanded, and
+ * isManuallyExpanded() recognises any cell inside that scope
+ * (same post key) so rescans keep it open. What was cleared is
+ * recorded so collapsing restores it exactly.
+ */
+const EXPANDED_MARKER_CLASS = 'omx-cell-expanded';
+
+interface InlineProp {
+  value: string;
+  priority: string;
+}
+interface ClearedHidingState {
+  el: HTMLElement;
+  cellHidden: boolean;
+  mergedAway: boolean;
+  barMergedAway: boolean;
+  hiddenAttr: boolean;
+  /** data-omx-hidden value on a non-cell element, if cleared. */
+  reasonAttr: string | null;
+  display: InlineProp | null;
+  visibility: InlineProp | null;
+  height: InlineProp | null;
+  maxHeight: InlineProp | null;
+}
+const CLEARED_HIDING = new Map<HTMLElement, ClearedHidingState[]>();
+
+/** Elements whose hiding state decides whether this post shows:
+ *  the cell, its ancestors up to the <li> (stopping before any
+ *  container that also holds other posts, e.g. a detail thread),
+ *  the chain down to the outermost article(s), descendants
+ *  carrying our hiding marks, and the placeholder bars. Sibling
+ *  subtrees (thread replies, neighbouring posts) are untouched. */
+function hidingScopeElements(cell: HTMLElement): HTMLElement[] {
+  const scope = new Set<HTMLElement>([cell]);
+  for (let p = cell.parentElement; p; p = p.parentElement) {
+    const holdsOtherPost = Array.from(p.querySelectorAll(ARTICLE_SELECTOR)).some(
+      (a) => a !== cell && !cell.contains(a),
+    );
+    if (holdsOtherPost) break;
+    scope.add(p);
+    if (p.tagName === 'LI') break;
+  }
+  // Chain down to every article element in the cell, not just
+  // the outermost [role="article"]: real X nests
+  // li > div[role="article"] > article[role="none"], and the
+  // stale inline display:none/hidden can sit on that inner
+  // <article> itself. Quoted-post articles are part of the
+  // expanded post, so their chain is included too.
+  const articles = cell.matches(ARTICLE_SELECTOR)
+    ? [cell]
+    : Array.from(
+        cell.querySelectorAll<HTMLElement>(`${ARTICLE_SELECTOR}, article`),
+      );
+  for (const article of articles) {
+    for (let el: HTMLElement | null = article; el; el = el.parentElement) {
+      scope.add(el);
+      if (el === cell) break;
+    }
+  }
+  // Direct children are what .omx-cell-hidden hides; an inline
+  // display:none/hidden left on one of them keeps the post
+  // invisible even with the class gone.
+  for (const child of Array.from(cell.children)) {
+    if (child instanceof HTMLElement) scope.add(child);
+  }
+  cell
+    .querySelectorAll<HTMLElement>(
+      '.omx-cell-hidden, .omx-cell-merged-away, [data-omx-hidden]',
+    )
+    .forEach((el) => scope.add(el));
+  const bar = HIDDEN_BARS.get(cell);
+  if (bar) scope.add(bar);
+  const groupBar = GROUP_BARS.get(cell);
+  if (groupBar) scope.add(groupBar);
+  return Array.from(scope);
+}
+
+/** Inline height that can only be a collapsed placeholder, not a
+ *  real post/media height (the bar itself is ~30px). */
+function isCollapsedInlineHeight(value: string): boolean {
+  if (!value.endsWith('px')) return false;
+  const px = parseFloat(value);
+  return Number.isFinite(px) && px <= 64;
+}
+
+function hasStaleHidingOn(cell: HTMLElement, el: HTMLElement): boolean {
+  return (
+    el.classList.contains('omx-cell-hidden') ||
+    el.classList.contains('omx-cell-merged-away') ||
+    el.classList.contains('omx-bar-merged-away') ||
+    el.hasAttribute('hidden') ||
+    (el !== cell && el.hasAttribute(HIDDEN_ATTR)) ||
+    el.style.display === 'none' ||
+    el.style.visibility === 'hidden' ||
+    el.style.visibility === 'collapse' ||
+    isCollapsedInlineHeight(el.style.height) ||
+    isCollapsedInlineHeight(el.style.maxHeight)
+  );
+}
+
+function hasStaleHiding(cell: HTMLElement): boolean {
+  return hidingScopeElements(cell).some((el) => hasStaleHidingOn(cell, el));
+}
+
+function inlineProp(el: HTMLElement, prop: string): InlineProp {
+  return {
+    value: el.style.getPropertyValue(prop),
+    priority: el.style.getPropertyPriority(prop),
+  };
+}
+
+/** Clear every hiding mark in the cell's scope. With `record`,
+ *  the first snapshot of each element is kept so collapse can
+ *  restore it; repeated clears (rescans while expanded, React
+ *  re-adding a class) must not overwrite that snapshot with the
+ *  already-cleared state. */
+function clearStaleHiding(cell: HTMLElement, record = true): void {
+  let records = CLEARED_HIDING.get(cell);
+  if (record && !records) {
+    records = [];
+    CLEARED_HIDING.set(cell, records);
+  }
+  for (const el of hidingScopeElements(cell)) {
+    if (!hasStaleHidingOn(cell, el)) continue;
+    if (record && records && !records.some((r) => r.el === el)) {
+      records.push({
+        el,
+        cellHidden: el.classList.contains('omx-cell-hidden'),
+        mergedAway: el.classList.contains('omx-cell-merged-away'),
+        barMergedAway: el.classList.contains('omx-bar-merged-away'),
+        hiddenAttr: el.hasAttribute('hidden'),
+        reasonAttr: el !== cell ? el.getAttribute(HIDDEN_ATTR) : null,
+        display: el.style.display === 'none' ? inlineProp(el, 'display') : null,
+        visibility:
+          el.style.visibility === 'hidden' || el.style.visibility === 'collapse'
+            ? inlineProp(el, 'visibility')
+            : null,
+        height: isCollapsedInlineHeight(el.style.height)
+          ? inlineProp(el, 'height')
+          : null,
+        maxHeight: isCollapsedInlineHeight(el.style.maxHeight)
+          ? inlineProp(el, 'max-height')
+          : null,
+      });
+    }
+    el.classList.remove(
+      'omx-cell-hidden',
+      'omx-cell-merged-away',
+      'omx-bar-merged-away',
+    );
+    if (el !== cell) el.removeAttribute(HIDDEN_ATTR);
+    el.removeAttribute('hidden');
+    if (el.style.display === 'none') el.style.removeProperty('display');
+    if (el.style.visibility === 'hidden' || el.style.visibility === 'collapse') {
+      el.style.removeProperty('visibility');
+    }
+    if (isCollapsedInlineHeight(el.style.height)) el.style.removeProperty('height');
+    if (isCollapsedInlineHeight(el.style.maxHeight)) {
+      el.style.removeProperty('max-height');
+    }
+  }
+}
+
+/** Undo clearStaleHiding for this cell (collapse). */
+function restoreClearedHiding(cell: HTMLElement): void {
+  const records = CLEARED_HIDING.get(cell);
+  CLEARED_HIDING.delete(cell);
+  if (!records) return;
+  const restoreProp = (el: HTMLElement, prop: string, saved: InlineProp | null) => {
+    if (saved) el.style.setProperty(prop, saved.value, saved.priority);
+  };
+  for (const r of records) {
+    r.el.classList.toggle('omx-cell-hidden', r.cellHidden);
+    r.el.classList.toggle('omx-cell-merged-away', r.mergedAway);
+    r.el.classList.toggle('omx-bar-merged-away', r.barMergedAway);
+    if (r.hiddenAttr) r.el.setAttribute('hidden', '');
+    if (r.reasonAttr !== null && r.el !== cell) {
+      r.el.setAttribute(HIDDEN_ATTR, r.reasonAttr);
+    }
+    restoreProp(r.el, 'display', r.display);
+    restoreProp(r.el, 'visibility', r.visibility);
+    restoreProp(r.el, 'height', r.height);
+    restoreProp(r.el, 'max-height', r.maxHeight);
+  }
+}
+
+function markExpanded(cell: HTMLElement): void {
+  for (const el of hidingScopeElements(cell)) {
+    if (el === cell || el.contains(cell)) {
+      el.classList.add(EXPANDED_MARKER_CLASS);
+      el.setAttribute('data-omx-expanded', 'true');
+    }
+  }
+}
+
+function removeExpandedMarker(cell: HTMLElement): void {
+  const marked = new Set<HTMLElement>(hidingScopeElements(cell));
+  cell
+    .querySelectorAll<HTMLElement>(`.${EXPANDED_MARKER_CLASS}`)
+    .forEach((el) => marked.add(el));
+  for (const el of marked) {
+    el.classList.remove(EXPANDED_MARKER_CLASS);
+    el.removeAttribute('data-omx-expanded');
+  }
+}
+
+/** Manually expanded, recognising an expanded entry recorded on
+ *  an ancestor/descendant element for the same post (nested
+ *  duplicate hide), not just on this exact cell element. The key
+ *  must match, so a recycled node showing a different post, and
+ *  thread siblings, are not treated as expanded. */
+function isManuallyExpanded(
+  cell: HTMLElement,
+  id: string,
+  reason: string,
+  detail = '',
+): boolean {
+  const key = expandedKey(cell, id, reason, detail);
+  for (const [el, expanded] of EXPANDED_CELLS) {
+    if (
+      expanded === key &&
+      (el === cell || el.contains(cell) || cell.contains(el))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Drop expanded entries recorded on this cell or on elements
+ *  containing/contained by it (the same post's duplicate hides). */
+function deleteExpandedEntries(cell: HTMLElement): void {
+  for (const el of Array.from(EXPANDED_CELLS.keys())) {
+    if (el === cell || el.contains(cell) || cell.contains(el)) {
+      EXPANDED_CELLS.delete(el);
+    }
+  }
+}
 
 const REASON_LABEL_KEYS: Record<string, string> = {
   ad: 'filter.reason.ad',
@@ -508,6 +771,76 @@ const HIDDEN_DETAIL = new Map<HTMLElement, string>();
 // actually changed anything (reason/detail/attr refresh).
 const HIDDEN_REASON = new Map<HTMLElement, string>();
 
+// Real X (phaseAJ3): a hidden cell ends up containing ONLY our
+// bar — React/virtual-list removes the article node while the
+// cell is collapsed, whatever CSS hides it, so expanding showed
+// an empty ~30px cell. Preserve the content nodes ourselves:
+// stash non-bar children on hide, reinsert on expand/unhide.
+const STASHED_CONTENT = new Map<HTMLElement, { key: string; nodes: ChildNode[] }>();
+
+function stashCellContent(cell: HTMLElement, key: string): void {
+  const existing = STASHED_CONTENT.get(cell);
+  if (existing && existing.key !== key) STASHED_CONTENT.delete(cell);
+  const hasOriginal = !!existing && existing.key === key && existing.nodes.length > 0;
+  const nodes = Array.from(cell.childNodes).filter(
+    (n) => !(n instanceof HTMLElement &&
+      (n.classList.contains('omx-hidden-bar') ||
+        // Expanded clones are disposable copies ONLY while the
+        // original stash survives; after an unhide the clone is
+        // the only copy left and must be stashed on re-hide.
+        (hasOriginal && n.dataset.omxClone))),
+  );
+  if (hasOriginal) {
+    for (const n of Array.from(cell.childNodes)) {
+      if (n instanceof HTMLElement && n.dataset.omxClone) n.remove();
+    }
+  }
+  if (nodes.length === 0) return;
+  for (const n of nodes) n.remove();
+  const prev = STASHED_CONTENT.get(cell);
+  const merged = prev && prev.key === key
+    ? [...prev.nodes, ...nodes.filter((n) => !prev.nodes.includes(n))]
+    : nodes;
+  STASHED_CONTENT.set(cell, { key, nodes: merged });
+}
+
+function restoreCellContent(cell: HTMLElement): void {
+  const stash = STASHED_CONTENT.get(cell);
+  if (!stash) return;
+  // Keep the stash record: React deletes the restored foreign
+  // node again on its next render (real X phaseAJ3: restored=1,
+  // gone 1.5s later); the observer recheck reinserts it while
+  // the cell stays expanded. Collapse/unhide re-stash or drop it.
+  const bar = HIDDEN_BARS.get(cell);
+  const anchor = bar && bar.parentNode === cell ? bar.nextSibling : null;
+  // Insert CLONES, not the stashed originals: React removes its
+  // own unmounted node on the next render (and reinserting it
+  // ping-pongs into an OOM mutation loop), while foreign nodes
+  // like our bar survive in the cell.
+  for (const n of Array.from(cell.childNodes)) {
+    if (n instanceof HTMLElement && n.dataset.omxClone) n.remove();
+  }
+  for (const n of stash.nodes) {
+    const clone = n.cloneNode(true);
+    if (clone instanceof HTMLElement) {
+      clone.dataset.omxClone = '1';
+      // X wraps promoted posts in placementTracking and flips it
+      // to display:none while the cell is collapsed; the clone
+      // would stay invisible (h=1) without this.
+      // X's stylesheet forces [data-testid="placementTracking"]
+      // display:none !important (probe phaseAJ3: inline
+      // block !important loses, removing the testid renders
+      // h=678) — strip it from the clone.
+      clone.querySelectorAll<HTMLElement>('[data-testid="placementTracking"]')
+        .forEach((el) => el.removeAttribute('data-testid'));
+      if (clone.matches('[data-testid="placementTracking"]')) {
+        clone.removeAttribute('data-testid');
+      }
+    }
+    cell.insertBefore(clone, anchor);
+  }
+}
+
 function barLabel(reason: string, expanded: boolean, detail = ''): string {
   const base = t(REASON_LABEL_KEYS[reason] || 'filter.reason.other');
   const label = detail ? `${base}（${detail}）` : base;
@@ -527,15 +860,33 @@ function ensureBar(cell: HTMLElement, reason: string, id: string, detail = ''): 
       event.stopPropagation();
       const cellId = HIDDEN_CELLS.get(cell) ?? id;
       const cellReason = HIDDEN_REASON.get(cell) || cell.getAttribute(HIDDEN_ATTR) || reason;
-      const key = expandedKey(cell, cellId, cellReason, HIDDEN_DETAIL.get(cell) || '');
-      if (EXPANDED_CELLS.get(cell) === key && !cell.classList.contains('omx-cell-hidden')) {
-        EXPANDED_CELLS.delete(cell);
+      const detail = HIDDEN_DETAIL.get(cell) || '';
+      const key = expandedKey(cell, cellId, cellReason, detail);
+      if (
+        isManuallyExpanded(cell, cellId, cellReason, detail) &&
+        !cell.classList.contains('omx-cell-hidden')
+      ) {
+        // Collapse: restore exactly what expanding cleared
+        // (nested/ancestor hiding marks, inline display/hidden),
+        // then re-hide the recorded cell itself.
+        deleteExpandedEntries(cell);
+        removeExpandedMarker(cell);
+        restoreClearedHiding(cell);
         cell.classList.add('omx-cell-hidden');
-        bar!.textContent = barLabel(cellReason, false, HIDDEN_DETAIL.get(cell) || '');
+        stashCellContent(cell, key);
+        bar!.textContent = barLabel(cellReason, false, detail);
       } else {
+        // Expand: clear hiding marks from the cell, its
+        // descendants and its ancestors in the <li> — a nested
+        // duplicate hide left the bar expanded over an empty
+        // ~30px cell on real X — and mark the scope expanded so
+        // rescans/the observer recheck do not re-hide it.
+        deleteExpandedEntries(cell);
         EXPANDED_CELLS.set(cell, key);
-        cell.classList.remove('omx-cell-hidden');
-        bar!.textContent = barLabel(cellReason, true, HIDDEN_DETAIL.get(cell) || '');
+        clearStaleHiding(cell);
+        markExpanded(cell);
+        restoreCellContent(cell);
+        bar!.textContent = barLabel(cellReason, true, detail);
       }
       scheduleRegroup();
     });
@@ -543,7 +894,7 @@ function ensureBar(cell: HTMLElement, reason: string, id: string, detail = ''): 
   }
   if (detail) HIDDEN_DETAIL.set(cell, detail);
   else HIDDEN_DETAIL.delete(cell);
-  const expanded = EXPANDED_CELLS.get(cell) === expandedKey(cell, id, reason, detail);
+  const expanded = isManuallyExpanded(cell, id, reason, detail);
   const label = barLabel(reason, expanded, detail);
   // Guarded like setBarText: rewriting identical text still
   // replaces the text node and feeds our own mutation observer.
@@ -569,20 +920,37 @@ function removeBar(cell: HTMLElement): void {
     GROUP_BARS.delete(cell);
   }
   cell.classList.remove('omx-cell-merged-away');
-  EXPANDED_CELLS.delete(cell);
-  EXPANDED_GROUPS.delete(cell);
+  // Expanded/cleared state may be recorded on a nested or
+  // ancestor element for the same post; drop those too, or a
+  // recycled node inherits a stale expanded marker/record.
+  deleteExpandedEntries(cell);
+  for (const el of Array.from(CLEARED_HIDING.keys())) {
+    if (el === cell || el.contains(cell) || cell.contains(el)) {
+      CLEARED_HIDING.delete(el);
+    }
+  }
+  for (const el of Array.from(EXPANDED_GROUPS)) {
+    if (el === cell || el.contains(cell) || cell.contains(el)) {
+      EXPANDED_GROUPS.delete(el);
+    }
+  }
+  removeExpandedMarker(cell);
   HIDDEN_DETAIL.delete(cell);
   HIDDEN_REASON.delete(cell);
 }
 
-function isExpandedCell(cell: HTMLElement): boolean {
+function isExpandedCell(cell: HTMLElement, ignoreStaleClass = false): boolean {
   const id = HIDDEN_CELLS.get(cell);
   if (id === undefined) return false;
-  const key = expandedKey(
+  const expanded = isManuallyExpanded(
     cell, id, HIDDEN_REASON.get(cell) || '', HIDDEN_DETAIL.get(cell) || '',
   );
-  return EXPANDED_CELLS.get(cell) === key &&
-    !cell.classList.contains('omx-cell-hidden');
+  // The observer recheck needs the class test: an expanded cell
+  // whose omx-cell-hidden React re-added must be re-queued so
+  // hideCell clears it again. Grouping ignores the stale class,
+  // so an expanded post is never merged away in the meantime.
+  return expanded &&
+    (ignoreStaleClass || !cell.classList.contains('omx-cell-hidden'));
 }
 
 /** Adjacent in the timeline: same parent, nothing but empty
@@ -601,7 +969,7 @@ function areAdjacent(a: HTMLElement, b: HTMLElement): boolean {
 /** Runs of >=2 adjacent hidden (not user-expanded) cells. */
 function hiddenGroups(): HTMLElement[][] {
   const cells = Array.from(HIDDEN_CELLS.keys())
-    .filter((cell) => cell.isConnected && !isExpandedCell(cell))
+    .filter((cell) => cell.isConnected && !isExpandedCell(cell, true))
     .sort((a, b) => {
       const pos = a.compareDocumentPosition(b);
       if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
@@ -721,7 +1089,9 @@ function scheduleRegroup(): void {
 function hideCell(cell: HTMLElement, reason: string, id = '', detail = ''): void {
   const prev = HIDDEN_CELLS.get(cell);
   const prevReason = HIDDEN_REASON.get(cell);
-  const expanded = EXPANDED_CELLS.get(cell) === expandedKey(cell, id, reason, detail);
+  // Expanded via this cell OR a nested/ancestor element recorded
+  // for the same post: either way the post must stay revealed.
+  const expanded = isManuallyExpanded(cell, id, reason, detail);
   // React re-render can wipe our display:none; trusting the Map
   // alone meant the ad resurfaced and was never re-hidden. The
   // early return must also verify reason/detail/attribute: the
@@ -735,7 +1105,12 @@ function hideCell(cell: HTMLElement, reason: string, id = '', detail = ''): void
     prevReason === reason &&
     (HIDDEN_DETAIL.get(cell) || '') === detail &&
     cell.getAttribute(HIDDEN_ATTR) === reason &&
-    (expanded || cell.classList.contains('omx-cell-hidden')) &&
+    (expanded
+      // Expanded is only settled when no stale nested/ancestor
+      // hiding remains and the expanded marker is in place;
+      // otherwise fall through and clear/mark again.
+      ? !hasStaleHiding(cell) && cell.classList.contains(EXPANDED_MARKER_CLASS)
+      : cell.classList.contains('omx-cell-hidden')) &&
     HIDDEN_BARS.get(cell)?.parentNode === cell
   ) return;
   HIDDEN_CELLS.set(cell, id);
@@ -743,10 +1118,20 @@ function hideCell(cell: HTMLElement, reason: string, id = '', detail = ''): void
   cell.setAttribute(HIDDEN_ATTR, reason);
   // Hide the cell's contents, not the cell: .omx-cell-hidden keeps
   // the placeholder bar visible inside the cell (see ensureBar).
-  cell.style.removeProperty('display');
-  if (!expanded) cell.classList.add('omx-cell-hidden');
-  else cell.classList.remove('omx-cell-hidden');
+  if (expanded) {
+    // Record this element as expanded too, then reveal the whole
+    // scope (cell + descendants + ancestors in the <li>).
+    EXPANDED_CELLS.set(cell, expandedKey(cell, id, reason, detail));
+    clearStaleHiding(cell);
+    markExpanded(cell);
+  } else {
+    removeExpandedMarker(cell);
+    cell.style.removeProperty('display');
+    cell.classList.add('omx-cell-hidden');
+  }
   ensureBar(cell, reason, id, detail);
+  if (expanded) restoreCellContent(cell);
+  else stashCellContent(cell, expandedKey(cell, id, reason, detail));
   if (prev === undefined || prev !== id) {
     // Newly hidden post (a recycled cell hiding a different post
     // counts too; the old post's count stands).
@@ -760,12 +1145,61 @@ function hideCell(cell: HTMLElement, reason: string, id = '', detail = ''): void
 }
 
 function unhideCell(cell: HTMLElement): void {
-  if (!HIDDEN_CELLS.has(cell)) return;
-  HIDDEN_CELLS.delete(cell);
+  // Fast path (called for every judged post with no verdict):
+  // nothing recorded on the cell, an ancestor in the <li>, or a
+  // descendant means there is nothing to restore.
+  let ancestorMarked = false;
+  for (let p = cell.parentElement; p; p = p.parentElement) {
+    if (
+      p.classList.contains('omx-cell-hidden') ||
+      p.classList.contains(EXPANDED_MARKER_CLASS)
+    ) {
+      ancestorMarked = true;
+    }
+    if (p.tagName === 'LI') break;
+  }
+  if (
+    !HIDDEN_CELLS.has(cell) &&
+    !ancestorMarked &&
+    !cell.classList.contains('omx-cell-hidden') &&
+    !cell.classList.contains(EXPANDED_MARKER_CLASS) &&
+    !cell.querySelector(
+      '.omx-cell-hidden, .omx-cell-merged-away, [data-omx-hidden], ' +
+        `.${EXPANDED_MARKER_CLASS}`,
+    )
+  ) {
+    return;
+  }
+  // Duplicate hides for the same post can be recorded on a
+  // nested/ancestor element; unhiding only the exact cell left
+  // those behind, so the post stayed invisible after the filter
+  // was turned off / the node was recycled / it moved into an
+  // excluded context. Restore the whole scope.
+  const related = Array.from(HIDDEN_CELLS.keys()).filter(
+    (el) => el === cell || el.contains(cell) || cell.contains(el),
+  );
+  const scope = hidingScopeElements(cell);
+  const hasMarker = scope.some((el) => el.classList.contains(EXPANDED_MARKER_CLASS));
+  if (related.length === 0 && !hasMarker && !hasStaleHiding(cell)) return;
+  for (const el of related) {
+    HIDDEN_CELLS.delete(el);
+    el.removeAttribute(HIDDEN_ATTR);
+  }
   cell.removeAttribute(HIDDEN_ATTR);
-  cell.classList.remove('omx-cell-hidden');
-  cell.style.removeProperty('display');
-  removeBar(cell);
+  clearStaleHiding(cell, false);
+  for (const el of related) {
+    if (el !== cell) clearStaleHiding(el, false);
+  }
+  restoreCellContent(cell);
+  STASHED_CONTENT.delete(cell);
+  for (const el of related) {
+    restoreCellContent(el);
+    STASHED_CONTENT.delete(el);
+  }
+  removeExpandedMarker(cell);
+  for (const el of related) removeExpandedMarker(el);
+  for (const el of related) removeBar(el);
+  if (!related.includes(cell)) removeBar(cell);
   scheduleRegroup();
 }
 
@@ -997,6 +1431,13 @@ function scanArticles(articles: Iterable<HTMLElement>): void {
         (inner) => tweetIdOf(inner) !== '' && isThreadNested(inner),
       )
     ) continue;
+    // A quoted post nested inside a post with its own id is not
+    // judged independently (same rule as filterableArticles):
+    // the observer queues inner articles too, and judging the
+    // quote separately created a second, nested hide on the
+    // quoting post's cell — or unhid the outer post when the
+    // quote's own verdict was clean.
+    if (ancestorArticles(article).some((a) => tweetIdOf(a) !== '')) continue;
     const cell = cellForArticle(article);
     if (!cell) continue;
     // Excluded context (popup clone, detail focal, DM, bookmarks,
@@ -1004,14 +1445,29 @@ function scanArticles(articles: Iterable<HTMLElement>): void {
     // the timeline whose node SPA navigation reused here. The
     // cached verdict stays, so returning to the timeline re-hides.
     if (isFilterExcludedContext(article)) {
-      if (HIDDEN_CELLS.has(cell)) unhideCell(cell);
+      unhideCell(cell);
       continue;
     }
     const verdict = shouldHide(article);
     if (verdict) {
       const { reason, detail } = splitVerdict(verdict);
       hideCell(cell, reason, tweetIdOf(article), detail);
-    } else if (HIDDEN_CELLS.has(cell)) {
+    } else {
+      // Cell recycled for a different post while the old one is
+      // stashed: drop the stash instead of restoring the old
+      // post over the new one.
+      const hiddenId = HIDDEN_CELLS.get(cell);
+      if (
+        hiddenId !== undefined &&
+        tweetIdOf(article) !== '' && hiddenId !== tweetIdOf(article) &&
+        article !== cell && cell.contains(article) &&
+        STASHED_CONTENT.has(cell) &&
+        !STASHED_CONTENT.get(cell)!.nodes.some(
+          (n) => n instanceof Element && (n === article || n.contains(article)),
+        )
+      ) {
+        STASHED_CONTENT.delete(cell);
+      }
       // Filter turned off / threshold lowered / node recycled for
       // a different post: restore instead of staying hidden.
       unhideCell(cell);
@@ -1032,6 +1488,35 @@ function scanAll(): void {
   // settings change unhides/re-hides detail-page posts that were
   // hidden by a network verdict, not just timeline posts.
   scanArticles(filterableArticles());
+  // Stashed (hidden) posts are out of the document, so the scan
+  // above never re-judges them: turning the filter off or
+  // removing a block word left them hidden forever. Judge the
+  // stashed article directly against current settings.
+  for (const [cell, stash] of Array.from(STASHED_CONTENT)) {
+    if (!cell.isConnected || !HIDDEN_CELLS.has(cell)) continue;
+    const article = stash.nodes
+      .flatMap((n) => n instanceof Element
+        ? [n, ...Array.from(n.querySelectorAll(ARTICLE_SELECTOR))]
+        : [])
+      .find((el) => el.matches(ARTICLE_SELECTOR));
+    if (!article) continue;
+    const verdict = shouldHide(article as HTMLElement);
+    if (!verdict) unhideCell(cell);
+    else {
+      const { reason, detail } = splitVerdict(verdict);
+      hideCell(cell, reason, tweetIdOf(article), detail);
+    }
+  }
+  // Network-verdict posts restored as clones (unhide) may not be
+  // re-judged by the DOM scan (nested focal); re-apply preserved
+  // network verdicts by id on every settings-change scan.
+  for (const id of NETWORK_META.keys()) {
+    const verdict = syncFilteredId(id);
+    if (verdict) {
+      const { reason, detail } = splitVerdict(verdict);
+      hideById(id, reason, detail);
+    }
+  }
 }
 
 /** Any filter that can hide a post currently switched on? */
@@ -1088,10 +1573,34 @@ export function startFiltering(): void {
     // during scroll/video playback that is constant wasted work
     // proportional to hidden count × batch rate.
     for (const cell of HIDDEN_CELLS.keys()) {
-      if (!cell.isConnected || isExpandedCell(cell)) continue;
+      if (!cell.isConnected) continue;
       const article = cell.matches(ARTICLE_SELECTOR)
         ? cell
         : cell.querySelector<HTMLElement>(ARTICLE_SELECTOR);
+      if (
+        cell.classList.contains(EXPANDED_MARKER_CLASS) &&
+        !article &&
+        STASHED_CONTENT.has(cell)
+      ) {
+        // React deleted the restored article again; reinsert.
+        restoreCellContent(cell);
+        continue;
+      }
+      if (isExpandedCell(cell)) {
+        // Expanded posts legitimately lack the hidden class, but
+        // a stale nested/ancestor hide reappearing in their scope
+        // (React re-render, duplicate hide entry) would silently
+        // re-collapse the revealed post; re-judge so hideCell's
+        // expanded branch clears it again. Expanded cells are
+        // few, so the scope check stays cheap.
+        if (!article && STASHED_CONTENT.has(cell)) {
+          restoreCellContent(cell);
+        } else if (article && hasStaleHiding(cell)) {
+          dirty.add(article);
+          flush();
+        }
+        continue;
+      }
       // A hidden cell SPA navigation reused in an excluded
       // context (bookmarks/DM/detail focal/dialog) must be
       // restored even though its hidden class/bar are intact —
@@ -1107,6 +1616,17 @@ export function startFiltering(): void {
         cell.getAttribute(HIDDEN_ATTR) === HIDDEN_REASON.get(cell) &&
         HIDDEN_BARS.get(cell)?.parentNode === cell
       ) continue;
+      if (!article && STASHED_CONTENT.has(cell)) {
+        // Stashed post: no article in DOM to queue; repair the
+        // wiped class/attr/bar directly from the recorded verdict.
+        hideCell(
+          cell,
+          HIDDEN_REASON.get(cell) || 'ad',
+          HIDDEN_CELLS.get(cell) || '',
+          HIDDEN_DETAIL.get(cell) || '',
+        );
+        continue;
+      }
       if (article) {
         dirty.add(article);
         flush();

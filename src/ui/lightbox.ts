@@ -23,8 +23,13 @@ let tx = 0;
 let ty = 0;
 let drag: { x: number; y: number; tx: number; ty: number; pointerId: number | undefined } | null = null;
 let restoreFocusTo: HTMLElement | null = null;
+let closeBtn: HTMLButtonElement | null = null;
 let prevBtn: HTMLButtonElement | null = null;
 let nextBtn: HTMLButtonElement | null = null;
+// Neighbour URLs already warmed by show()'s preload; without
+// this every step() re-issued an Image load for both neighbours
+// (cache hits, but pointless churn on each page turn).
+const preloaded = new Set<string>();
 let counterEl: HTMLElement | null = null;
 let lastWheelStep = 0;
 let suppressClickUntil = 0;
@@ -43,6 +48,19 @@ function show(): void {
   if (counterEl) {
     counterEl.hidden = !multi;
     counterEl.textContent = `${index + 1} / ${urls.length}`;
+  }
+  // Warm both neighbours (wrap-around, same indices step()
+  // lands on): orig-size photos otherwise download from zero
+  // on every page turn and paging flashes blank. With 2 photos
+  // next === prev; the Set dedupes that and repeat visits.
+  if (multi) {
+    const n = urls.length;
+    for (const neighbour of [urls[(index + 1) % n], urls[(index - 1 + n) % n]]) {
+      if (neighbour === urls[index] || preloaded.has(neighbour)) continue;
+      preloaded.add(neighbour);
+      const warm = new Image();
+      warm.src = neighbour;
+    }
   }
 }
 
@@ -83,6 +101,24 @@ function ensure(): void {
   hint.className = 'omx-lb-hint';
   hint.textContent = '滚轮缩放 · 横滚/←/→ 切换 · 拖拽平移 · R 旋转 · Esc 关闭';
   overlay.appendChild(hint);
+
+  // Visible close button, always shown (single photo too):
+  // Esc / backdrop-click alone left mouse/touch users hunting
+  // for the exit X's own viewer puts top-right.
+  closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'omx-lb-close';
+  closeBtn.setAttribute('aria-label', '关闭');
+  closeBtn.textContent = '×';
+  closeBtn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  });
+  // Same as nav: keep the overlay's drag/swipe pointerdown
+  // (and its preventDefault) off the button.
+  closeBtn.addEventListener('pointerdown', (event) => event.stopPropagation());
+  overlay.appendChild(closeBtn);
 
   // Prev/next + counter: the lightbox replaces X's photo viewer,
   // whose arrows users expect — keyboard-only paging read as
@@ -213,9 +249,10 @@ function ensure(): void {
         intercept();
         close();
       } else if (event.key === 'Tab') {
-        // Focus trap: cycle overlay -> prev -> next -> overlay.
+        // Focus trap: cycle overlay -> close -> prev -> next
+        // -> overlay (close first, matching DOM order).
         intercept();
-        const focusables = [prevBtn, nextBtn].filter(
+        const focusables = [closeBtn, prevBtn, nextBtn].filter(
           (b): b is HTMLButtonElement => !!b && !b.hidden,
         );
         const order: HTMLElement[] = [overlay, ...focusables];
@@ -264,6 +301,15 @@ function ensure(): void {
     },
     true,
   );
+  // Back/Forward is an X SPA route change: without this the
+  // modal (and its key-eating focus trap) stayed floating over
+  // the page navigated to, with restoreFocusTo pointing at a
+  // detached timeline node. Deliberately no pushState entry of
+  // our own — Back keeps its normal meaning (leave the page,
+  // lightbox closes with it) instead of fighting X's router
+  // over a same-URL history entry. close() no-ops when hidden,
+  // so ordinary timeline Back/Forward is untouched.
+  window.addEventListener('popstate', () => close());
 
   document.body.appendChild(overlay);
 }

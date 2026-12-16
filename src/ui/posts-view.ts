@@ -68,6 +68,9 @@ function highlightText(text: string): string {
 function itemElement(post: PostRecord, refresh: () => void): HTMLElement {
   const item = document.createElement('div');
   item.className = 'omx-item';
+  // Identity for focus restoration across the list rerender that
+  // follows favorite/pin/delete (see refresh()).
+  item.dataset.postId = post.id;
   item.innerHTML = `
     <div class="omx-item-main">
       <div class="omx-item-head">
@@ -253,14 +256,127 @@ export async function renderPostsView(): Promise<HTMLElement> {
   let visibleCount = POSTS_PAGE_SIZE;
   let refreshSeq = 0;
 
+  /**
+   * Scroll + focus preservation across a list rerender.
+   * Favorite/pin/read-later/delete (and load-more) rebuild the
+   * whole list; clearing it collapsed the panel body's height,
+   * so the scroll position snapped to the top and focus fell
+   * back to <body> — deleting a few records deep in the list
+   * meant scrolling back down and re-finding your place after
+   * every click. Capture just before the swap (so scrolling or
+   * tabbing during the async reload is respected) and restore
+   * after: same scroll offsets, and focus on the same action
+   * button of the same post — or, when that post left the list
+   * (deleted, or unfavorited under the favorites filter), the
+   * same action on the item that took its place (previous item
+   * at the end, load-more/search/list as last resorts).
+   * Search/filter/sort (resetPage) deliberately start at the top.
+   */
+  interface PreservedView {
+    scroller: HTMLElement | null;
+    scrollTop: number;
+    scrollLeft: number;
+    /** Focused list control, if focus was inside the list. */
+    postId: string | null;
+    act: string | null;
+    itemIndex: number;
+    itemCount: number;
+    loadMore: boolean;
+  }
+
+  function scrollContainer(): HTMLElement | null {
+    // The panel body (.omx-body, overflow:auto) scrolls, not the
+    // list; walk up so this survives wrapper changes. On the
+    // first render the view is not attached yet and this is null.
+    for (let el = wrap.parentElement; el; el = el.parentElement) {
+      if (el.classList.contains('omx-body')) return el;
+      const overflowY = getComputedStyle(el).overflowY;
+      if (overflowY === 'auto' || overflowY === 'scroll') return el;
+    }
+    return null;
+  }
+
+  function captureView(): PreservedView {
+    const scroller = scrollContainer();
+    const active = document.activeElement;
+    const inList = active instanceof HTMLElement && list.contains(active);
+    const item = inList ? active.closest<HTMLElement>('.omx-item') : null;
+    const items = Array.from(list.querySelectorAll<HTMLElement>('.omx-item'));
+    return {
+      scroller,
+      scrollTop: scroller?.scrollTop ?? 0,
+      scrollLeft: scroller?.scrollLeft ?? 0,
+      postId: item?.dataset.postId ?? null,
+      act: inList ? (active as HTMLElement).dataset.act ?? null : null,
+      itemIndex: item ? items.indexOf(item) : -1,
+      itemCount: items.length,
+      loadMore: inList && active.classList.contains('omx-load-more'),
+    };
+  }
+
+  function restoreView(view: PreservedView | null): void {
+    if (!view) {
+      // Reset (search/filter/sort/import/clear): back to the top.
+      const scroller = scrollContainer();
+      if (scroller) scroller.scrollTop = 0;
+      return;
+    }
+    const items = Array.from(list.querySelectorAll<HTMLElement>('.omx-item'));
+    const actionButton = (item: HTMLElement | undefined): HTMLElement | null =>
+      item?.querySelector<HTMLElement>(
+        view.act ? `[data-act="${view.act}"]` : '.omx-icon-btn',
+      ) ?? null;
+    let target: HTMLElement | null = null;
+    if (view.postId) {
+      target = actionButton(
+        items.find((item) => item.dataset.postId === view.postId),
+      );
+    }
+    if (!target && view.itemIndex >= 0 && items.length > 0) {
+      // Post left the list: focus the item that took its place.
+      target = actionButton(
+        items[Math.min(view.itemIndex, items.length - 1)],
+      );
+    }
+    if (!target && view.loadMore) {
+      target =
+        list.querySelector<HTMLElement>('.omx-load-more') ??
+        // No more pages: land on the first newly revealed item.
+        actionButton(items[view.itemCount]);
+    }
+    if (!target && (view.postId || view.loadMore)) {
+      target =
+        list.querySelector<HTMLElement>('.omx-load-more') ??
+        (toolbar.style.display !== 'none' ? search : null) ??
+        list;
+      if (target === list) list.tabIndex = -1;
+    }
+    // preventScroll + re-applying the offsets after focus: the
+    // preserved scroll position wins even when the focused post
+    // moved (pin reorders it to the top).
+    if (target && document.activeElement !== target) {
+      target.focus({ preventScroll: true });
+    }
+    if (view.scroller) {
+      view.scroller.scrollTop = view.scrollTop;
+      view.scroller.scrollLeft = view.scrollLeft;
+    }
+  }
+
   async function refresh(resetPage = false): Promise<void> {
     if (resetPage) visibleCount = POSTS_PAGE_SIZE;
     const seq = ++refreshSeq;
-    list.innerHTML = '';
+    let preserved: PreservedView | null = null;
+    let captured = false;
     try {
       if (!cachedAll) cachedAll = await getAllPosts();
       // A newer refresh started while we awaited: it owns the list.
       if (seq !== refreshSeq) return;
+      // Keep the old list in place until the new data is ready:
+      // clearing it up front collapsed the scroll height (and
+      // dropped focus) before the replacement existed.
+      preserved = resetPage ? null : captureView();
+      captured = true;
       list.innerHTML = '';
       const shown = sortPosts(cachedAll.filter(matches));
       const page = shown.slice(0, visibleCount);
@@ -288,6 +404,7 @@ export async function renderPostsView(): Promise<HTMLElement> {
         empty.querySelector('.omx-empty-title')!.textContent = t('posts.emptyTitle');
         empty.querySelector('.omx-empty-desc')!.textContent = t('posts.empty');
         list.appendChild(empty);
+        restoreView(preserved);
         return;
       }
       for (const post of page) {
@@ -309,6 +426,7 @@ export async function renderPostsView(): Promise<HTMLElement> {
         });
         list.appendChild(more);
       }
+      restoreView(preserved);
     } catch (err) {
       console.error('[Oh My X] failed to load posts', err);
       count.textContent = '';
@@ -316,6 +434,7 @@ export async function renderPostsView(): Promise<HTMLElement> {
       empty.className = 'omx-empty';
       empty.textContent = '本地数据库不可用，记录功能已暂停。';
       list.appendChild(empty);
+      if (captured) restoreView(preserved);
     }
   }
 

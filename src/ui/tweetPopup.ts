@@ -1,7 +1,7 @@
 import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
 import { formatRelativeTime, isNativeInteractiveClick } from '../core/utils';
-import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselDotAt, carouselDotsOf, handleOf, isPostImage, mediaScopeOf, isVideoTarget, scrollCarousel, scrollCarouselTo, statusLinkOf, tweetIdOf } from '../core/dom';
+import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselDotAt, carouselDotsOf, handleOf, isPostImage, mediaScopeOf, isVideoTarget, scrollCarousel, scrollCarouselTo, tweetIdOf } from '../core/dom';
 import {
   clearRepliesCache,
   fetchTweetReplies,
@@ -92,6 +92,22 @@ function clearPendingTimer(): void {
   }
 }
 
+/** Canonical permalink rebuilt from the id — never the raw href,
+ *  which may be a media view (/status/<id>/photo/1, …/video/1),
+ *  carry tracking params, or point at twitter.com. Handle when
+ *  known (and not the /i/ placeholder), else /i/status/<id>. */
+function canonicalStatusUrl(id: string, handle?: string | null): string {
+  if (!id) return 'https://x.com/home';
+  const clean = (handle || '').replace(/^@/, '');
+  return /^[A-Za-z0-9_]+$/.test(clean) && clean !== 'i'
+    ? `https://x.com/${clean}/status/${id}`
+    : `https://x.com/i/status/${id}`;
+}
+
+function canonicalStatusUrlOf(article: Element): string {
+  return canonicalStatusUrl(tweetIdOf(article), handleOf(article));
+}
+
 // Background scroll lock while the popup is open: wheel/touch at
 // the tpBody boundary (or on the overlay) must not scroll the
 // timeline behind the modal, and X's own scroll handlers must not
@@ -154,6 +170,46 @@ function isAbovePopupSurface(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   if (tpModal?.contains(target)) return false;
   return !!target.closest('#omx-root, [role="dialog"]');
+}
+
+/** A native X menu/dialog/listbox overlay is open (outside every
+ *  omx surface). While one is up, a timeline click is X's
+ *  dismiss gesture for it — hijacking that click into the popup
+ *  (preventDefault + stopPropagation in capture) left the menu
+ *  stranded open over the popup. Our own surfaces are excluded:
+ *  the popup modal itself is role="dialog", settings live in
+ *  #omx-root, the lightbox/inline menu have their own classes.
+ *  Visibility is judged by hidden/aria/computed style, not
+ *  geometry, so a just-mounted menu counts before layout. */
+function nativeOverlayOpen(): boolean {
+  const candidates = document.querySelectorAll(
+    '[role="menu"], [role="dialog"], [role="listbox"], ' +
+      '[data-testid="Dropdown"], [data-testid="mask"]',
+  );
+  for (const el of candidates) {
+    if (
+      el.closest(
+        '.omx-tweet-popup, #omx-root, .omx-lightbox, .omx-inline-menu',
+      )
+    ) {
+      continue;
+    }
+    // A menu/listbox rendered INSIDE a post is an inline region
+    // of that post, not a portal overlay: X's real menus/dialogs
+    // mount in a layer outside the article. Counting inline ones
+    // would block every body click on such a post forever.
+    if (el.closest(ARTICLE_SELECTOR)) continue;
+    if ((el as HTMLElement).hidden) continue;
+    if (el.getAttribute('aria-hidden') === 'true') continue;
+    try {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    } catch {
+      /* style unavailable: presence still counts */
+    }
+    return true;
+  }
+  return false;
 }
 
 // Controls whose native keyboard behaviour must survive inside the
@@ -292,6 +348,70 @@ function installPopupKeydown(): void {
       event.stopPropagation();
       event.stopImmediatePropagation();
       return;
+    }
+    // Popup video keys: f = fullscreen, m = mute (X's native
+    // player shortcuts, which the generic printable-key swallow
+    // below used to eat). Acts on the video under the target when
+    // there is one, else the playing / first playable clone video.
+    // A layer above the popup (settings/native dialog) keeps its
+    // keys; with no popup video, f/m fall through to the swallow.
+    if (
+      (event.key === 'f' || event.key === 'F' ||
+        event.key === 'm' || event.key === 'M') &&
+      !isAbovePopupSurface(event.target) &&
+      tpBody
+    ) {
+      const videos = Array.from(
+        tpBody.querySelectorAll<HTMLVideoElement>('video'),
+      );
+      const targetVideo =
+        event.target instanceof Element
+          ? event.target.closest<HTMLVideoElement>('video')
+          : null;
+      const video =
+        (targetVideo && tpBody.contains(targetVideo)
+          ? targetVideo
+          : null) ||
+        videos.find((v) => !v.paused && !v.ended) ||
+        videos.find((v) => v.src || v.querySelector('source[src]')) ||
+        videos[0];
+      if (video) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        if (event.key === 'm' || event.key === 'M') {
+          video.muted = !video.muted;
+          if (!video.muted && video.volume === 0) video.volume = 1;
+        } else if (document.fullscreenElement) {
+          try {
+            const exited = document.exitFullscreen() as
+              | Promise<void>
+              | undefined;
+            exited?.catch?.(() => {});
+          } catch {
+            /* fullscreen unavailable */
+          }
+        } else {
+          try {
+            const entered = video.requestFullscreen?.() as
+              | Promise<void>
+              | undefined;
+            if (entered && typeof entered.catch === 'function') {
+              entered.catch(() => {});
+            } else if (!video.requestFullscreen) {
+              const webkit = (
+                video as HTMLVideoElement & {
+                  webkitEnterFullscreen?: () => void;
+                }
+              ).webkitEnterFullscreen;
+              webkit?.call(video);
+            }
+          } catch {
+            /* fullscreen unavailable / not allowed */
+          }
+        }
+        return;
+      }
     }
     // Native control keys (Space/Enter/arrows on a focused popup
     // button, link, video, slider, radio): shield, do not prevent.
@@ -713,9 +833,10 @@ function openTweetPopup(article: Element): void {
   if (!tpOverlay || !tpBody || !tpTitle || !tpOpenBtn) return;
   clearPendingTimer();
   const id = tweetIdOf(article);
-  const handle = handleOf(article);
-  const link = statusLinkOf(article);
-  const statusUrl = link?.href || (id ? `https://x.com/${handle}/status/${id}` : 'https://x.com/home');
+  // Rebuilt from the id, not link.href: the chosen link can be a
+  // /photo/1 or /video/1 media view, and the footer's "open
+  // original" must land on the post, not the media viewer (P1).
+  const statusUrl = canonicalStatusUrl(id, handleOf(article));
   const ctx: PopupCtx = {
     gen: ++openGen,
     article,
@@ -2307,9 +2428,29 @@ function counterpartInScope(
 
 // Scroll the original control into the viewport before forwarding
 // a menu-opening click, so X's portal menu (anchored to the
-// original) renders on-screen. The background scroll lock is
-// released first — it would otherwise refuse the scroll.
+// original) renders on-screen — but ONLY when it is actually
+// off-viewport: an unconditional scrollIntoView yanked the
+// timeline (and the user's place in it) even when the original
+// was already fully visible behind the popup. The background
+// scroll lock is released first when scrolling — it would
+// otherwise refuse the scroll; closeTweetPopup releases it on
+// the no-scroll path.
 function scrollOriginalIntoView(orig: HTMLElement): void {
+  try {
+    const rect = orig.getBoundingClientRect();
+    if (
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.top >= 0 &&
+      rect.left >= 0 &&
+      rect.bottom <= window.innerHeight &&
+      rect.right <= window.innerWidth
+    ) {
+      return;
+    }
+  } catch {
+    /* geometry unavailable: fall through and scroll */
+  }
   unlockBackgroundScroll();
   try {
     orig.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' });
@@ -2372,17 +2513,134 @@ function syncButtonLater(ctx: PopupCtx, cloneBtn: HTMLElement, findOriginal: () 
   }, 450);
 }
 
+interface ClonePlaybackState {
+  videos: Array<{
+    index: number;
+    posterKey: string;
+    currentTime: number;
+    playing: boolean;
+    muted: boolean;
+    playbackRate: number;
+  }>;
+  /** Horizontal scroll (carousel) positions, keyed by the
+   *  element's preorder index in the clone — the fresh clone is
+   *  the same article re-rendered, so indices line up; tag name
+   *  is checked before restoring. */
+  scrollers: Array<{ index: number; tag: string; scrollLeft: number }>;
+}
+
+function captureClonePlayback(clone: Element): ClonePlaybackState {
+  const videos = Array.from(
+    clone.querySelectorAll<HTMLVideoElement>('video'),
+  ).map((video, index) => ({
+    index,
+    posterKey: video.dataset.omxPosterKey || '',
+    currentTime:
+      Number.isFinite(video.currentTime) && video.currentTime > 0
+        ? video.currentTime
+        : 0,
+    playing: !video.paused && !video.ended,
+    muted: video.muted,
+    playbackRate: video.playbackRate || 1,
+  }));
+  const scrollers: ClonePlaybackState['scrollers'] = [];
+  Array.from(clone.querySelectorAll<HTMLElement>('*')).forEach((el, index) => {
+    if (el.scrollLeft > 0) {
+      scrollers.push({ index, tag: el.tagName, scrollLeft: el.scrollLeft });
+    }
+  });
+  return { videos, scrollers };
+}
+
+function restoreClonePlayback(
+  fresh: Element,
+  state: ClonePlaybackState,
+): void {
+  const freshVideos = Array.from(
+    fresh.querySelectorAll<HTMLVideoElement>('video'),
+  );
+  for (const saved of state.videos) {
+    if (!saved.currentTime && !saved.playing) continue;
+    const video =
+      (saved.posterKey
+        ? freshVideos.find(
+            (v) => v.dataset.omxPosterKey === saved.posterKey,
+          )
+        : undefined) || freshVideos[saved.index];
+    if (!video) continue;
+    video.muted = saved.muted;
+    try {
+      video.playbackRate = saved.playbackRate;
+    } catch {
+      /* rate unsupported */
+    }
+    const apply = (): void => {
+      if (!video.isConnected) return;
+      if (saved.currentTime > 0) {
+        try {
+          // Only seek when it would actually move playback; a
+          // fresh clone starts at 0, and seeking a not-yet-loaded
+          // video is deferred to loadedmetadata below.
+          if (Math.abs(video.currentTime - saved.currentTime) > 0.25) {
+            video.currentTime = saved.currentTime;
+          }
+        } catch {
+          /* seek not ready */
+        }
+      }
+      if (saved.playing && video.paused) playCloneVideo(video);
+    };
+    // The fresh clone's mp4 is swapped in by applyFocalContent
+    // (already run by the caller); if metadata has not arrived,
+    // seeking now would be dropped, so re-apply on arrival.
+    if (video.readyState >= 1) apply();
+    else {
+      video.addEventListener('loadedmetadata', apply, { once: true });
+      // Still try now: a video with a source may accept the seek
+      // (and a playing GIF must not wait for metadata to resume).
+      apply();
+    }
+  }
+  if (state.scrollers.length > 0) {
+    const freshEls = Array.from(fresh.querySelectorAll<HTMLElement>('*'));
+    const applyScrollers = (): void => {
+      for (const saved of state.scrollers) {
+        const el = freshEls[saved.index];
+        if (el && el.tagName === saved.tag && el.isConnected) {
+          el.scrollLeft = saved.scrollLeft;
+          el.dataset.omxCarouselTarget = String(
+            Math.round(saved.scrollLeft),
+          );
+        }
+      }
+    };
+    applyScrollers();
+    // Snap/layout settling after insertion can pull scrollLeft
+    // back to the first slide; re-apply next frame.
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(applyScrollers);
+    }
+    window.setTimeout(applyScrollers, 60);
+  }
+}
+
 // Re-clone the (possibly re-rendered) original into the popup,
-// preserving comments and scroll position. Used after forwarding
-// the translate toggle, a poll vote, show-more or sensitive reveal.
+// preserving comments, scroll position, video playback
+// (currentTime / playing / muted / rate) and carousel scroll
+// positions — a translate/poll/show-more reclone used to restart
+// a playing video at 0 and snap every carousel back to slide 1.
+// Used after forwarding the translate toggle, a poll vote,
+// show-more or sensitive reveal.
 function reclone(ctx: PopupCtx): void {
   if (!tpBody || !isCurrent(ctx) || !ctx.clone) return;
   if (!originalAlive(ctx)) return;
   const scrollTop = tpBody.scrollTop;
+  const playback = captureClonePlayback(ctx.clone);
   const fresh = cloneArticleIntoPopup(ctx, tpBody, ctx.clone);
   ctx.clone = fresh;
   if (ctx.quotedPermalink) updatePendingCardUrls(fresh, ctx.quotedPermalink);
   applyFocalContent(fresh, ctx.focalText, ctx.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities);
+  restoreClonePlayback(fresh, playback);
   tpBody.scrollTop = scrollTop;
 }
 
@@ -2777,8 +3035,8 @@ function cloneScopes(clone: Element, ctx: PopupCtx): CloneScope[] {
     if (marked) return marked;
     const id = tweetIdOf(el);
     if (id && id !== ctx.id) {
-      const link = statusLinkOf(el);
-      return link?.href || `https://x.com/i/status/${id}`;
+      // Rebuilt bare permalink, never a /photo|/video raw href.
+      return canonicalStatusUrl(id, handleOf(el));
     }
     return ctx.quotedPermalink;
   };
@@ -3247,7 +3505,7 @@ function articleCardContainer(marker: Element, clone: Element): Element {
 
 function statusUrlFromString(value: string, mainId: string): string | null {
   const match = value.match(
-    /(?:https?:\/\/(?:www\.)?(?:x|twitter)\.com)?\/([A-Za-z0-9_]+)\/status\/(\d+)(?:[/?#]|$)/,
+    /(?:https?:\/\/(?:www\.)?(?:x|twitter)\.com)?\/([A-Za-z0-9_]+)\/status\/(\d+)(?:\/(?:photo|video)\/\d+)?(?:[/?#]|$)/,
   );
   if (!match || match[2] === mainId) return null;
   if (value.includes(`/status/${match[2]}/analytics`)) return null;
@@ -3558,6 +3816,8 @@ function closeTweetPopup(restoreFocus = true): void {
   }
 }
 
+let popupPopstateInstalled = false;
+
 export function startTweetPopup(): void {
   // Esc/Tab handling from init, so Esc already works (and is
   // swallowed) during the first click's 250ms pending window,
@@ -3586,6 +3846,22 @@ export function startTweetPopup(): void {
       closeTweetPopup();
     }
   });
+  // Back/forward navigation (X is an SPA: popstate, no unload)
+  // closes the popup and cancels any pending open — otherwise the
+  // modal floats over the navigated-to page, forwarding clone
+  // controls to a post from the previous route, and a pending
+  // 250ms/show-more open can pop up after the navigation. Focus
+  // is not restored: the route change owns focus now.
+  if (!popupPopstateInstalled) {
+    popupPopstateInstalled = true;
+    window.addEventListener('popstate', () => {
+      if (pendingTimer === null && (!tpOverlay || tpOverlay.hidden)) {
+        return;
+      }
+      cancelPendingOpen();
+      closeTweetPopup(false);
+    });
+  }
   document.addEventListener(
     'dblclick',
     () => {
@@ -3625,6 +3901,15 @@ export function startTweetPopup(): void {
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (target.closest('.omx-tweet-popup')) return;
+      // A native X menu/dialog overlay is open: this click is
+      // X's dismiss gesture (or a click inside the menu itself).
+      // Let it pass untouched — capturing it into a popup open
+      // stranded the menu over the popup. Any pending popup open
+      // is dropped for the same reason.
+      if (nativeOverlayOpen()) {
+        cancelPendingOpen();
+        return;
+      }
       // Video player / poster / play button keeps native behaviour.
       if (isVideoTarget(target)) return;
       // Both DOM generations: old article[data-testid="tweet"] and
@@ -3742,10 +4027,9 @@ export function startTweetPopup(): void {
       if (event.metaKey || event.ctrlKey) {
         cancelPendingOpen();
         const id = tweetIdOf(article);
-        const url =
-          statusLinkOf(article)?.href ||
-          (id ? `https://x.com/${handleOf(article)}/status/${id}` : null);
-        if (url) window.open(url, '_blank', 'noopener');
+        if (id) {
+          window.open(canonicalStatusUrlOf(article), '_blank', 'noopener');
+        }
         return;
       }
       if (event.detail >= 2) {

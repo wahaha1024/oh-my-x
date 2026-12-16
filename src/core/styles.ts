@@ -347,6 +347,23 @@ const BASE_CSS = `
 .omx-lb-nav[hidden] { display: none; }
 .omx-lb-prev { left: 18px; }
 .omx-lb-next { right: 18px; }
+.omx-lb-close {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .14);
+  color: #fff;
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 1;
+}
+.omx-lb-close:hover { background: rgba(255, 255, 255, .28); }
+.omx-lb-close:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .omx-lb-counter {
   position: absolute;
   top: 16px;
@@ -378,6 +395,7 @@ const BASE_CSS = `
    tint 0.6 + blur 10.25px + saturate 1.5, 38px radius, backdrop
    dim 0.3, spring-like rise. No JS engine, no dependency. */
 .omx-tweet-popup {
+  box-sizing: border-box;
   position: fixed;
   inset: 0;
   z-index: 2147483003;
@@ -389,6 +407,12 @@ const BASE_CSS = `
 }
 .omx-tweet-popup[hidden] { display: none; }
 .omx-tp-modal {
+  /* border-box + clip: width/padding/border arithmetic and any
+     over-wide clone descendant must never give the modal (or the
+     body below) a horizontal scrollbar (P2). clip, not hidden,
+     so no extra scroll container is created. */
+  box-sizing: border-box;
+  min-width: 0;
   width: 66.7vw;
   max-width: 92vw;
   /* Height follows content up to 75vh: a fixed 75vh left a huge
@@ -401,7 +425,8 @@ const BASE_CSS = `
   color: var(--omx-text);
   border: 1px solid rgba(128, 128, 128, .4);
   border-radius: 38px;
-  overflow: hidden;
+  overflow-y: hidden;
+  overflow-x: clip;
   box-shadow: 0 16px 48px rgba(0, 0, 0, .45);
   font-family: var(--omx-font);
   backdrop-filter: blur(18px) saturate(1.2);
@@ -450,7 +475,21 @@ const BASE_CSS = `
   flex: none;
 }
 .omx-tp-close:hover { opacity: 1; background: rgba(127, 127, 127, .16); }
-.omx-tp-body { overflow-y: auto; flex: 1; min-height: 0; padding-bottom: 8px; }
+.omx-tp-body {
+  box-sizing: border-box;
+  /* overflow-x:clip computes to hidden beside overflow-y:auto —
+     either way the body scrolls vertically only; a wide clone
+     descendant (100%+padding, long unbroken row) is clipped
+     instead of growing a horizontal scrollbar (P2). Carousels
+     keep their own inner overflow-x:auto scroller. */
+  overflow-x: clip;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  padding-bottom: 8px;
+}
 /* The cloned post must size to its content: X's article carries
    height:100% of its virtual-list cell, and in the popup that
    resolves against the body height, stretching the thread
@@ -459,6 +498,12 @@ const BASE_CSS = `
 .omx-tp-body > [role="article"],
 .omx-tp-body > article,
 .omx-tp-body > [role="article"] > article {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  /* The clone itself clips horizontally (P2); inner carousel
+     scrollers are descendants and keep paging. */
+  overflow-x: clip;
   height: auto !important;
   min-height: 0 !important;
 }
@@ -727,8 +772,12 @@ const BASE_CSS = `
   opacity: .6;
 }
 .omx-tp-comments-more {
+  /* border-box: width:100% + 14px padding overflowed the body
+     by 28px under content-box and fed the horizontal scrollbar. */
+  box-sizing: border-box;
   display: block;
   width: 100%;
+  max-width: 100%;
   padding: 10px 14px;
   border: 0;
   border-top: 1px solid rgba(128, 128, 128, .18);
@@ -740,6 +789,10 @@ const BASE_CSS = `
   cursor: pointer;
 }
 .omx-tp-comments-more:hover { background: rgba(128, 128, 128, .08); }
+/* display:block above outranks the UA [hidden] rule, so the
+   comments retry button (hidden when there is nothing to retry)
+   stayed visible (P1). */
+.omx-tp-comments-more[hidden] { display: none; }
 .omx-tp-comments-more:disabled { opacity: .5; cursor: default; }
 .omx-tp-foot {
   display: flex;
@@ -977,7 +1030,28 @@ const BASE_CSS = `
    sibling it reserved no space in X's transformed cell layout,
    so the next post overlapped it. The cell keeps its place in
    the list, everything except the bar is hidden. */
-.omx-cell-hidden > *:not(.omx-hidden-bar) { display: none !important; }
+/* NOT display:none: with the article display:none, X's virtual
+   list unmounts it entirely (real X phaseAJ3: hidden cell held
+   only the bar), so expanding could never show the post again.
+   Collapse it out of flow but keep the node mounted/alive. */
+.omx-cell-hidden > *:not(.omx-hidden-bar) {
+  position: absolute !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  max-height: 0 !important;
+  overflow: hidden !important;
+}
+.omx-cell-expanded { flex-direction: column !important; }
+.omx-cell-expanded > [data-omx-clone] { width: 100% !important; flex: none !important; }
+.omx-cell-expanded [data-omx-clone],
+.omx-cell-expanded [data-omx-clone] > div,
+.omx-cell-expanded [data-omx-clone] [data-testid="placementTracking"],
+.omx-cell-expanded [data-omx-clone] article {
+  height: auto !important;
+  max-height: none !important;
+}
 .omx-hidden-bar {
   display: block;
   width: 100%;

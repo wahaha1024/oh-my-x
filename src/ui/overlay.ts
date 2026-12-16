@@ -377,8 +377,67 @@ export function mountOverlay(): void {
     },
     true,
   );
+  // Esc inside a text field (settings textareas/inputs, custom-JS
+  // code/URL, records search) must not close the panel and
+  // discard the edit session: it reverts the field to the value
+  // it had on focus and blurs, so the field's change-on-blur
+  // commit writes back the reverted value, not the discarded
+  // edit. A second Esc (focus now outside the field) closes the
+  // panel as before. Focus values are tracked here, generically,
+  // so every current/future text field in the panel is covered
+  // without wiring each settings row.
+  const TEXT_INPUT_TYPES = new Set([
+    'text', 'search', 'url', 'email', 'password', 'number', 'tel', '',
+  ]);
+  const textFieldOf = (node: EventTarget | null): HTMLElement | null => {
+    if (!(node instanceof HTMLElement) || !root?.contains(node)) return null;
+    if (node instanceof HTMLTextAreaElement) return node;
+    if (node instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(node.type)) {
+      return node;
+    }
+    if (node.isContentEditable) return node;
+    return null;
+  };
+  const fieldFocusValues = new WeakMap<HTMLElement, string>();
+  document.addEventListener('focusin', (event) => {
+    const field = textFieldOf(event.target);
+    if (!field) return;
+    fieldFocusValues.set(
+      field,
+      field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement
+        ? field.value
+        : field.textContent || '',
+    );
+  });
   document.addEventListener('keydown', (event) => {
     if (!open || event.key !== 'Escape') return;
+    // Esc during IME composition cancels the composition; it is
+    // not a panel/field command.
+    if (event.isComposing) return;
+    const field =
+      textFieldOf(event.target) ?? textFieldOf(document.activeElement);
+    if (field) {
+      event.preventDefault();
+      event.stopPropagation();
+      const focusValue = fieldFocusValues.get(field);
+      if (focusValue !== undefined) {
+        if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+          if (field.value !== focusValue) {
+            field.value = focusValue;
+            // Let input-driven views (settings/records search
+            // filtering) re-sync to the reverted text; fields
+            // that commit on change get the reverted value on
+            // the blur below.
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        } else if ((field.textContent || '') !== focusValue) {
+          field.textContent = focusValue;
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      field.blur();
+      return;
+    }
     // Esc belongs to the tweet popup / lightbox when either is
     // open — unless focus is inside the panel itself, which sits
     // above the popup and closes first.

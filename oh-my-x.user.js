@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.40
+// @version      0.9.41
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -1271,6 +1271,23 @@ ${handle}`.toLowerCase();
 .omx-lb-nav[hidden] { display: none; }
 .omx-lb-prev { left: 18px; }
 .omx-lb-next { right: 18px; }
+.omx-lb-close {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .14);
+  color: #fff;
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 1;
+}
+.omx-lb-close:hover { background: rgba(255, 255, 255, .28); }
+.omx-lb-close:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .omx-lb-counter {
   position: absolute;
   top: 16px;
@@ -1302,6 +1319,7 @@ ${handle}`.toLowerCase();
    tint 0.6 + blur 10.25px + saturate 1.5, 38px radius, backdrop
    dim 0.3, spring-like rise. No JS engine, no dependency. */
 .omx-tweet-popup {
+  box-sizing: border-box;
   position: fixed;
   inset: 0;
   z-index: 2147483003;
@@ -1313,6 +1331,12 @@ ${handle}`.toLowerCase();
 }
 .omx-tweet-popup[hidden] { display: none; }
 .omx-tp-modal {
+  /* border-box + clip: width/padding/border arithmetic and any
+     over-wide clone descendant must never give the modal (or the
+     body below) a horizontal scrollbar (P2). clip, not hidden,
+     so no extra scroll container is created. */
+  box-sizing: border-box;
+  min-width: 0;
   width: 66.7vw;
   max-width: 92vw;
   /* Height follows content up to 75vh: a fixed 75vh left a huge
@@ -1325,7 +1349,8 @@ ${handle}`.toLowerCase();
   color: var(--omx-text);
   border: 1px solid rgba(128, 128, 128, .4);
   border-radius: 38px;
-  overflow: hidden;
+  overflow-y: hidden;
+  overflow-x: clip;
   box-shadow: 0 16px 48px rgba(0, 0, 0, .45);
   font-family: var(--omx-font);
   backdrop-filter: blur(18px) saturate(1.2);
@@ -1374,7 +1399,21 @@ ${handle}`.toLowerCase();
   flex: none;
 }
 .omx-tp-close:hover { opacity: 1; background: rgba(127, 127, 127, .16); }
-.omx-tp-body { overflow-y: auto; flex: 1; min-height: 0; padding-bottom: 8px; }
+.omx-tp-body {
+  box-sizing: border-box;
+  /* overflow-x:clip computes to hidden beside overflow-y:auto —
+     either way the body scrolls vertically only; a wide clone
+     descendant (100%+padding, long unbroken row) is clipped
+     instead of growing a horizontal scrollbar (P2). Carousels
+     keep their own inner overflow-x:auto scroller. */
+  overflow-x: clip;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  padding-bottom: 8px;
+}
 /* The cloned post must size to its content: X's article carries
    height:100% of its virtual-list cell, and in the popup that
    resolves against the body height, stretching the thread
@@ -1383,6 +1422,12 @@ ${handle}`.toLowerCase();
 .omx-tp-body > [role="article"],
 .omx-tp-body > article,
 .omx-tp-body > [role="article"] > article {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  /* The clone itself clips horizontally (P2); inner carousel
+     scrollers are descendants and keep paging. */
+  overflow-x: clip;
   height: auto !important;
   min-height: 0 !important;
 }
@@ -1651,8 +1696,12 @@ ${handle}`.toLowerCase();
   opacity: .6;
 }
 .omx-tp-comments-more {
+  /* border-box: width:100% + 14px padding overflowed the body
+     by 28px under content-box and fed the horizontal scrollbar. */
+  box-sizing: border-box;
   display: block;
   width: 100%;
+  max-width: 100%;
   padding: 10px 14px;
   border: 0;
   border-top: 1px solid rgba(128, 128, 128, .18);
@@ -1664,6 +1713,10 @@ ${handle}`.toLowerCase();
   cursor: pointer;
 }
 .omx-tp-comments-more:hover { background: rgba(128, 128, 128, .08); }
+/* display:block above outranks the UA [hidden] rule, so the
+   comments retry button (hidden when there is nothing to retry)
+   stayed visible (P1). */
+.omx-tp-comments-more[hidden] { display: none; }
 .omx-tp-comments-more:disabled { opacity: .5; cursor: default; }
 .omx-tp-foot {
   display: flex;
@@ -1901,7 +1954,28 @@ ${handle}`.toLowerCase();
    sibling it reserved no space in X's transformed cell layout,
    so the next post overlapped it. The cell keeps its place in
    the list, everything except the bar is hidden. */
-.omx-cell-hidden > *:not(.omx-hidden-bar) { display: none !important; }
+/* NOT display:none: with the article display:none, X's virtual
+   list unmounts it entirely (real X phaseAJ3: hidden cell held
+   only the bar), so expanding could never show the post again.
+   Collapse it out of flow but keep the node mounted/alive. */
+.omx-cell-hidden > *:not(.omx-hidden-bar) {
+  position: absolute !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  max-height: 0 !important;
+  overflow: hidden !important;
+}
+.omx-cell-expanded { flex-direction: column !important; }
+.omx-cell-expanded > [data-omx-clone] { width: 100% !important; flex: none !important; }
+.omx-cell-expanded [data-omx-clone],
+.omx-cell-expanded [data-omx-clone] > div,
+.omx-cell-expanded [data-omx-clone] [data-testid="placementTracking"],
+.omx-cell-expanded [data-omx-clone] article {
+  height: auto !important;
+  max-height: none !important;
+}
 .omx-hidden-bar {
   display: block;
   width: 100%;
@@ -3686,9 +3760,51 @@ ${handle}`.toLowerCase();
     if (card.querySelector(".x-engagement-button")) return false;
     const mainText = article.querySelector(POST_TEXT_SELECTOR);
     if (mainText && card.contains(mainText)) return false;
+    const statusIdIn = (href) => href.match(/\/status\/(\d+)(?:\/|$|[?#])/)?.[1] ?? "";
+    const cardStatusIds = [
+      ...card.matches('a[href*="/status/"]') ? [card] : [],
+      ...Array.from(
+        card.querySelectorAll('a[href*="/status/"]')
+      )
+    ].map((a) => statusIdIn(a.getAttribute("href") || a.href)).filter(Boolean);
+    const head = contentRootOf(article).firstElementChild;
+    let ownId = "";
+    let ownScore = 2;
+    for (const a of article.querySelectorAll(
+      'a[href*="/status/"]'
+    )) {
+      if (card.contains(a)) continue;
+      const href = a.getAttribute("href") || a.href;
+      const id = statusIdIn(href);
+      if (!id || /\/analytics(?:\/|$|[?#])/.test(href)) continue;
+      let score = 0;
+      if (head && head.contains(a)) score += 2;
+      if (a.querySelector("time")) score += 2;
+      if (/\/status\/\d+\/?(?:[?#]|$)/.test(href)) score += 1;
+      if (/\/status\/\d+\/(?:photo|video)(?:\/|$)/.test(href)) score -= 3;
+      if (a.closest('[role="link"]')) score -= 2;
+      if (score > ownScore) {
+        ownScore = score;
+        ownId = id;
+      }
+    }
+    if (ownId && cardStatusIds.length > 0 && cardStatusIds.every((id) => id === ownId)) {
+      return false;
+    }
     if (card.querySelector(POST_TEXT_SELECTOR)) return true;
-    if (card.querySelector('a[href*="/status/"] time')) return true;
     const hasMedia = !!card.querySelector("img, video");
+    if (card.querySelector('a[href*="/status/"] time')) {
+      let residual = card.textContent || "";
+      for (const time of card.querySelectorAll("time")) {
+        residual = residual.replace(time.textContent || "", " ");
+      }
+      residual = residual.replace(/[\s\u00b7\u2022|/\\\-\u2013\u2014]+/g, "");
+      const hasAuthorChrome2 = !!card.querySelector(
+        '[data-testid="User-Name"], img[src*="profile_images/"], a[href^="/"]:not([href*="/status/"]):not([href*="/photo/"])'
+      );
+      if (residual || hasMedia || hasAuthorChrome2) return true;
+      return false;
+    }
     const hasAuthorChrome = !!card.querySelector(
       'a[href*="/status/"], a[href^="/"]:not([href*="/status/"]):not([href*="/photo/"]), time'
     );
@@ -3729,13 +3845,21 @@ ${handle}`.toLowerCase();
       } catch {
         path = link.getAttribute("href") || "";
       }
-      if (!/\/status\/\d+/.test(path)) continue;
+      const statusMatch = path.match(/\/status\/\d+(\/.*)?$/);
+      if (!statusMatch) continue;
       if (/\/analytics\/?$/.test(path)) continue;
       if (!isOwnPostNode(article, link)) continue;
       let score = 0;
       if (head && head.contains(link)) score += 2;
       if (link.querySelector("time")) score += 1;
       if (link.closest('[role="link"]')) score -= 2;
+      if (!link.querySelector("time") && link.closest(POST_TEXT_SELECTOR)) {
+        score -= 10;
+      }
+      const suffix = statusMatch[1] || "";
+      if (!suffix || suffix === "/") score += 3;
+      else if (/^\/(?:photo|video)(?:\/|$)/.test(suffix)) score -= 6;
+      else score -= 3;
       if (score > bestScore) {
         bestScore = score;
         best = link;
@@ -4464,12 +4588,155 @@ ${handle}`.toLowerCase();
   var EXPANDED_CELLS = /* @__PURE__ */ new Map();
   function expandedKey(cell, id, reason, detail = "") {
     if (id) return id;
-    const article = cell.querySelector(ARTICLE_SELECTOR) || cell;
+    const stashed = STASHED_CONTENT.get(cell)?.nodes.flatMap((n) => n instanceof Element ? [n, ...Array.from(n.querySelectorAll(ARTICLE_SELECTOR))] : []).find((el) => el.matches(ARTICLE_SELECTOR));
+    const article = cell.querySelector(ARTICLE_SELECTOR) || stashed || cell;
     const text = (articleTextOf(article) || "").slice(0, 80);
     return `noid|${reason}|${detail}|${handleOf2(article)}|${text}`;
   }
   var GROUP_BARS = /* @__PURE__ */ new Map();
   var EXPANDED_GROUPS = /* @__PURE__ */ new Set();
+  var EXPANDED_MARKER_CLASS = "omx-cell-expanded";
+  var CLEARED_HIDING = /* @__PURE__ */ new Map();
+  function hidingScopeElements(cell) {
+    const scope = /* @__PURE__ */ new Set([cell]);
+    for (let p = cell.parentElement; p; p = p.parentElement) {
+      const holdsOtherPost = Array.from(p.querySelectorAll(ARTICLE_SELECTOR)).some(
+        (a) => a !== cell && !cell.contains(a)
+      );
+      if (holdsOtherPost) break;
+      scope.add(p);
+      if (p.tagName === "LI") break;
+    }
+    const articles = cell.matches(ARTICLE_SELECTOR) ? [cell] : Array.from(
+      cell.querySelectorAll(`${ARTICLE_SELECTOR}, article`)
+    );
+    for (const article of articles) {
+      for (let el = article; el; el = el.parentElement) {
+        scope.add(el);
+        if (el === cell) break;
+      }
+    }
+    for (const child of Array.from(cell.children)) {
+      if (child instanceof HTMLElement) scope.add(child);
+    }
+    cell.querySelectorAll(
+      ".omx-cell-hidden, .omx-cell-merged-away, [data-omx-hidden]"
+    ).forEach((el) => scope.add(el));
+    const bar = HIDDEN_BARS.get(cell);
+    if (bar) scope.add(bar);
+    const groupBar = GROUP_BARS.get(cell);
+    if (groupBar) scope.add(groupBar);
+    return Array.from(scope);
+  }
+  function isCollapsedInlineHeight(value) {
+    if (!value.endsWith("px")) return false;
+    const px = parseFloat(value);
+    return Number.isFinite(px) && px <= 64;
+  }
+  function hasStaleHidingOn(cell, el) {
+    return el.classList.contains("omx-cell-hidden") || el.classList.contains("omx-cell-merged-away") || el.classList.contains("omx-bar-merged-away") || el.hasAttribute("hidden") || el !== cell && el.hasAttribute(HIDDEN_ATTR) || el.style.display === "none" || el.style.visibility === "hidden" || el.style.visibility === "collapse" || isCollapsedInlineHeight(el.style.height) || isCollapsedInlineHeight(el.style.maxHeight);
+  }
+  function hasStaleHiding(cell) {
+    return hidingScopeElements(cell).some((el) => hasStaleHidingOn(cell, el));
+  }
+  function inlineProp(el, prop) {
+    return {
+      value: el.style.getPropertyValue(prop),
+      priority: el.style.getPropertyPriority(prop)
+    };
+  }
+  function clearStaleHiding(cell, record = true) {
+    let records = CLEARED_HIDING.get(cell);
+    if (record && !records) {
+      records = [];
+      CLEARED_HIDING.set(cell, records);
+    }
+    for (const el of hidingScopeElements(cell)) {
+      if (!hasStaleHidingOn(cell, el)) continue;
+      if (record && records && !records.some((r) => r.el === el)) {
+        records.push({
+          el,
+          cellHidden: el.classList.contains("omx-cell-hidden"),
+          mergedAway: el.classList.contains("omx-cell-merged-away"),
+          barMergedAway: el.classList.contains("omx-bar-merged-away"),
+          hiddenAttr: el.hasAttribute("hidden"),
+          reasonAttr: el !== cell ? el.getAttribute(HIDDEN_ATTR) : null,
+          display: el.style.display === "none" ? inlineProp(el, "display") : null,
+          visibility: el.style.visibility === "hidden" || el.style.visibility === "collapse" ? inlineProp(el, "visibility") : null,
+          height: isCollapsedInlineHeight(el.style.height) ? inlineProp(el, "height") : null,
+          maxHeight: isCollapsedInlineHeight(el.style.maxHeight) ? inlineProp(el, "max-height") : null
+        });
+      }
+      el.classList.remove(
+        "omx-cell-hidden",
+        "omx-cell-merged-away",
+        "omx-bar-merged-away"
+      );
+      if (el !== cell) el.removeAttribute(HIDDEN_ATTR);
+      el.removeAttribute("hidden");
+      if (el.style.display === "none") el.style.removeProperty("display");
+      if (el.style.visibility === "hidden" || el.style.visibility === "collapse") {
+        el.style.removeProperty("visibility");
+      }
+      if (isCollapsedInlineHeight(el.style.height)) el.style.removeProperty("height");
+      if (isCollapsedInlineHeight(el.style.maxHeight)) {
+        el.style.removeProperty("max-height");
+      }
+    }
+  }
+  function restoreClearedHiding(cell) {
+    const records = CLEARED_HIDING.get(cell);
+    CLEARED_HIDING.delete(cell);
+    if (!records) return;
+    const restoreProp = (el, prop, saved) => {
+      if (saved) el.style.setProperty(prop, saved.value, saved.priority);
+    };
+    for (const r of records) {
+      r.el.classList.toggle("omx-cell-hidden", r.cellHidden);
+      r.el.classList.toggle("omx-cell-merged-away", r.mergedAway);
+      r.el.classList.toggle("omx-bar-merged-away", r.barMergedAway);
+      if (r.hiddenAttr) r.el.setAttribute("hidden", "");
+      if (r.reasonAttr !== null && r.el !== cell) {
+        r.el.setAttribute(HIDDEN_ATTR, r.reasonAttr);
+      }
+      restoreProp(r.el, "display", r.display);
+      restoreProp(r.el, "visibility", r.visibility);
+      restoreProp(r.el, "height", r.height);
+      restoreProp(r.el, "max-height", r.maxHeight);
+    }
+  }
+  function markExpanded(cell) {
+    for (const el of hidingScopeElements(cell)) {
+      if (el === cell || el.contains(cell)) {
+        el.classList.add(EXPANDED_MARKER_CLASS);
+        el.setAttribute("data-omx-expanded", "true");
+      }
+    }
+  }
+  function removeExpandedMarker(cell) {
+    const marked = new Set(hidingScopeElements(cell));
+    cell.querySelectorAll(`.${EXPANDED_MARKER_CLASS}`).forEach((el) => marked.add(el));
+    for (const el of marked) {
+      el.classList.remove(EXPANDED_MARKER_CLASS);
+      el.removeAttribute("data-omx-expanded");
+    }
+  }
+  function isManuallyExpanded(cell, id, reason, detail = "") {
+    const key = expandedKey(cell, id, reason, detail);
+    for (const [el, expanded] of EXPANDED_CELLS) {
+      if (expanded === key && (el === cell || el.contains(cell) || cell.contains(el))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function deleteExpandedEntries(cell) {
+    for (const el of Array.from(EXPANDED_CELLS.keys())) {
+      if (el === cell || el.contains(cell) || cell.contains(el)) {
+        EXPANDED_CELLS.delete(el);
+      }
+    }
+  }
   var REASON_LABEL_KEYS = {
     ad: "filter.reason.ad",
     "adult-spam": "filter.reason.adultSpam",
@@ -4481,6 +4748,48 @@ ${handle}`.toLowerCase();
   };
   var HIDDEN_DETAIL = /* @__PURE__ */ new Map();
   var HIDDEN_REASON = /* @__PURE__ */ new Map();
+  var STASHED_CONTENT = /* @__PURE__ */ new Map();
+  function stashCellContent(cell, key) {
+    const existing = STASHED_CONTENT.get(cell);
+    if (existing && existing.key !== key) STASHED_CONTENT.delete(cell);
+    const hasOriginal = !!existing && existing.key === key && existing.nodes.length > 0;
+    const nodes = Array.from(cell.childNodes).filter(
+      (n) => !(n instanceof HTMLElement && (n.classList.contains("omx-hidden-bar") || // Expanded clones are disposable copies ONLY while the
+      // original stash survives; after an unhide the clone is
+      // the only copy left and must be stashed on re-hide.
+      hasOriginal && n.dataset.omxClone))
+    );
+    if (hasOriginal) {
+      for (const n of Array.from(cell.childNodes)) {
+        if (n instanceof HTMLElement && n.dataset.omxClone) n.remove();
+      }
+    }
+    if (nodes.length === 0) return;
+    for (const n of nodes) n.remove();
+    const prev = STASHED_CONTENT.get(cell);
+    const merged = prev && prev.key === key ? [...prev.nodes, ...nodes.filter((n) => !prev.nodes.includes(n))] : nodes;
+    STASHED_CONTENT.set(cell, { key, nodes: merged });
+  }
+  function restoreCellContent(cell) {
+    const stash = STASHED_CONTENT.get(cell);
+    if (!stash) return;
+    const bar = HIDDEN_BARS.get(cell);
+    const anchor = bar && bar.parentNode === cell ? bar.nextSibling : null;
+    for (const n of Array.from(cell.childNodes)) {
+      if (n instanceof HTMLElement && n.dataset.omxClone) n.remove();
+    }
+    for (const n of stash.nodes) {
+      const clone = n.cloneNode(true);
+      if (clone instanceof HTMLElement) {
+        clone.dataset.omxClone = "1";
+        clone.querySelectorAll('[data-testid="placementTracking"]').forEach((el) => el.removeAttribute("data-testid"));
+        if (clone.matches('[data-testid="placementTracking"]')) {
+          clone.removeAttribute("data-testid");
+        }
+      }
+      cell.insertBefore(clone, anchor);
+    }
+  }
   function barLabel(reason, expanded, detail = "") {
     const base = t(REASON_LABEL_KEYS[reason] || "filter.reason.other");
     const label = detail ? `${base}（${detail}）` : base;
@@ -4497,15 +4806,22 @@ ${handle}`.toLowerCase();
         event.stopPropagation();
         const cellId = HIDDEN_CELLS.get(cell) ?? id;
         const cellReason = HIDDEN_REASON.get(cell) || cell.getAttribute(HIDDEN_ATTR) || reason;
-        const key = expandedKey(cell, cellId, cellReason, HIDDEN_DETAIL.get(cell) || "");
-        if (EXPANDED_CELLS.get(cell) === key && !cell.classList.contains("omx-cell-hidden")) {
-          EXPANDED_CELLS.delete(cell);
+        const detail2 = HIDDEN_DETAIL.get(cell) || "";
+        const key = expandedKey(cell, cellId, cellReason, detail2);
+        if (isManuallyExpanded(cell, cellId, cellReason, detail2) && !cell.classList.contains("omx-cell-hidden")) {
+          deleteExpandedEntries(cell);
+          removeExpandedMarker(cell);
+          restoreClearedHiding(cell);
           cell.classList.add("omx-cell-hidden");
-          bar.textContent = barLabel(cellReason, false, HIDDEN_DETAIL.get(cell) || "");
+          stashCellContent(cell, key);
+          bar.textContent = barLabel(cellReason, false, detail2);
         } else {
+          deleteExpandedEntries(cell);
           EXPANDED_CELLS.set(cell, key);
-          cell.classList.remove("omx-cell-hidden");
-          bar.textContent = barLabel(cellReason, true, HIDDEN_DETAIL.get(cell) || "");
+          clearStaleHiding(cell);
+          markExpanded(cell);
+          restoreCellContent(cell);
+          bar.textContent = barLabel(cellReason, true, detail2);
         }
         scheduleRegroup();
       });
@@ -4513,7 +4829,7 @@ ${handle}`.toLowerCase();
     }
     if (detail) HIDDEN_DETAIL.set(cell, detail);
     else HIDDEN_DETAIL.delete(cell);
-    const expanded = EXPANDED_CELLS.get(cell) === expandedKey(cell, id, reason, detail);
+    const expanded = isManuallyExpanded(cell, id, reason, detail);
     const label = barLabel(reason, expanded, detail);
     if (bar.textContent !== label) bar.textContent = label;
     if (bar.parentNode !== cell) {
@@ -4532,21 +4848,31 @@ ${handle}`.toLowerCase();
       GROUP_BARS.delete(cell);
     }
     cell.classList.remove("omx-cell-merged-away");
-    EXPANDED_CELLS.delete(cell);
-    EXPANDED_GROUPS.delete(cell);
+    deleteExpandedEntries(cell);
+    for (const el of Array.from(CLEARED_HIDING.keys())) {
+      if (el === cell || el.contains(cell) || cell.contains(el)) {
+        CLEARED_HIDING.delete(el);
+      }
+    }
+    for (const el of Array.from(EXPANDED_GROUPS)) {
+      if (el === cell || el.contains(cell) || cell.contains(el)) {
+        EXPANDED_GROUPS.delete(el);
+      }
+    }
+    removeExpandedMarker(cell);
     HIDDEN_DETAIL.delete(cell);
     HIDDEN_REASON.delete(cell);
   }
-  function isExpandedCell(cell) {
+  function isExpandedCell(cell, ignoreStaleClass = false) {
     const id = HIDDEN_CELLS.get(cell);
     if (id === void 0) return false;
-    const key = expandedKey(
+    const expanded = isManuallyExpanded(
       cell,
       id,
       HIDDEN_REASON.get(cell) || "",
       HIDDEN_DETAIL.get(cell) || ""
     );
-    return EXPANDED_CELLS.get(cell) === key && !cell.classList.contains("omx-cell-hidden");
+    return expanded && (ignoreStaleClass || !cell.classList.contains("omx-cell-hidden"));
   }
   function areAdjacent(a, b) {
     if (a.parentElement !== b.parentElement || !a.parentElement) return false;
@@ -4559,7 +4885,7 @@ ${handle}`.toLowerCase();
     return node === b;
   }
   function hiddenGroups() {
-    const cells = Array.from(HIDDEN_CELLS.keys()).filter((cell) => cell.isConnected && !isExpandedCell(cell)).sort((a, b) => {
+    const cells = Array.from(HIDDEN_CELLS.keys()).filter((cell) => cell.isConnected && !isExpandedCell(cell, true)).sort((a, b) => {
       const pos = a.compareDocumentPosition(b);
       if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
       if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
@@ -4665,15 +4991,23 @@ ${handle}`.toLowerCase();
   function hideCell(cell, reason, id = "", detail = "") {
     const prev = HIDDEN_CELLS.get(cell);
     const prevReason = HIDDEN_REASON.get(cell);
-    const expanded = EXPANDED_CELLS.get(cell) === expandedKey(cell, id, reason, detail);
-    if (prev !== void 0 && prev === id && prevReason === reason && (HIDDEN_DETAIL.get(cell) || "") === detail && cell.getAttribute(HIDDEN_ATTR) === reason && (expanded || cell.classList.contains("omx-cell-hidden")) && HIDDEN_BARS.get(cell)?.parentNode === cell) return;
+    const expanded = isManuallyExpanded(cell, id, reason, detail);
+    if (prev !== void 0 && prev === id && prevReason === reason && (HIDDEN_DETAIL.get(cell) || "") === detail && cell.getAttribute(HIDDEN_ATTR) === reason && (expanded ? !hasStaleHiding(cell) && cell.classList.contains(EXPANDED_MARKER_CLASS) : cell.classList.contains("omx-cell-hidden")) && HIDDEN_BARS.get(cell)?.parentNode === cell) return;
     HIDDEN_CELLS.set(cell, id);
     HIDDEN_REASON.set(cell, reason);
     cell.setAttribute(HIDDEN_ATTR, reason);
-    cell.style.removeProperty("display");
-    if (!expanded) cell.classList.add("omx-cell-hidden");
-    else cell.classList.remove("omx-cell-hidden");
+    if (expanded) {
+      EXPANDED_CELLS.set(cell, expandedKey(cell, id, reason, detail));
+      clearStaleHiding(cell);
+      markExpanded(cell);
+    } else {
+      removeExpandedMarker(cell);
+      cell.style.removeProperty("display");
+      cell.classList.add("omx-cell-hidden");
+    }
     ensureBar(cell, reason, id, detail);
+    if (expanded) restoreCellContent(cell);
+    else stashCellContent(cell, expandedKey(cell, id, reason, detail));
     if (prev === void 0 || prev !== id) {
       hiddenStats[reason] = (hiddenStats[reason] || 0) + 1;
     } else if (prevReason && prevReason !== reason) {
@@ -4683,12 +5017,43 @@ ${handle}`.toLowerCase();
     scheduleRegroup();
   }
   function unhideCell(cell) {
-    if (!HIDDEN_CELLS.has(cell)) return;
-    HIDDEN_CELLS.delete(cell);
+    let ancestorMarked = false;
+    for (let p = cell.parentElement; p; p = p.parentElement) {
+      if (p.classList.contains("omx-cell-hidden") || p.classList.contains(EXPANDED_MARKER_CLASS)) {
+        ancestorMarked = true;
+      }
+      if (p.tagName === "LI") break;
+    }
+    if (!HIDDEN_CELLS.has(cell) && !ancestorMarked && !cell.classList.contains("omx-cell-hidden") && !cell.classList.contains(EXPANDED_MARKER_CLASS) && !cell.querySelector(
+      `.omx-cell-hidden, .omx-cell-merged-away, [data-omx-hidden], .${EXPANDED_MARKER_CLASS}`
+    )) {
+      return;
+    }
+    const related = Array.from(HIDDEN_CELLS.keys()).filter(
+      (el) => el === cell || el.contains(cell) || cell.contains(el)
+    );
+    const scope = hidingScopeElements(cell);
+    const hasMarker = scope.some((el) => el.classList.contains(EXPANDED_MARKER_CLASS));
+    if (related.length === 0 && !hasMarker && !hasStaleHiding(cell)) return;
+    for (const el of related) {
+      HIDDEN_CELLS.delete(el);
+      el.removeAttribute(HIDDEN_ATTR);
+    }
     cell.removeAttribute(HIDDEN_ATTR);
-    cell.classList.remove("omx-cell-hidden");
-    cell.style.removeProperty("display");
-    removeBar(cell);
+    clearStaleHiding(cell, false);
+    for (const el of related) {
+      if (el !== cell) clearStaleHiding(el, false);
+    }
+    restoreCellContent(cell);
+    STASHED_CONTENT.delete(cell);
+    for (const el of related) {
+      restoreCellContent(el);
+      STASHED_CONTENT.delete(el);
+    }
+    removeExpandedMarker(cell);
+    for (const el of related) removeExpandedMarker(el);
+    for (const el of related) removeBar(el);
+    if (!related.includes(cell)) removeBar(cell);
     scheduleRegroup();
   }
   function tweetIdOf2(article) {
@@ -4832,17 +5197,24 @@ ${handle}`.toLowerCase();
       if (article.querySelector(ARTICLE_SELECTOR) && tweetIdOf2(article) === "" && Array.from(article.querySelectorAll(ARTICLE_SELECTOR)).some(
         (inner) => tweetIdOf2(inner) !== "" && isThreadNested(inner)
       )) continue;
+      if (ancestorArticles(article).some((a) => tweetIdOf2(a) !== "")) continue;
       const cell = cellForArticle(article);
       if (!cell) continue;
       if (isFilterExcludedContext(article)) {
-        if (HIDDEN_CELLS.has(cell)) unhideCell(cell);
+        unhideCell(cell);
         continue;
       }
       const verdict = shouldHide(article);
       if (verdict) {
         const { reason, detail } = splitVerdict(verdict);
         hideCell(cell, reason, tweetIdOf2(article), detail);
-      } else if (HIDDEN_CELLS.has(cell)) {
+      } else {
+        const hiddenId = HIDDEN_CELLS.get(cell);
+        if (hiddenId !== void 0 && tweetIdOf2(article) !== "" && hiddenId !== tweetIdOf2(article) && article !== cell && cell.contains(article) && STASHED_CONTENT.has(cell) && !STASHED_CONTENT.get(cell).nodes.some(
+          (n) => n instanceof Element && (n === article || n.contains(article))
+        )) {
+          STASHED_CONTENT.delete(cell);
+        }
         unhideCell(cell);
       }
     }
@@ -4856,6 +5228,24 @@ ${handle}`.toLowerCase();
   }
   function scanAll() {
     scanArticles(filterableArticles());
+    for (const [cell, stash] of Array.from(STASHED_CONTENT)) {
+      if (!cell.isConnected || !HIDDEN_CELLS.has(cell)) continue;
+      const article = stash.nodes.flatMap((n) => n instanceof Element ? [n, ...Array.from(n.querySelectorAll(ARTICLE_SELECTOR))] : []).find((el) => el.matches(ARTICLE_SELECTOR));
+      if (!article) continue;
+      const verdict = shouldHide(article);
+      if (!verdict) unhideCell(cell);
+      else {
+        const { reason, detail } = splitVerdict(verdict);
+        hideCell(cell, reason, tweetIdOf2(article), detail);
+      }
+    }
+    for (const id of NETWORK_META.keys()) {
+      const verdict = syncFilteredId(id);
+      if (verdict) {
+        const { reason, detail } = splitVerdict(verdict);
+        hideById(id, reason, detail);
+      }
+    }
   }
   function filterActive() {
     const s = getSettings();
@@ -4887,14 +5277,36 @@ ${handle}`.toLowerCase();
     if (observer) observer.disconnect();
     observer = new MutationObserver((mutations) => {
       for (const cell of HIDDEN_CELLS.keys()) {
-        if (!cell.isConnected || isExpandedCell(cell)) continue;
+        if (!cell.isConnected) continue;
         const article = cell.matches(ARTICLE_SELECTOR) ? cell : cell.querySelector(ARTICLE_SELECTOR);
+        if (cell.classList.contains(EXPANDED_MARKER_CLASS) && !article && STASHED_CONTENT.has(cell)) {
+          restoreCellContent(cell);
+          continue;
+        }
+        if (isExpandedCell(cell)) {
+          if (!article && STASHED_CONTENT.has(cell)) {
+            restoreCellContent(cell);
+          } else if (article && hasStaleHiding(cell)) {
+            dirty.add(article);
+            flush2();
+          }
+          continue;
+        }
         if (article && isFilterExcludedContext(article)) {
           dirty.add(article);
           flush2();
           continue;
         }
         if (cell.classList.contains("omx-cell-hidden") && cell.getAttribute(HIDDEN_ATTR) === HIDDEN_REASON.get(cell) && HIDDEN_BARS.get(cell)?.parentNode === cell) continue;
+        if (!article && STASHED_CONTENT.has(cell)) {
+          hideCell(
+            cell,
+            HIDDEN_REASON.get(cell) || "ad",
+            HIDDEN_CELLS.get(cell) || "",
+            HIDDEN_DETAIL.get(cell) || ""
+          );
+          continue;
+        }
         if (article) {
           dirty.add(article);
           flush2();
@@ -5233,6 +5645,7 @@ ${handle}`.toLowerCase();
   function itemElement(post, refresh) {
     const item = document.createElement("div");
     item.className = "omx-item";
+    item.dataset.postId = post.id;
     item.innerHTML = `
     <div class="omx-item-main">
       <div class="omx-item-head">
@@ -5404,13 +5817,78 @@ ${handle}`.toLowerCase();
     let cachedAll = null;
     let visibleCount = POSTS_PAGE_SIZE;
     let refreshSeq = 0;
+    function scrollContainer() {
+      for (let el = wrap.parentElement; el; el = el.parentElement) {
+        if (el.classList.contains("omx-body")) return el;
+        const overflowY = getComputedStyle(el).overflowY;
+        if (overflowY === "auto" || overflowY === "scroll") return el;
+      }
+      return null;
+    }
+    function captureView() {
+      const scroller = scrollContainer();
+      const active = document.activeElement;
+      const inList = active instanceof HTMLElement && list.contains(active);
+      const item = inList ? active.closest(".omx-item") : null;
+      const items = Array.from(list.querySelectorAll(".omx-item"));
+      return {
+        scroller,
+        scrollTop: scroller?.scrollTop ?? 0,
+        scrollLeft: scroller?.scrollLeft ?? 0,
+        postId: item?.dataset.postId ?? null,
+        act: inList ? active.dataset.act ?? null : null,
+        itemIndex: item ? items.indexOf(item) : -1,
+        itemCount: items.length,
+        loadMore: inList && active.classList.contains("omx-load-more")
+      };
+    }
+    function restoreView(view) {
+      if (!view) {
+        const scroller = scrollContainer();
+        if (scroller) scroller.scrollTop = 0;
+        return;
+      }
+      const items = Array.from(list.querySelectorAll(".omx-item"));
+      const actionButton = (item) => item?.querySelector(
+        view.act ? `[data-act="${view.act}"]` : ".omx-icon-btn"
+      ) ?? null;
+      let target = null;
+      if (view.postId) {
+        target = actionButton(
+          items.find((item) => item.dataset.postId === view.postId)
+        );
+      }
+      if (!target && view.itemIndex >= 0 && items.length > 0) {
+        target = actionButton(
+          items[Math.min(view.itemIndex, items.length - 1)]
+        );
+      }
+      if (!target && view.loadMore) {
+        target = list.querySelector(".omx-load-more") ?? // No more pages: land on the first newly revealed item.
+        actionButton(items[view.itemCount]);
+      }
+      if (!target && (view.postId || view.loadMore)) {
+        target = list.querySelector(".omx-load-more") ?? (toolbar.style.display !== "none" ? search : null) ?? list;
+        if (target === list) list.tabIndex = -1;
+      }
+      if (target && document.activeElement !== target) {
+        target.focus({ preventScroll: true });
+      }
+      if (view.scroller) {
+        view.scroller.scrollTop = view.scrollTop;
+        view.scroller.scrollLeft = view.scrollLeft;
+      }
+    }
     async function refresh(resetPage = false) {
       if (resetPage) visibleCount = POSTS_PAGE_SIZE;
       const seq = ++refreshSeq;
-      list.innerHTML = "";
+      let preserved = null;
+      let captured = false;
       try {
         if (!cachedAll) cachedAll = await getAllPosts();
         if (seq !== refreshSeq) return;
+        preserved = resetPage ? null : captureView();
+        captured = true;
         list.innerHTML = "";
         const shown = sortPosts(cachedAll.filter(matches));
         const page = shown.slice(0, visibleCount);
@@ -5425,6 +5903,7 @@ ${handle}`.toLowerCase();
           empty.querySelector(".omx-empty-title").textContent = t("posts.emptyTitle");
           empty.querySelector(".omx-empty-desc").textContent = t("posts.empty");
           list.appendChild(empty);
+          restoreView(preserved);
           return;
         }
         for (const post of page) {
@@ -5446,6 +5925,7 @@ ${handle}`.toLowerCase();
           });
           list.appendChild(more);
         }
+        restoreView(preserved);
       } catch (err2) {
         console.error("[Oh My X] failed to load posts", err2);
         count.textContent = "";
@@ -5453,6 +5933,7 @@ ${handle}`.toLowerCase();
         empty.className = "omx-empty";
         empty.textContent = "本地数据库不可用，记录功能已暂停。";
         list.appendChild(empty);
+        if (captured) restoreView(preserved);
       }
     }
     search.addEventListener("input", () => {
@@ -6865,8 +7346,56 @@ ${handle}`.toLowerCase();
       },
       true
     );
+    const TEXT_INPUT_TYPES = /* @__PURE__ */ new Set([
+      "text",
+      "search",
+      "url",
+      "email",
+      "password",
+      "number",
+      "tel",
+      ""
+    ]);
+    const textFieldOf = (node) => {
+      if (!(node instanceof HTMLElement) || !root?.contains(node)) return null;
+      if (node instanceof HTMLTextAreaElement) return node;
+      if (node instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(node.type)) {
+        return node;
+      }
+      if (node.isContentEditable) return node;
+      return null;
+    };
+    const fieldFocusValues = /* @__PURE__ */ new WeakMap();
+    document.addEventListener("focusin", (event) => {
+      const field = textFieldOf(event.target);
+      if (!field) return;
+      fieldFocusValues.set(
+        field,
+        field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? field.value : field.textContent || ""
+      );
+    });
     document.addEventListener("keydown", (event) => {
       if (!open || event.key !== "Escape") return;
+      if (event.isComposing) return;
+      const field = textFieldOf(event.target) ?? textFieldOf(document.activeElement);
+      if (field) {
+        event.preventDefault();
+        event.stopPropagation();
+        const focusValue = fieldFocusValues.get(field);
+        if (focusValue !== void 0) {
+          if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+            if (field.value !== focusValue) {
+              field.value = focusValue;
+              field.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+          } else if ((field.textContent || "") !== focusValue) {
+            field.textContent = focusValue;
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        }
+        field.blur();
+        return;
+      }
       const inPanel = event.target instanceof Node && root?.contains(event.target);
       if (!inPanel && document.querySelector(".omx-tweet-popup:not([hidden]), .omx-lightbox:not([hidden])")) return;
       togglePanel(false);
@@ -11276,8 +11805,10 @@ ${handle}`.toLowerCase();
   var ty = 0;
   var drag = null;
   var restoreFocusTo = null;
+  var closeBtn = null;
   var prevBtn = null;
   var nextBtn = null;
+  var preloaded = /* @__PURE__ */ new Set();
   var counterEl = null;
   var lastWheelStep = 0;
   var suppressClickUntil = 0;
@@ -11294,6 +11825,15 @@ ${handle}`.toLowerCase();
     if (counterEl) {
       counterEl.hidden = !multi;
       counterEl.textContent = `${index + 1} / ${urls.length}`;
+    }
+    if (multi) {
+      const n = urls.length;
+      for (const neighbour of [urls[(index + 1) % n], urls[(index - 1 + n) % n]]) {
+        if (neighbour === urls[index] || preloaded.has(neighbour)) continue;
+        preloaded.add(neighbour);
+        const warm = new Image();
+        warm.src = neighbour;
+      }
     }
   }
   function reset() {
@@ -11326,6 +11866,18 @@ ${handle}`.toLowerCase();
     hint.className = "omx-lb-hint";
     hint.textContent = "滚轮缩放 · 横滚/←/→ 切换 · 拖拽平移 · R 旋转 · Esc 关闭";
     overlay.appendChild(hint);
+    closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "omx-lb-close";
+    closeBtn.setAttribute("aria-label", "关闭");
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    });
+    closeBtn.addEventListener("pointerdown", (event) => event.stopPropagation());
+    overlay.appendChild(closeBtn);
     const makeNav = (cls, label, glyph, delta) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -11426,7 +11978,7 @@ ${handle}`.toLowerCase();
           close();
         } else if (event.key === "Tab") {
           intercept();
-          const focusables = [prevBtn, nextBtn].filter(
+          const focusables = [closeBtn, prevBtn, nextBtn].filter(
             (b) => !!b && !b.hidden
           );
           const order = [overlay, ...focusables];
@@ -11462,6 +12014,7 @@ ${handle}`.toLowerCase();
       },
       true
     );
+    window.addEventListener("popstate", () => close());
     document.body.appendChild(overlay);
   }
   function open2(list, start2) {
@@ -12512,6 +13065,14 @@ ${handle}`.toLowerCase();
       pendingTimer = null;
     }
   }
+  function canonicalStatusUrl(id, handle) {
+    if (!id) return "https://x.com/home";
+    const clean = (handle || "").replace(/^@/, "");
+    return /^[A-Za-z0-9_]+$/.test(clean) && clean !== "i" ? `https://x.com/${clean}/status/${id}` : `https://x.com/i/status/${id}`;
+  }
+  function canonicalStatusUrlOf(article) {
+    return canonicalStatusUrl(tweetIdOf(article), handleOf2(article));
+  }
   var savedScrollLock = null;
   function lockBackgroundScroll() {
     if (savedScrollLock || !document.body) return;
@@ -12548,6 +13109,28 @@ ${handle}`.toLowerCase();
     if (!(target instanceof Element)) return false;
     if (tpModal?.contains(target)) return false;
     return !!target.closest('#omx-root, [role="dialog"]');
+  }
+  function nativeOverlayOpen() {
+    const candidates = document.querySelectorAll(
+      '[role="menu"], [role="dialog"], [role="listbox"], [data-testid="Dropdown"], [data-testid="mask"]'
+    );
+    for (const el of candidates) {
+      if (el.closest(
+        ".omx-tweet-popup, #omx-root, .omx-lightbox, .omx-inline-menu"
+      )) {
+        continue;
+      }
+      if (el.closest(ARTICLE_SELECTOR)) continue;
+      if (el.hidden) continue;
+      if (el.getAttribute("aria-hidden") === "true") continue;
+      try {
+        const cs = getComputedStyle(el);
+        if (cs.display === "none" || cs.visibility === "hidden") continue;
+      } catch {
+      }
+      return true;
+    }
+    return false;
   }
   function isNativeKeyTarget(target) {
     if (!(target instanceof Element)) return false;
@@ -12648,6 +13231,42 @@ ${handle}`.toLowerCase();
         event.stopImmediatePropagation();
         return;
       }
+      if ((event.key === "f" || event.key === "F" || event.key === "m" || event.key === "M") && !isAbovePopupSurface(event.target) && tpBody) {
+        const videos = Array.from(
+          tpBody.querySelectorAll("video")
+        );
+        const targetVideo = event.target instanceof Element ? event.target.closest("video") : null;
+        const video = (targetVideo && tpBody.contains(targetVideo) ? targetVideo : null) || videos.find((v) => !v.paused && !v.ended) || videos.find((v) => v.src || v.querySelector("source[src]")) || videos[0];
+        if (video) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          if (event.key === "m" || event.key === "M") {
+            video.muted = !video.muted;
+            if (!video.muted && video.volume === 0) video.volume = 1;
+          } else if (document.fullscreenElement) {
+            try {
+              const exited = document.exitFullscreen();
+              exited?.catch?.(() => {
+              });
+            } catch {
+            }
+          } else {
+            try {
+              const entered = video.requestFullscreen?.();
+              if (entered && typeof entered.catch === "function") {
+                entered.catch(() => {
+                });
+              } else if (!video.requestFullscreen) {
+                const webkit = video.webkitEnterFullscreen;
+                webkit?.call(video);
+              }
+            } catch {
+            }
+          }
+          return;
+        }
+      }
       if (isNativeKeyTarget(event.target) && (POPUP_SCROLL_KEYS.has(event.key) || event.key === "Enter")) {
         event.stopPropagation();
         event.stopImmediatePropagation();
@@ -12714,14 +13333,14 @@ ${handle}`.toLowerCase();
     tpTitle = document.createElement("div");
     tpTitle.className = "omx-tp-title";
     tpTitle.id = "omx-tp-title";
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "omx-tp-close";
-    closeBtn.textContent = "×";
-    closeBtn.setAttribute("aria-label", t("settings.popup.close"));
-    closeBtn.addEventListener("click", () => closeTweetPopup());
-    tpCloseBtn = closeBtn;
-    head.append(tpTitle, closeBtn);
+    const closeBtn2 = document.createElement("button");
+    closeBtn2.type = "button";
+    closeBtn2.className = "omx-tp-close";
+    closeBtn2.textContent = "×";
+    closeBtn2.setAttribute("aria-label", t("settings.popup.close"));
+    closeBtn2.addEventListener("click", () => closeTweetPopup());
+    tpCloseBtn = closeBtn2;
+    head.append(tpTitle, closeBtn2);
     tpBody = document.createElement("div");
     tpBody.className = "omx-tp-body";
     tpBody.style.overscrollBehavior = "contain";
@@ -12732,13 +13351,13 @@ ${handle}`.toLowerCase();
     tpOpenBtn.textContent = t("settings.popup.openOriginal");
     tpOpenBtn.target = "_blank";
     tpOpenBtn.rel = "noopener";
-    const closeBtn2 = document.createElement("button");
-    closeBtn2.type = "button";
-    closeBtn2.className = "omx-tp-open";
-    closeBtn2.dataset.variant = "ghost";
-    closeBtn2.textContent = t("settings.popup.close");
-    closeBtn2.addEventListener("click", () => closeTweetPopup());
-    foot.append(tpOpenBtn, closeBtn2);
+    const closeBtn22 = document.createElement("button");
+    closeBtn22.type = "button";
+    closeBtn22.className = "omx-tp-open";
+    closeBtn22.dataset.variant = "ghost";
+    closeBtn22.textContent = t("settings.popup.close");
+    closeBtn22.addEventListener("click", () => closeTweetPopup());
+    foot.append(tpOpenBtn, closeBtn22);
     tpModal.append(head, tpBody, foot);
     tpOverlay.appendChild(tpModal);
     tpOverlay.addEventListener("click", (event) => {
@@ -12958,9 +13577,7 @@ ${handle}`.toLowerCase();
     if (!tpOverlay || !tpBody || !tpTitle || !tpOpenBtn) return;
     clearPendingTimer();
     const id = tweetIdOf(article);
-    const handle = handleOf2(article);
-    const link = statusLinkOf(article);
-    const statusUrl = link?.href || (id ? `https://x.com/${handle}/status/${id}` : "https://x.com/home");
+    const statusUrl = canonicalStatusUrl(id, handleOf2(article));
     const ctx = {
       gen: ++openGen,
       article,
@@ -14092,6 +14709,13 @@ ${handle}`.toLowerCase();
     return counterpartAmong(cloneEl, candidates ?? scopeButtons(originalRoot));
   }
   function scrollOriginalIntoView(orig) {
+    try {
+      const rect = orig.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight && rect.right <= window.innerWidth) {
+        return;
+      }
+    } catch {
+    }
     unlockBackgroundScroll();
     try {
       orig.scrollIntoView({ block: "center", inline: "nearest", behavior: "auto" });
@@ -14139,14 +14763,88 @@ ${handle}`.toLowerCase();
       cloneBtn.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
     }, 450);
   }
+  function captureClonePlayback(clone) {
+    const videos = Array.from(
+      clone.querySelectorAll("video")
+    ).map((video, index2) => ({
+      index: index2,
+      posterKey: video.dataset.omxPosterKey || "",
+      currentTime: Number.isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : 0,
+      playing: !video.paused && !video.ended,
+      muted: video.muted,
+      playbackRate: video.playbackRate || 1
+    }));
+    const scrollers = [];
+    Array.from(clone.querySelectorAll("*")).forEach((el, index2) => {
+      if (el.scrollLeft > 0) {
+        scrollers.push({ index: index2, tag: el.tagName, scrollLeft: el.scrollLeft });
+      }
+    });
+    return { videos, scrollers };
+  }
+  function restoreClonePlayback(fresh, state) {
+    const freshVideos = Array.from(
+      fresh.querySelectorAll("video")
+    );
+    for (const saved of state.videos) {
+      if (!saved.currentTime && !saved.playing) continue;
+      const video = (saved.posterKey ? freshVideos.find(
+        (v) => v.dataset.omxPosterKey === saved.posterKey
+      ) : void 0) || freshVideos[saved.index];
+      if (!video) continue;
+      video.muted = saved.muted;
+      try {
+        video.playbackRate = saved.playbackRate;
+      } catch {
+      }
+      const apply2 = () => {
+        if (!video.isConnected) return;
+        if (saved.currentTime > 0) {
+          try {
+            if (Math.abs(video.currentTime - saved.currentTime) > 0.25) {
+              video.currentTime = saved.currentTime;
+            }
+          } catch {
+          }
+        }
+        if (saved.playing && video.paused) playCloneVideo(video);
+      };
+      if (video.readyState >= 1) apply2();
+      else {
+        video.addEventListener("loadedmetadata", apply2, { once: true });
+        apply2();
+      }
+    }
+    if (state.scrollers.length > 0) {
+      const freshEls = Array.from(fresh.querySelectorAll("*"));
+      const applyScrollers = () => {
+        for (const saved of state.scrollers) {
+          const el = freshEls[saved.index];
+          if (el && el.tagName === saved.tag && el.isConnected) {
+            el.scrollLeft = saved.scrollLeft;
+            el.dataset.omxCarouselTarget = String(
+              Math.round(saved.scrollLeft)
+            );
+          }
+        }
+      };
+      applyScrollers();
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(applyScrollers);
+      }
+      window.setTimeout(applyScrollers, 60);
+    }
+  }
   function reclone(ctx) {
     if (!tpBody || !isCurrent(ctx) || !ctx.clone) return;
     if (!originalAlive(ctx)) return;
     const scrollTop = tpBody.scrollTop;
+    const playback = captureClonePlayback(ctx.clone);
     const fresh = cloneArticleIntoPopup(ctx, tpBody, ctx.clone);
     ctx.clone = fresh;
     if (ctx.quotedPermalink) updatePendingCardUrls(fresh, ctx.quotedPermalink);
     applyFocalContent(fresh, ctx.focalText, ctx.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities);
+    restoreClonePlayback(fresh, playback);
     tpBody.scrollTop = scrollTop;
   }
   function watchOriginalThenReclone(ctx, signature, timeoutMs = 6e3) {
@@ -14528,8 +15226,7 @@ ${handle}`.toLowerCase();
       if (marked) return marked;
       const id = tweetIdOf(el);
       if (id && id !== ctx.id) {
-        const link = statusLinkOf(el);
-        return link?.href || `https://x.com/i/status/${id}`;
+        return canonicalStatusUrl(id, handleOf2(el));
       }
       return ctx.quotedPermalink;
     };
@@ -14897,7 +15594,7 @@ ${handle}`.toLowerCase();
   }
   function statusUrlFromString(value, mainId) {
     const match = value.match(
-      /(?:https?:\/\/(?:www\.)?(?:x|twitter)\.com)?\/([A-Za-z0-9_]+)\/status\/(\d+)(?:[/?#]|$)/
+      /(?:https?:\/\/(?:www\.)?(?:x|twitter)\.com)?\/([A-Za-z0-9_]+)\/status\/(\d+)(?:\/(?:photo|video)\/\d+)?(?:[/?#]|$)/
     );
     if (!match || match[2] === mainId) return null;
     if (value.includes(`/status/${match[2]}/analytics`)) return null;
@@ -15159,6 +15856,7 @@ ${handle}`.toLowerCase();
       ctx.restoreFocus.focus({ preventScroll: true });
     }
   }
+  var popupPopstateInstalled = false;
   function startTweetPopup() {
     installPopupKeydown();
     let pendingArticle = null;
@@ -15174,6 +15872,16 @@ ${handle}`.toLowerCase();
         closeTweetPopup();
       }
     });
+    if (!popupPopstateInstalled) {
+      popupPopstateInstalled = true;
+      window.addEventListener("popstate", () => {
+        if (pendingTimer === null && (!tpOverlay || tpOverlay.hidden)) {
+          return;
+        }
+        cancelPendingOpen();
+        closeTweetPopup(false);
+      });
+    }
     document.addEventListener(
       "dblclick",
       () => {
@@ -15205,6 +15913,10 @@ ${handle}`.toLowerCase();
         const target = event.target;
         if (!(target instanceof Element)) return;
         if (target.closest(".omx-tweet-popup")) return;
+        if (nativeOverlayOpen()) {
+          cancelPendingOpen();
+          return;
+        }
         if (isVideoTarget(target)) return;
         const article = target.closest(ARTICLE_SELECTOR);
         if (!article) return;
@@ -15266,8 +15978,9 @@ ${handle}`.toLowerCase();
         if (event.metaKey || event.ctrlKey) {
           cancelPendingOpen();
           const id = tweetIdOf(article);
-          const url = statusLinkOf(article)?.href || (id ? `https://x.com/${handleOf2(article)}/status/${id}` : null);
-          if (url) window.open(url, "_blank", "noopener");
+          if (id) {
+            window.open(canonicalStatusUrlOf(article), "_blank", "noopener");
+          }
           return;
         }
         if (event.detail >= 2) {

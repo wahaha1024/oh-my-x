@@ -379,8 +379,11 @@ export function mountOverlay(): void {
   );
   document.addEventListener('keydown', (event) => {
     if (!open || event.key !== 'Escape') return;
-    // Esc belongs to the tweet popup / lightbox when either is open.
-    if (document.querySelector('.omx-tweet-popup:not([hidden]), .omx-lightbox:not([hidden])')) return;
+    // Esc belongs to the tweet popup / lightbox when either is
+    // open — unless focus is inside the panel itself, which sits
+    // above the popup and closes first.
+    const inPanel = event.target instanceof Node && root?.contains(event.target);
+    if (!inPanel && document.querySelector('.omx-tweet-popup:not([hidden]), .omx-lightbox:not([hidden])')) return;
     togglePanel(false);
   });
 

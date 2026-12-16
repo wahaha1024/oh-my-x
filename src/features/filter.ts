@@ -6,6 +6,7 @@ import {
   articleTextOf,
   engagementFromLabel,
   handleOf as domHandleOf,
+  quotedRegionsOf,
   tweetIdOf as domTweetIdOf,
 } from '../core/dom';
 import {
@@ -246,12 +247,34 @@ function isRetweet(article: Element): boolean {
   return false;
 }
 
+const TRANSLATION_CHROME_RE =
+  /^(显示原文|顯示原文|Show original|显示翻译|顯示翻譯|Show translation|翻译自|翻譯自|Translated from)/;
+const COMMUNITY_NOTE_RE =
+  /community notes?|社群附注|社区笔记|社區筆記|コミュニティノート|커뮤니ティ 노트|readers added context|读者添加|讀者添加/i;
+
 function hasQuote(article: Element): boolean {
-  // 引用推文块会额外包含一个推文正文容器（旧 DOM），新 DOM 里
-  // 引用块是嵌套的帖子元素或第二个正文块。注意新 DOM 每帖都含
-  // article[role="none"] 标签，不能再用裸 article 标签判断。
-  if (article.querySelector(ARTICLE_SELECTOR)) return true;
-  return article.querySelectorAll(POST_TEXT_SELECTOR).length > 1;
+  // Structural first: nested post element or role="link" quote
+  // card (quotedRegionsOf, shared with media attribution).
+  if (quotedRegionsOf(article).length > 0) return true;
+  // Fallback (old DOM quote block without role="link"): a second
+  // body-text block. But translated posts (译文+原文) and
+  // community notes also render a second text block — counting
+  // those folded normal posts as "quote" (audit P2-4).
+  const texts = Array.from(article.querySelectorAll(POST_TEXT_SELECTOR));
+  if (texts.length < 2) return false;
+  for (const el of article.querySelectorAll('span, div, button, a')) {
+    if (el.children.length !== 0) continue;
+    if (TRANSLATION_CHROME_RE.test((el.textContent || '').trim())) return false;
+  }
+  return texts.slice(1).some((text) => {
+    for (let node: Element | null = text; node && node !== article; node = node.parentElement) {
+      const marker = `${node.getAttribute('data-testid') || ''} ${node.className || ''}`;
+      if (/birdwatch|community.?note/i.test(marker)) return false;
+      // Note header sits in a sibling/ancestor block of the note text.
+      if (node !== text && COMMUNITY_NOTE_RE.test(node.textContent || '')) return false;
+    }
+    return true;
+  });
 }
 
 function parseCount(text: string): number {
@@ -437,6 +460,23 @@ const HIDDEN_BARS = new Map<HTMLElement, HTMLButtonElement>();
 // Cells the user manually expanded, keyed to the tweet id they
 // expanded; a recycled cell showing a different post re-hides.
 const EXPANDED_CELLS = new Map<HTMLElement, string>();
+
+/** Expanded-state key: tweet id when there is one; for id-less
+ *  posts (direct ads) a reason/detail/content signature, so a
+ *  manually expanded ad is not re-folded by the next scan just
+ *  because its id is '' (audit P2-6), while a recycled cell
+ *  showing different content still re-hides. */
+function expandedKey(
+  cell: HTMLElement,
+  id: string,
+  reason: string,
+  detail = '',
+): string {
+  if (id) return id;
+  const article = cell.querySelector(ARTICLE_SELECTOR) || cell;
+  const text = (articleTextOf(article) || '').slice(0, 80);
+  return `noid|${reason}|${detail}|${domHandleOf(article)}|${text}`;
+}
 // Merged placeholder bars (v0.9.33): a run of adjacent hidden
 // cells collapses to ONE bar on the first cell ("已隐藏 N 条…"),
 // the rest collapse to zero height. Clicking expands to the
@@ -487,12 +527,13 @@ function ensureBar(cell: HTMLElement, reason: string, id: string, detail = ''): 
       event.stopPropagation();
       const cellId = HIDDEN_CELLS.get(cell) ?? id;
       const cellReason = HIDDEN_REASON.get(cell) || cell.getAttribute(HIDDEN_ATTR) || reason;
-      if (EXPANDED_CELLS.get(cell) === cellId && !cell.classList.contains('omx-cell-hidden')) {
+      const key = expandedKey(cell, cellId, cellReason, HIDDEN_DETAIL.get(cell) || '');
+      if (EXPANDED_CELLS.get(cell) === key && !cell.classList.contains('omx-cell-hidden')) {
         EXPANDED_CELLS.delete(cell);
         cell.classList.add('omx-cell-hidden');
         bar!.textContent = barLabel(cellReason, false, HIDDEN_DETAIL.get(cell) || '');
       } else {
-        EXPANDED_CELLS.set(cell, cellId);
+        EXPANDED_CELLS.set(cell, key);
         cell.classList.remove('omx-cell-hidden');
         bar!.textContent = barLabel(cellReason, true, HIDDEN_DETAIL.get(cell) || '');
       }
@@ -502,7 +543,7 @@ function ensureBar(cell: HTMLElement, reason: string, id: string, detail = ''): 
   }
   if (detail) HIDDEN_DETAIL.set(cell, detail);
   else HIDDEN_DETAIL.delete(cell);
-  const expanded = EXPANDED_CELLS.get(cell) === id && id !== '';
+  const expanded = EXPANDED_CELLS.get(cell) === expandedKey(cell, id, reason, detail);
   const label = barLabel(reason, expanded, detail);
   // Guarded like setBarText: rewriting identical text still
   // replaces the text node and feeds our own mutation observer.
@@ -536,7 +577,11 @@ function removeBar(cell: HTMLElement): void {
 
 function isExpandedCell(cell: HTMLElement): boolean {
   const id = HIDDEN_CELLS.get(cell);
-  return id !== undefined && id !== '' && EXPANDED_CELLS.get(cell) === id &&
+  if (id === undefined) return false;
+  const key = expandedKey(
+    cell, id, HIDDEN_REASON.get(cell) || '', HIDDEN_DETAIL.get(cell) || '',
+  );
+  return EXPANDED_CELLS.get(cell) === key &&
     !cell.classList.contains('omx-cell-hidden');
 }
 
@@ -676,7 +721,7 @@ function scheduleRegroup(): void {
 function hideCell(cell: HTMLElement, reason: string, id = '', detail = ''): void {
   const prev = HIDDEN_CELLS.get(cell);
   const prevReason = HIDDEN_REASON.get(cell);
-  const expanded = id !== '' && EXPANDED_CELLS.get(cell) === id;
+  const expanded = EXPANDED_CELLS.get(cell) === expandedKey(cell, id, reason, detail);
   // React re-render can wipe our display:none; trusting the Map
   // alone meant the ad resurfaced and was never re-hidden. The
   // early return must also verify reason/detail/attribute: the
@@ -814,15 +859,10 @@ function isPromotedCell(article: Element): boolean {
   // Quoted region: nested post element, or the role=link block
   // holding the second body text. A promoted label in there
   // belongs to the quoted post, not this one.
-  const quotedRegions: Element[] = [];
-  const nested = article.querySelector(ARTICLE_SELECTOR);
-  if (nested && nested !== article) quotedRegions.push(nested);
-  if (bodyTexts.length > 1) {
-    const roleLink = bodyTexts[1].closest('[role="link"]');
-    if (roleLink && roleLink !== article && article.contains(roleLink)) {
-      quotedRegions.push(roleLink);
-    }
-  }
+  // Nested post or role="link" quote card — including a
+  // pure-media quote with no second body text, whose Promoted
+  // leaf used to hide the outer post (audit P2-5).
+  const quotedRegions = quotedRegionsOf(article);
   const inQuoted = (el: Element) => quotedRegions.some((region) => region.contains(el));
   const actionBar = actionBarOf(article);
 

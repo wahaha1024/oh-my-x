@@ -3,10 +3,10 @@ import {
   ARTICLE_SELECTOR,
   carouselArrowAt,
   carouselDotAt,
-  carouselSlidesOf,
   isPostImage,
   isVideoPoster,
   isVideoTarget,
+  mediaScopeOf,
   postImagesOf,
   scrollCarousel,
   scrollCarouselTo,
@@ -301,11 +301,15 @@ function close(): void {
 }
 
 function imagesOf(article: Element): string[] {
-  // Dedupe AFTER orig-normalising: the same photo at two sizes
-  // otherwise appears twice and paging looks stuck.
+  // Images only: postImagesOf's old-DOM branch counts a video
+  // poster inside [data-testid="tweetPhoto"] as a post image, so
+  // a mixed photo+video post paged through the poster as if it
+  // were a photo. Dedupe AFTER orig-normalising: the same photo
+  // at two sizes otherwise appears twice and paging looks stuck.
   return [
     ...new Set(
       postImagesOf(article)
+        .filter((img) => !isVideoPoster(img))
         .map((img) => withMediaName(img.src, 'orig'))
         .filter(Boolean),
     ),
@@ -338,15 +342,18 @@ export function startLightbox(): void {
       // pointerup / click handlers (with trailing-click
       // suppression); claiming them here too paged twice.
       if (arrowArticle && !target.closest('.omx-tweet-popup')) {
-        if (carouselSlidesOf(arrowArticle).length >= 2) {
+        {
           const dot = carouselDotAt(arrowArticle, event.clientX, event.clientY);
           const arrow = dot
             ? null
             : carouselArrowAt(arrowArticle, event.clientX, event.clientY);
           if (dot || arrow) {
+            // Page the control's own media scope (own vs quoted
+            // carousel), not the outer post.
+            const scope = mediaScopeOf(arrowArticle, (dot ?? arrow)!.el);
             const paged = dot
-              ? scrollCarouselTo(arrowArticle, dot.index)
-              : scrollCarousel(arrowArticle, arrow!.dir);
+              ? scrollCarouselTo(scope, dot.index)
+              : scrollCarousel(scope, arrow!.dir);
             // Claim the click when we paged, and also when the
             // click fell through a pointer-events:none arrow/dot
             // onto media (native control never saw it; opening
@@ -378,10 +385,31 @@ export function startLightbox(): void {
         const frame = target.closest?.('.omx-media-frame, [data-testid="tweetPhoto"]');
         if (!frame || frame.querySelector('.x-engagement-button')) return;
         if (frame.querySelector('video')) return;
+        // Geometry hit-test: clicking slide 3's overlay/aspect
+        // shell used to open the lightbox at slide 1 (first img
+        // in the frame). Pick the photo under the click point,
+        // else the nearest photo centre.
+        const candidates = Array.from(frame.querySelectorAll('img')).filter(
+          (el) => isPostImage(el) && !isVideoPoster(el),
+        ) as HTMLImageElement[];
         img =
-          (Array.from(frame.querySelectorAll('img')).find(
-            (el) => isPostImage(el) && !isVideoPoster(el),
-          ) as HTMLImageElement | undefined) ?? null;
+          candidates.find((el) => {
+            const r = el.getBoundingClientRect();
+            return (
+              r.width > 0 && r.height > 0 &&
+              event.clientX >= r.left && event.clientX <= r.right &&
+              event.clientY >= r.top && event.clientY <= r.bottom
+            );
+          }) ??
+          candidates
+            .map((el) => {
+              const r = el.getBoundingClientRect();
+              const dx = r.left + r.width / 2 - event.clientX;
+              const dy = r.top + r.height / 2 - event.clientY;
+              return { el, dist: dx * dx + dy * dy };
+            })
+            .sort((a, b) => a.dist - b.dist)[0]?.el ??
+          null;
       }
       if (!img || !isPostImage(img) || isVideoPoster(img)) return;
       // A photo inside a link (link card / article card anchor)
@@ -395,7 +423,9 @@ export function startLightbox(): void {
       }
       const article = img.closest(ARTICLE_SELECTOR);
       if (!article) return;
-      const list = imagesOf(article);
+      // Scope by the clicked photo: quoted photos page within the
+      // quote, own photos within the post — never mixed.
+      const list = imagesOf(mediaScopeOf(article, img));
       if (list.length === 0) return;
       event.preventDefault();
       // stopImmediatePropagation, not just stopPropagation: the

@@ -3895,3 +3895,601 @@ test('0.9.39 popup scroll lock never overflow-hides html/body (virtual list surv
     .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
   assert.equal(doc.body.style.overscrollBehavior, '', 'overscroll restored on close');
 });
+
+// --- 0.9.40 video letterbox: poster counting + ratio tagging ---
+test('0.9.40 poster counting: single video not multi, carousel/quote scopes', async () => {
+  const post = (id, inner) => `
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/${id}"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">post ${id}</div>
+      ${inner}
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>`;
+  const dom = makeDom(`<main>
+    ${post(501, `<div class="flex flex-col">
+      <div class="stale-ratio omx-media-frame omx-ratio-frame"
+        style="--omx-frame-ratio-num: 1.5; --omx-frame-ratio: 3 / 2">reused node</div>
+      <div class="old-video-frame relative overflow-hidden">
+        <div style="padding-bottom: 56.25%"></div>
+        <div class="absolute inset-0"><div data-testid="tweetPhoto">
+          <img alt="嵌入式视频" src="https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg">
+          <video src="https://video.twimg.com/v501.mp4"
+            poster="https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg"></video>
+        </div></div>
+      </div>
+    </div>`)}
+    ${post(502, `<div class="flex flex-col">
+      <div class="plain-poster-frame relative overflow-hidden" style="aspect-ratio: 16/9">
+        <img alt="" src="https://pbs.twimg.com/media/plain502.jpg">
+        <button aria-label="播放此视频">play</button><span>0:42</span>
+      </div>
+    </div>`)}
+    ${post(503, `<div class="flex flex-col">
+      <div class="mixed-frame relative overflow-hidden">
+        <div><video src="https://video.twimg.com/v503.mp4"
+          poster="https://pbs.twimg.com/amplify_video_thumb/3/img/x.jpg"></video></div>
+        <a href="/alice/status/503/photo/2"><img src="https://pbs.twimg.com/media/p503.jpg"></a>
+      </div>
+    </div>`)}
+    ${post(504, `<div class="flex flex-col">
+      <div class="outer-photo-frame relative overflow-hidden">
+        <a href="/alice/status/504/photo/1"><img src="https://pbs.twimg.com/media/outer504.jpg"></a>
+      </div>
+      <div role="link" class="quote-card">
+        <div><a href="/bob"><span>Bob</span></a>
+        <a href="/bob/status/5041"><time>2h</time></a></div>
+        <div dir="auto" class="text-body font-normal">quoted video</div>
+        <div class="quote-video-frame relative overflow-hidden" style="aspect-ratio: 9/16">
+          <img alt="嵌入式视频" src="https://pbs.twimg.com/amplify_video_thumb/4/img/x.jpg">
+          <video src="https://video.twimg.com/v504.mp4"></video>
+        </div>
+      </div>
+    </div>`)}
+    ${post(505, `<div class="flex flex-col">
+      <div class="outer-photo2-frame relative overflow-hidden">
+        <a href="/alice/status/505/photo/1"><img src="https://pbs.twimg.com/media/outer505.jpg"></a>
+      </div>
+      <div role="link" class="quote-card">
+        <div><a href="/bob"><span>Bob</span></a>
+        <a href="/bob/status/5051"><time>2h</time></a></div>
+        <div dir="auto" class="text-body font-normal">quoted photos</div>
+        <div class="quote-multi-frame relative overflow-hidden" style="aspect-ratio: 1700/800">
+          <a href="/bob/status/5051/photo/1"><img src="https://pbs.twimg.com/media/q1.jpg"></a>
+          <a href="/bob/status/5051/photo/2"><img src="https://pbs.twimg.com/media/q2.jpg"></a>
+        </div>
+      </div>
+    </div>`)}
+    ${post(506, `<div class="flex flex-col"><div style="align-self:flex-start">
+      <div class="inline-frame relative overflow-hidden" style="width:501px;height:510px">
+        <img src="https://pbs.twimg.com/media/portrait506.jpg">
+      </div>
+    </div></div>`)}
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const doc = window.document;
+  const frame = (sel) => doc.querySelector(sel);
+  const ratio = (sel) => parseFloat(frame(sel).style.getPropertyValue('--omx-frame-ratio-num'));
+
+  // Old-DOM single video: poster img inside tweetPhoto is not a
+  // second medium (13/14 real-X videos were multi). Ratio from
+  // the padding-bottom spacer, legacy var migrated away.
+  assert.equal(frame('.old-video-frame').classList.contains('omx-media-frame'), true);
+  assert.equal(frame('.old-video-frame').classList.contains('omx-multi-photo'), false,
+    'poster+video is one medium');
+  assert.equal(frame('.old-video-frame').classList.contains('omx-ratio-frame'), true);
+  assert.ok(Math.abs(ratio('.old-video-frame') - 16 / 9) < 0.01,
+    `spacer ratio ~1.778, got ${ratio('.old-video-frame')}`);
+  assert.equal(frame('.old-video-frame').style.getPropertyValue('--omx-frame-ratio'), '',
+    'legacy ratio var removed');
+
+  // Plain /media/ lazy poster (play + duration, no <video> yet):
+  // classified as the video medium, not a photo, not multi.
+  assert.equal(frame('.plain-poster-frame').classList.contains('omx-media-frame'), true);
+  assert.equal(frame('.plain-poster-frame').classList.contains('omx-multi-photo'), false,
+    'plain poster alone is one medium');
+  assert.ok(Math.abs(ratio('.plain-poster-frame') - 16 / 9) < 0.01);
+
+  // 1 photo + 1 video carousel: the /photo/-linked slide is a
+  // photo, not the video's poster, so the frame stays multi.
+  assert.equal(frame('.mixed-frame').classList.contains('omx-multi-photo'), true,
+    'photo+video carousel is multi');
+
+  // role="link" quote card media does not make the outer single
+  // photo multi, and the quoted single video is not multi either.
+  assert.equal(frame('.outer-photo-frame').classList.contains('omx-multi-photo'), false,
+    'quoted video does not widen outer photo');
+  assert.equal(frame('.quote-video-frame').classList.contains('omx-multi-photo'), false,
+    'quoted single video not multi');
+  assert.ok(Math.abs(ratio('.quote-video-frame') - 9 / 16) < 0.01);
+
+  // The quote's own multi-photo frame still counts multi inside
+  // the card, with the container ratio (not a slide ratio).
+  assert.equal(frame('.outer-photo2-frame').classList.contains('omx-multi-photo'), false);
+  assert.equal(frame('.quote-multi-frame').classList.contains('omx-multi-photo'), true,
+    'quoted multi-photo frame is multi');
+  assert.ok(Math.abs(ratio('.quote-multi-frame') - 1700 / 800) < 0.01,
+    `container ratio ~2.125, got ${ratio('.quote-multi-frame')}`);
+
+  // Inline-px frame: numeric ratio var replaces the legacy
+  // "w / h" var, frame width var kept for the scaled-width rule.
+  assert.equal(frame('.inline-frame').classList.contains('omx-inline-frame'), true);
+  assert.equal(frame('.inline-frame').style.getPropertyValue('--omx-frame-w'), '501px');
+  assert.ok(Math.abs(ratio('.inline-frame') - 501 / 510) < 0.01);
+  assert.equal(frame('.inline-frame').style.getPropertyValue('--omx-frame-ratio'), '');
+
+  // Stale ratio tags/vars on a React-reused node are cleaned.
+  assert.equal(frame('.stale-ratio').classList.contains('omx-ratio-frame'), false);
+  assert.equal(frame('.stale-ratio').style.getPropertyValue('--omx-frame-ratio-num'), '');
+  assert.equal(frame('.stale-ratio').style.getPropertyValue('--omx-frame-ratio'), '');
+
+  // Quote-card frames are tagged so CSS fills the thumbnail box
+  // instead of applying imageScale a second time (85px frame in
+  // a 169px box, blank either side — 2026-12-16 screenshot).
+  assert.equal(frame('.quote-video-frame').classList.contains('omx-quote-frame'), true,
+    'quoted video frame is a quote frame');
+  assert.equal(frame('.quote-multi-frame').classList.contains('omx-quote-frame'), true);
+  assert.equal(frame('.outer-photo-frame').classList.contains('omx-quote-frame'), false,
+    'own photo is not a quote frame');
+
+  // Idempotent steady state (flicker regression, phaseAG3): a
+  // multi frame must not flip verdicts between passes because
+  // classification read back its own tags, and a settled pass
+  // writes nothing (no class/style mutation records).
+  const snapshot = () => [...doc.querySelectorAll('.omx-media-frame')]
+    .map((f) => [...f.classList].filter((c) => c.startsWith('omx-')).sort().join('.')
+      + '|' + f.style.getPropertyValue('--omx-frame-ratio-num'));
+  const before = snapshot();
+  let mutations = 0;
+  const mo = new window.MutationObserver((ms) => { mutations += ms.length; });
+  mo.observe(doc.documentElement, { attributes: true, subtree: true,
+    attributeFilter: ['class', 'style'] });
+  // Force two more classify passes via media style churn.
+  for (const img of doc.querySelectorAll('img')) img.style.opacity = '1';
+  await new Promise((r) => setTimeout(r, 250));
+  mo.disconnect();
+  assert.deepEqual(snapshot(), before, 'verdicts stable across reclassify passes');
+});
+
+test('0.9.40 popup prepareCloneMedia: GIF ratio/natural, multi container ratio', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/601"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">gif post</div>
+      <div class="flex flex-col">
+        <div class="gif-frame relative overflow-hidden">
+          <img class="gif-poster" alt="嵌入式视频"
+            src="https://pbs.twimg.com/tweet_video_thumb/GIF601.jpg">
+          <video src="https://video.twimg.com/gif601.mp4"
+            poster="https://pbs.twimg.com/tweet_video_thumb/GIF601.jpg"></video>
+        </div>
+      </div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/602"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">multi post</div>
+      <div class="flex flex-col">
+        <div class="multi-frame relative overflow-hidden" style="aspect-ratio: 1700/800">
+          <a href="/alice/status/602/photo/1"><img src="https://pbs.twimg.com/media/m1.jpg"></a>
+          <a href="/alice/status/602/photo/2"><img src="https://pbs.twimg.com/media/m2.jpg"></a>
+        </div>
+      </div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  // Natural/intrinsic sizes jsdom cannot load: GIF poster/video
+  // 1200x630, carousel photos 800x1000 (slide ratio must not
+  // overwrite the multi container ratio).
+  Object.defineProperty(window.HTMLImageElement.prototype, 'naturalWidth', {
+    configurable: true,
+    get() { return this.src.includes('tweet_video_thumb') ? 1200 : 800; },
+  });
+  Object.defineProperty(window.HTMLImageElement.prototype, 'naturalHeight', {
+    configurable: true,
+    get() { return this.src.includes('tweet_video_thumb') ? 630 : 1000; },
+  });
+  Object.defineProperty(window.HTMLVideoElement.prototype, 'videoWidth', {
+    configurable: true, get() { return 1200; },
+  });
+  Object.defineProperty(window.HTMLVideoElement.prototype, 'videoHeight', {
+    configurable: true, get() { return 630; },
+  });
+  popupFetchMock(window, () => detailPayloadFor('601', 'gif post'));
+  window.eval(bundle);
+  await sleepMs(80);
+  clickEl(window, doc.querySelector('main div[dir="auto"]'));
+  await sleepMs(200);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const gifFrame = popup.querySelector('.gif-frame');
+  assert.ok(gifFrame, 'clone gif frame');
+  assert.equal(gifFrame.style.getPropertyValue('--omx-natural-w'), '1200px',
+    'GIF poster/video natural width tagged');
+  assert.ok(Math.abs(
+    parseFloat(gifFrame.style.getPropertyValue('--omx-frame-ratio-num')) - 1200 / 630,
+  ) < 0.01, 'GIF ratio tagged from poster/video size');
+  assert.equal(gifFrame.classList.contains('omx-ratio-frame'), true);
+  clickEl(window, popup.querySelector('.omx-tp-close'));
+  await sleepMs(60);
+  clickEl(window, doc.querySelectorAll('main div[dir="auto"]')[1]);
+  await sleepMs(200);
+  assert.ok(popup && !popup.hidden, 'popup reopens for multi post');
+  const multiFrame = popup.querySelector('.multi-frame');
+  assert.ok(multiFrame, 'clone multi frame');
+  assert.ok(Math.abs(
+    parseFloat(multiFrame.style.getPropertyValue('--omx-frame-ratio-num')) - 1700 / 800,
+  ) < 0.01, 'multi frame keeps container ratio, not slide ratio');
+});
+
+// --- 0.9.40 round 2: old-DOM player ancestors + clone sync ---
+test('0.9.40 round2: chain climbs player ancestors, clone ancestors synced', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/701"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">old dom portrait</div>
+      <div class="flex flex-col">
+        <div class="old-wrap">
+          <div role="presentation" class="old-presentation">
+            <div class="old-spacer" style="aspect-ratio: 16/9; overflow: hidden">
+              <div data-testid="tweetPhoto" class="old-tweetPhoto">
+                <div data-testid="placementTracking" class="old-tracking">
+                  <div data-testid="videoPlayer" class="old-player">
+                    <div data-testid="videoComponent" class="old-component"
+                      style="width: 100%; height: 100%; position: relative">
+                      <div style="position: relative; overflow: hidden; width: 100%; height: 100%">
+                        <div class="old-inner" style="position: absolute; width: 100%; height: 100%">
+                          <img alt="嵌入式视频"
+                            src="https://pbs.twimg.com/amplify_video_thumb/701/img/x.jpg">
+                          <video src="https://video.twimg.com/v701.mp4"
+                            poster="https://pbs.twimg.com/amplify_video_thumb/701/img/x.jpg"></video>
+                        </div>
+                      </div>
+                      <div>player chrome text well over sixty characters: settings captions speed quality</div>
+                    </div>
+                    <div class="old-controls">0:04 / 0:59 fullscreen</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  Object.defineProperty(window.HTMLVideoElement.prototype, 'videoWidth', {
+    configurable: true, get() { return 1080; },
+  });
+  Object.defineProperty(window.HTMLVideoElement.prototype, 'videoHeight', {
+    configurable: true, get() { return 1920; },
+  });
+  popupFetchMock(window, () => detailPayloadFor('701', 'old dom portrait'));
+  window.eval(bundle);
+  await sleepMs(80);
+  const has = (sel, cls, root = doc) =>
+    root.querySelector(sel)?.classList.contains(cls);
+  // Outermost media-only ancestor is the frame; every player
+  // layer above the inner absolute frame is capped/shelled, so
+  // no untagged outer box reserves the blank (phaseAC 868x408).
+  assert.equal(has('.old-wrap', 'omx-media-frame'), true, 'wrap is frame');
+  for (const sel of ['.old-presentation', '.old-spacer', '.old-tweetPhoto',
+    '.old-tracking', '.old-player', '.old-component']) {
+    assert.equal(has(sel, 'omx-media-cap'), true, `${sel} capped`);
+    assert.equal(has(sel, 'omx-media-shell'), true, `${sel} shell`);
+  }
+  assert.equal(has('.old-wrap', 'omx-multi-photo'), false, 'single video not multi');
+  // Intrinsic ratio wins over the 16:9 spacer (frame is ours).
+  const wrap = doc.querySelector('.old-wrap');
+  assert.ok(Math.abs(
+    parseFloat(wrap.style.getPropertyValue('--omx-frame-ratio-num')) - 9 / 16,
+  ) < 0.01, 'frame ratio synced to portrait intrinsic');
+  assert.equal(has('.old-wrap', 'omx-cover-frame'), false, 'synced, not cover');
+
+  clickEl(window, doc.querySelector('main div[dir="auto"]'));
+  await sleepMs(200);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  // Clone ancestors carry shell + ratio so nothing clips the
+  // portrait frame (was 238x424 inside a 285x134 strip).
+  for (const sel of ['.old-wrap', '.old-presentation', '.old-spacer',
+    '.old-tweetPhoto', '.old-player', '.old-component']) {
+    const el = popup.querySelector(sel);
+    assert.ok(el, `clone ${sel} present`);
+    assert.equal(
+      el.classList.contains('omx-media-shell') ||
+        el.classList.contains('omx-media-frame'),
+      true, `clone ${sel} shell/frame`,
+    );
+    assert.equal(el.classList.contains('omx-media-cap'), true, `clone ${sel} cap`);
+  }
+  const cloneWrap = popup.querySelector('.old-wrap');
+  assert.ok(Math.abs(
+    parseFloat(cloneWrap.style.getPropertyValue('--omx-frame-ratio-num')) - 9 / 16,
+  ) < 0.01, 'clone frame keeps portrait ratio');
+  clickEl(window, popup.querySelector('.omx-tp-close'));
+  await sleepMs(60);
+  window.close();
+});
+
+// --- Claude Code 0.9.40 audit regressions -------------------------
+
+test('audit0940 P1: role=link quote media excluded from download/lightbox', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">main text</div>
+      <img class="own-img" src="https://pbs.twimg.com/media/own.jpg">
+      <div role="link" class="quote-card">
+        <div><a href="/bob"><span>Bob</span></a>
+        <a href="/bob/status/222"><time>2h</time></a></div>
+        <div dir="auto" class="text-body font-normal">quoted text</div>
+        <a role="link" href="/bob/status/222/photo/1"><img class="quote-img" src="https://pbs.twimg.com/media/q1.jpg"></a>
+        <a role="link" href="/bob/status/222/photo/2"><img class="quote-img" src="https://pbs.twimg.com/media/q2.jpg"></a>
+        <img src="https://pbs.twimg.com/card_img/qcard.jpg">
+        <video src="https://video.twimg.com/quoted.mp4"></video>
+      </div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { download: { enabled: true, videos: true, images: true, zip: false } });
+  const { window } = dom;
+  const doc = window.document;
+  const gmCalls = [];
+  window.GM_download = (d) => { gmCalls.push(d); d.onload?.(); return { abort() {} }; };
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  doc.querySelector('[data-omx-download]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(gmCalls.length, 1,
+    'only own image downloaded: ' + JSON.stringify(gmCalls.map((c) => c.url)));
+  assert.match(gmCalls[0].url, /media\/own\.jpg/);
+  // Lightbox on own photo: single, no paging into quote photos.
+  doc.querySelector('.own-img')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  let lb = doc.querySelector('.omx-lightbox');
+  assert.ok(lb && !lb.hidden, 'lightbox opens on own photo');
+  assert.ok(lb.querySelector('.omx-lb-img').src.includes('own.jpg'));
+  assert.equal(lb.querySelector('.omx-lb-counter').hidden, true,
+    'own single photo has no counter (quote photos not mixed in)');
+  doc.dispatchEvent(new window.KeyboardEvent('keydown',
+    { key: 'Escape', bubbles: true, cancelable: true }));
+  // Lightbox on quoted photo: pages within the quote only.
+  doc.querySelector('.quote-img')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  lb = doc.querySelector('.omx-lightbox');
+  assert.ok(lb && !lb.hidden, 'lightbox opens on quoted photo');
+  assert.ok(lb.querySelector('.omx-lb-img').src.includes('q1.jpg'));
+  assert.equal(lb.querySelector('.omx-lb-counter').textContent, '1 / 2',
+    'quote lightbox counts quote photos only');
+  window.close();
+});
+
+test('audit0940 P2-1: popup own+quote carousels page their own container', async () => {
+  const carousel = (cls, prefix, id) => `
+      <div class="relative overflow-hidden">
+        <div class="${cls}" style="overflow-x:auto">
+          <a href="/x/status/${id}/photo/1"><img src="https://pbs.twimg.com/media/${prefix}1.jpg"></a>
+          <a href="/x/status/${id}/photo/2"><img src="https://pbs.twimg.com/media/${prefix}2.jpg"></a>
+        </div>
+        <button aria-label="上一个">‹</button>
+        <button aria-label="下一步">›</button>
+        <div class="dots-${prefix}">
+          <button aria-label="转到第 1 张幻灯片"></button>
+          <button aria-label="转到第 2 张幻灯片"></button>
+        </div>
+      </div>`;
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">two carousels</div>
+      ${carousel('car-own', 'o', 111)}
+      <div role="link" class="quote-card">
+        <div><a href="/bob"><span>Bob</span></a>
+        <a href="/bob/status/222"><time>2h</time></a></div>
+        <div dir="auto" class="text-body font-normal">quoted carousel</div>
+        ${carousel('car-quote', 'q', 222)}
+      </div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const doc = window.document;
+  doc.querySelector('.text-body')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 80));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const stub = (sel) => {
+    const car = popup.querySelector(sel);
+    Object.defineProperty(car, 'scrollWidth', { value: 600, configurable: true });
+    Object.defineProperty(car, 'clientWidth', { value: 300, configurable: true });
+    car.scrollLeft = 0;
+    car.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 300, bottom: 200, width: 300, height: 200 });
+    car.querySelectorAll('img').forEach((img, i) => {
+      img.getBoundingClientRect = () =>
+        ({ left: i * 300 - car.scrollLeft, top: 0, right: i * 300 + 300 - car.scrollLeft, bottom: 200, width: 300, height: 200 });
+    });
+    return car;
+  };
+  const own = stub('.car-own');
+  const quote = stub('.car-quote');
+  const quoteNext = popup.querySelector('.quote-card button[aria-label="下一步"]');
+  quoteNext.dispatchEvent(new window.MouseEvent('pointerup',
+    { bubbles: true, cancelable: true, clientX: 280, clientY: 100 }));
+  assert.equal(quote.scrollLeft, 300, 'quote arrow pages quote carousel');
+  assert.equal(own.scrollLeft, 0, 'own carousel untouched');
+  quoteNext.dispatchEvent(new window.MouseEvent('click',
+    { bubbles: true, cancelable: true, clientX: 280, clientY: 100 }));
+  assert.equal(quote.scrollLeft, 300, 'trailing click does not re-page');
+  const ownDot2 = popup.querySelectorAll('.dots-o button')[1];
+  ownDot2.dispatchEvent(new window.MouseEvent('click',
+    { bubbles: true, cancelable: true, clientX: 150, clientY: 186 }));
+  assert.equal(own.scrollLeft, 300, 'own dot pages own carousel');
+  assert.equal(quote.scrollLeft, 300, 'quote carousel untouched by own dot');
+  window.close();
+});
+
+test('audit0940 P2-2: pending popup cancelled when node recycled in 250ms', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a class="status-link" href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">first post</div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const doc = window.document;
+  doc.querySelector('.text-body').dispatchEvent(new window.MouseEvent('click',
+    { bubbles: true, cancelable: true, detail: 1 }));
+  // Virtual list recycles the node for a different post.
+  doc.querySelector('.status-link').setAttribute('href', '/carol/status/999');
+  doc.querySelector('.text-body').textContent = 'recycled post';
+  await new Promise((r) => setTimeout(r, 400));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(!popup || popup.hidden, 'popup must not open on recycled node');
+  window.close();
+});
+
+test('audit0940 P2-3: settings panel input not swallowed by popup keyboard layer', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">panel over popup</div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const doc = window.document;
+  doc.querySelector('.text-body')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  doc.querySelector('.omx-badge')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const panel = doc.querySelector('.omx-panel');
+  assert.equal(panel.hidden, false, 'settings panel opens over popup');
+  panel.querySelectorAll('.omx-tab')[1]
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  const input = panel.querySelector('input, textarea');
+  assert.ok(input, 'panel has an input');
+  const key = new window.KeyboardEvent('keydown',
+    { key: 'a', bubbles: true, cancelable: true });
+  input.dispatchEvent(key);
+  assert.equal(key.defaultPrevented, false, 'printable key reaches panel input');
+  const tab = new window.KeyboardEvent('keydown',
+    { key: 'Tab', bubbles: true, cancelable: true });
+  input.dispatchEvent(tab);
+  assert.equal(tab.defaultPrevented, false, 'Tab not trapped away from panel');
+  window.close();
+});
+
+test('audit0940 filter: translation/community not quote, pure-media promoted quote, no-id expand persists', async () => {
+  const cell = (id, inner) => `<li id="cell${id}"><div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/${id}"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">main ${id}</div>
+      ${inner}
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li>`;
+  const dom = makeDom(`<main><ul>
+    ${cell(701, `<div><span>翻译自 英语</span><button><span>显示原文</span></button></div>
+      <div dir="auto" class="text-body font-normal">original text</div>`)}
+    ${cell(702, `<div class="note"><div>社群附注</div>
+      <div dir="auto" class="text-body font-normal">note text</div></div>`)}
+    ${cell(703, `<div role="link"><div><a href="/bob"><span>Bob</span></a>
+      <a href="/bob/status/7031"><time>2h</time></a></div>
+      <div dir="auto" class="text-body font-normal">quoted</div></div>`)}
+    ${cell(704, `<div role="link"><div><a href="/shop"><span>Shop</span></a>
+      <span>广告</span></div>
+      <img src="https://pbs.twimg.com/media/adquote.jpg"></div>`)}
+    <li id="cell705"><div role="article"><article role="none">
+      <div><a href="/shop"><span>Shop</span></a><span>广告</span></div>
+      <div dir="auto" class="text-body font-normal">direct ad no status</div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li>
+  </ul></main>`, { filter: { quoteTweets: 'hide', ads: true } });
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 300));
+  const doc = window.document;
+  const hidden = (id) => doc.getElementById(`cell${id}`).classList.contains('omx-cell-hidden');
+  assert.equal(hidden(701), false, 'translated post is not a quote');
+  assert.equal(hidden(702), false, 'community-note post is not a quote');
+  assert.equal(hidden(703), true, 'genuine role=link quote hides');
+  assert.equal(doc.getElementById('cell704').getAttribute('data-omx-hidden'), 'quote',
+    'pure-media quote hides as quote, not as ad (promoted leaf is the quote\'s)');
+  assert.equal(hidden(705), true, 'id-less ad hidden');
+  const bar = doc.querySelector('#cell705 .omx-hidden-bar');
+  assert.ok(bar, 'placeholder bar exists');
+  bar.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.equal(hidden(705), false, 'manual expand shows ad');
+  // Mutation triggers a re-scan; expanded state must survive.
+  doc.querySelector('#cell705 .text-body').appendChild(doc.createElement('span'));
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(hidden(705), false, 'expanded id-less post not re-folded by rescan');
+  window.close();
+});
+
+test('audit0940 P2-10: lightbox opens at clicked slide via overlay geometry', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">three photos</div>
+      <div class="flex flex-col"><div class="relative overflow-hidden">
+        <img src="https://pbs.twimg.com/media/s1.jpg">
+        <img src="https://pbs.twimg.com/media/s2.jpg">
+        <img src="https://pbs.twimg.com/media/s3.jpg">
+        <div class="overlay"></div>
+      </div></div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 80));
+  const doc = window.document;
+  doc.querySelectorAll('main img').forEach((img, i) => {
+    img.getBoundingClientRect = () =>
+      ({ left: i * 300, top: 0, right: i * 300 + 300, bottom: 200, width: 300, height: 200 });
+  });
+  doc.querySelector('.overlay').dispatchEvent(new window.MouseEvent('click',
+    { bubbles: true, cancelable: true, clientX: 750, clientY: 100 }));
+  const lb = doc.querySelector('.omx-lightbox');
+  assert.ok(lb && !lb.hidden, 'lightbox opens from overlay click');
+  assert.ok(lb.querySelector('.omx-lb-img').src.includes('s3.jpg'),
+    'opens at clicked third slide');
+  assert.equal(lb.querySelector('.omx-lb-counter').textContent, '3 / 3');
+  window.close();
+});

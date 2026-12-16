@@ -1,7 +1,6 @@
 import { applyLayout } from '../core/styles';
 import { getSettings, onSettingsChange } from '../core/config';
 import { ARTICLE_SELECTOR } from '../core/dom';
-import { throttle } from '../core/utils';
 import { classifyMediaFrames, clearMediaFrames } from './mediaFrames';
 
 const ROOT_ATTR = 'data-omx-layout-root';
@@ -98,20 +97,35 @@ export function startLayout(): void {
   // paid a full-document media classification.
   const dirty = new Set<HTMLElement>();
   let shellDirty = true;
-  const refresh = throttle(() => {
-    if (
-      shellDirty &&
-      (getSettings().layout.enabled || getSettings().reading.focusMode)
-    ) {
-      markLayoutRoot();
-    }
-    shellDirty = false;
-    if (dirty.size > 0) {
-      const batch = new Set(dirty);
-      dirty.clear();
-      classifyMediaFrames(batch);
-    }
-  }, 400);
+  // Classify in the next animation frame, not after a 400ms
+  // throttle: MutationObserver callbacks run as microtasks and
+  // rAF runs before paint, so a post entering the viewport is
+  // tagged at its scaled size in the first painted frame.
+  // The old throttle painted native full-size media first and
+  // shrank it ~0.5s later — every video/photo flashed on entry
+  // (phaseAG2: 872x491 -> 435x203 after 494ms; user: 视频一闪
+  // 一闪). Coalescing per frame still bounds the work.
+  let refreshQueued = false;
+  const refresh = (): void => {
+    if (refreshQueued) return;
+    refreshQueued = true;
+    requestAnimationFrame(() => {
+      refreshQueued = false;
+      if (!getSettings().enabled) { dirty.clear(); shellDirty = false; return; }
+      if (
+        shellDirty &&
+        (getSettings().layout.enabled || getSettings().reading.focusMode)
+      ) {
+        markLayoutRoot();
+      }
+      shellDirty = false;
+      if (dirty.size > 0) {
+        const batch = new Set(dirty);
+        dirty.clear();
+        classifyMediaFrames(batch);
+      }
+    });
+  };
   const observer = new MutationObserver((mutations) => {
     if (!getSettings().enabled) return;
     for (const m of mutations) {
@@ -126,6 +140,15 @@ export function startLayout(): void {
         // elements, style on media elements / tagged frames /
         // containers that actually hold media (recycled shells).
         if (!(target instanceof Element)) continue;
+        // Our own classify writes only --omx-* vars on frames;
+        // queueing the article again for those kept a permanent
+        // reclassify loop alive. Ignore style mutations whose
+        // non-omx declarations are unchanged.
+        if (m.attributeName === 'style' && m.oldValue !== null) {
+          const strip = (v: string): string =>
+            v.replace(/--omx-[a-z0-9-]+\s*:[^;]*;?/gi, '').replace(/\s+/g, ' ').trim();
+          if (strip(m.oldValue) === strip(target.getAttribute('style') || '')) continue;
+        }
         const tag = target.tagName;
         const isMediaEl = tag === 'IMG' || tag === 'VIDEO' || tag === 'SOURCE';
         if (m.attributeName === 'src' && !isMediaEl) continue;
@@ -183,7 +206,7 @@ export function startLayout(): void {
     if (enabled && !observing) {
       observer.observe(document.documentElement, {
         childList: true, subtree: true, attributes: true,
-        attributeFilter: ['style', 'src'],
+        attributeFilter: ['style', 'src'], attributeOldValue: true,
       });
       observing = true;
     } else if (!enabled && observing) {
@@ -194,20 +217,47 @@ export function startLayout(): void {
   };
   syncObserver();
 
+  // Measured fit widths (shrink-to-content carousels) go stale
+  // when the column or slide size changes without a DOM
+  // mutation: window resize, and image scale / max-height /
+  // full-media settings. Reclassify debounced — a resize drag or
+  // slider drag must not pay a full classification per step, and
+  // the trailing pass measures the settled geometry.
+  let fitRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleFitRefresh = (): void => {
+    if (fitRefreshTimer) clearTimeout(fitRefreshTimer);
+    fitRefreshTimer = setTimeout(() => {
+      fitRefreshTimer = null;
+      if (getSettings().enabled) classifyMediaFrames();
+    }, 300);
+  };
+  window.addEventListener('resize', scheduleFitRefresh);
+
   let wasEnabled = getSettings().enabled;
+  let prevMediaSize = '';
+  const mediaSizeKey = (): string => {
+    const l = getSettings().layout;
+    return `${l.enabled}|${l.imageScale}|${l.imageMaxHeight}|${l.fullWidthMedia}|${l.centerPct}|${l.fullWidth}|${l.hideLeft}|${l.hideSidebar}`;
+  };
+  prevMediaSize = mediaSizeKey();
   onSettingsChange((settings) => {
     applyLayout(settings.layout);
     syncObserver();
     if (!settings.enabled) {
       if (wasEnabled) clearMediaFrames();
       wasEnabled = false;
+      prevMediaSize = mediaSizeKey();
       return;
     }
     if (settings.layout.enabled || settings.reading.focusMode) markLayoutRoot();
     // Re-tag only on the off->on transition; ordinary settings
     // edits (slider drags patch every ~90ms) must not pay a
-    // full-document classification each time.
+    // full-document classification each time. Media-size edits
+    // still need one trailing pass or measured fit widths stay
+    // at the old slide size.
     if (!wasEnabled) classifyMediaFrames();
+    else if (mediaSizeKey() !== prevMediaSize) scheduleFitRefresh();
+    prevMediaSize = mediaSizeKey();
     wasEnabled = true;
   });
 }

@@ -1,7 +1,7 @@
 import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
 import { formatRelativeTime, isNativeInteractiveClick } from '../core/utils';
-import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselDotAt, carouselDotsOf, handleOf, isPostImage, isVideoTarget, scrollCarousel, scrollCarouselTo, statusLinkOf, tweetIdOf } from '../core/dom';
+import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselDotAt, carouselDotsOf, handleOf, isPostImage, mediaScopeOf, isVideoTarget, scrollCarousel, scrollCarouselTo, statusLinkOf, tweetIdOf } from '../core/dom';
 import {
   clearRepliesCache,
   fetchTweetReplies,
@@ -68,6 +68,23 @@ function isCurrent(ctx: PopupCtx): boolean {
   return ctx.gen === openGen && currentCtx === ctx;
 }
 
+/** Identity of the clicked post, captured at click time. The
+ *  250ms double-click window (and the 120ms show-more wait) is
+ *  long enough for the virtual list to unmount/recycle the node:
+ *  opening then clones a detached or different post and the
+ *  footer link falls back to /home (audit P2-2). */
+function postSignature(article: Element): string {
+  const id = tweetIdOf(article);
+  if (id) return `${id}|${handleOf(article)}`;
+  // No status id (ad/compact): fall back to handle + body prefix.
+  const text = article.querySelector(POST_TEXT_SELECTOR)?.textContent || '';
+  return `|${handleOf(article)}|${text.slice(0, 80)}`;
+}
+
+function stillSamePost(article: Element, signature: string): boolean {
+  return article.isConnected && postSignature(article) === signature;
+}
+
 function clearPendingTimer(): void {
   if (pendingTimer !== null) {
     window.clearTimeout(pendingTimer);
@@ -116,12 +133,27 @@ function unlockBackgroundScroll(): void {
 }
 
 function isTypingInPopup(target: EventTarget | null): boolean {
-  if (!(target instanceof Element) || !tpModal?.contains(target)) return false;
+  if (!(target instanceof Element)) return false;
+  // Typing surfaces above the popup (settings panel in #omx-root,
+  // a native X dialog) own their keys too: the popup keyboard
+  // layer used to swallow every printable key typed into the
+  // settings panel opened over the popup (audit P2-3).
+  const surface = target.closest('.omx-tp-modal, #omx-root, [role="dialog"]');
+  if (!surface) return false;
   const el = target.closest(
     'input, textarea, select, [contenteditable="true"], [contenteditable=""], ' +
       '[role="textbox"], [role="combobox"], [role="searchbox"]',
   );
-  return !!el && tpModal.contains(el);
+  return !!el && surface.contains(el);
+}
+
+/** Target sits in a layer above the popup (settings panel /
+ *  native dialog): its Tab order and native controls are its own,
+ *  only X-shortcut printable keys are still swallowed. */
+function isAbovePopupSurface(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (tpModal?.contains(target)) return false;
+  return !!target.closest('#omx-root, [role="dialog"]');
 }
 
 // Controls whose native keyboard behaviour must survive inside the
@@ -129,7 +161,8 @@ function isTypingInPopup(target: EventTarget | null): boolean {
 // and radio arrows): their keys are shielded from X's document
 // handlers but never preventDefaulted.
 function isNativeKeyTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element) || !tpModal?.contains(target)) return false;
+  if (!(target instanceof Element)) return false;
+  if (!tpModal?.contains(target) && !isAbovePopupSurface(target)) return false;
   return !!target.closest(
     'button, a[href], video, input, textarea, select, [contenteditable="true"], ' +
       '[role="button"], [role="link"], [role="radio"], [role="slider"], ' +
@@ -173,6 +206,9 @@ function installPopupKeydown(): void {
       if (!popupOpen && pendingTimer === null) return;
       if (document.querySelector('.omx-lightbox:not([hidden])')) return;
       if (document.querySelector('.omx-inline-menu')) return;
+      // Settings panel / native dialog above the popup owns Esc
+      // (overlay.ts closes the panel when focus is inside it).
+      if (popupOpen && isAbovePopupSurface(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
@@ -208,6 +244,12 @@ function installPopupKeydown(): void {
       return;
     }
 
+    if (event.key === 'Tab' && isAbovePopupSurface(event.target)) {
+      // Tab belongs to the settings panel / native dialog above.
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      return;
+    }
     if (event.key === 'Tab') {
       // Focus trap: keep Tab cycling inside the modal.
       const focusables = Array.from(
@@ -473,7 +515,9 @@ function ensureTweetPopup(): void {
         event.stopPropagation();
         carouselPointerBtn = arrowBtn;
         carouselPointerUntil = Date.now() + 700;
-        scrollCarousel(root, arrow.dir);
+        // Own vs quoted carousel: page the arrow's media scope,
+        // not the whole clone (first carousel won before).
+        scrollCarousel(mediaScopeOf(root, arrowBtn), arrow.dir);
         return;
       }
       // Carousel dots: pointer-events:none at rest, so the press
@@ -493,7 +537,7 @@ function ensureTweetPopup(): void {
       event.stopPropagation();
       carouselPointerBtn = dot.el;
       carouselPointerUntil = Date.now() + 700;
-      scrollCarouselTo(root, dot.index);
+      scrollCarouselTo(mediaScopeOf(root, dot.el), dot.index);
     },
     true,
   );
@@ -591,7 +635,7 @@ function ensureTweetPopup(): void {
         if (root && arrow) {
           event.preventDefault();
           event.stopPropagation();
-          scrollCarousel(root, arrow.dir);
+          scrollCarousel(mediaScopeOf(root, arrowBtn), arrow.dir);
           return;
         }
       }
@@ -615,7 +659,7 @@ function ensureTweetPopup(): void {
           ) {
             carouselPointerBtn = null;
           } else {
-            scrollCarouselTo(root, dot.index);
+            scrollCarouselTo(mediaScopeOf(root, dot.el), dot.index);
           }
           event.preventDefault();
           event.stopPropagation();
@@ -724,9 +768,11 @@ function openTweetPopup(article: Element): void {
   // the expanded text is in the DOM. If there is no such button,
   // clone immediately. The wait is cancellable: Esc or a newer
   // open bumps the generation and this show() becomes a no-op.
+  const signature = postSignature(article);
   const show = (): void => {
     pendingTimer = null;
     if (!tpBody || !tpOverlay || !isCurrent(ctx)) return;
+    if (!stillSamePost(article, signature)) return;
     const clone = cloneArticleIntoPopup(ctx, tpBody);
     ctx.clone = clone;
     attachComments(ctx, tpBody);
@@ -986,6 +1032,7 @@ function hasOtherMedia(el: Element, branch: Element): boolean {
   for (const m of el.querySelectorAll('video, img')) {
     if (branch.contains(m)) continue;
     if (m.tagName === 'VIDEO') return true;
+    if ((m as HTMLElement).classList?.contains('omx-video-poster')) continue;
     if (/pbs\.twimg\.com\/(media|card_img)\//.test((m as HTMLImageElement).src || '')) {
       return true;
     }
@@ -1088,24 +1135,239 @@ function applyVideoKind(
 // Popup media caps: the clone inherits timeline frames sized for
 // the widened centre column, so at 66.7vw a 679px-natural photo
 // rendered 852px (upscaled, filling the first screen, live
-// 2026-12-15). Tag each frame with its image's natural width; CSS
-// caps frame width at min(100%, natural, 680px) and height 52vh.
-function prepareCloneMedia(clone: Element): void {
-  clone.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
-    if (!/pbs\.twimg\.com\/(media|card_img|amplify_video_thumb|ext_tw_video_thumb)\//.test(img.src)) return;
-    const natural = img.naturalWidth;
-    if (natural > 0) {
-      // Tag every ancestor: mediaFrames may (re)tag the frame only
-      // after cloning, and CSS vars inherit downward, so the frame
-      // must carry the value itself whenever it gets its class.
-      let node: HTMLElement | null = img;
+// 2026-12-15). Tag each frame with its media's natural width and
+// aspect ratio; CSS caps frame width at min(64vw, natural, 680px,
+// 52vh * ratio) and derives height from aspect-ratio, so a
+// portrait clone shrinks instead of letterboxing in a fixed
+// 680x52vh box (fill 0.354, phaseAB v0.9.40).
+function tagCloneMediaSize(
+  clone: Element,
+  media: HTMLElement,
+  naturalW: number,
+  naturalH: number,
+): void {
+  if (!(naturalW > 0)) return;
+  const ratio =
+    naturalH > 0 && naturalW / naturalH >= 0.1 && naturalW / naturalH <= 10
+      ? naturalW / naturalH
+      : null;
+  // Tag every ancestor with natural width: mediaFrames may (re)tag
+  // the frame only after cloning, and CSS vars inherit downward,
+  // so the frame must carry the value itself whenever it gets its
+  // class. The ratio var/class go only on frame/shell ancestors:
+  // spraying them on shared ancestors would let the last carousel
+  // slide's ratio inherit into the multi frame, whose ratio is
+  // the container's, not a slide's.
+  let node: HTMLElement | null = media;
+  while (node && node !== clone) {
+    // Shared ancestors (carousel track/frame) keep the MAX
+    // natural width, not the last photo's.
+    const prev = parseFloat(node.style.getPropertyValue('--omx-natural-w')) || 0;
+    if (naturalW > prev) node.style.setProperty('--omx-natural-w', `${naturalW}px`);
+    if (
+      node.classList.contains('omx-media-frame') ||
+      node.classList.contains('omx-media-shell')
+    ) {
+      if (node.classList.contains('omx-multi-photo')) {
+        // Multi frame ratio is the container's: keep the cloned
+        // classify verdict, or derive it from the container's own
+        // inline px / spacer / computed aspect when classify had
+        // no verdict to clone.
+        if (!node.style.getPropertyValue('--omx-frame-ratio-num')) {
+          const containerRatio = cloneContainerRatio(node);
+          if (containerRatio) {
+            node.style.setProperty(
+              '--omx-frame-ratio-num',
+              String(Math.round(containerRatio * 1e6) / 1e6),
+            );
+            node.classList.add('omx-ratio-frame');
+          }
+        }
+      } else if (ratio) {
+        node.style.setProperty(
+          '--omx-frame-ratio-num',
+          String(Math.round(ratio * 1e6) / 1e6),
+        );
+        node.classList.add('omx-ratio-frame');
+      }
+    }
+    node = node.parentElement;
+  }
+}
+
+/** Container aspect of a multi frame in the clone (inline px,
+ *  direct padding-bottom spacer, computed aspect-ratio), mirroring
+ *  mediaFrames' container sources. Null when none is readable. */
+function cloneContainerRatio(frame: HTMLElement): number | null {
+  const sane = (r: number): number | null =>
+    Number.isFinite(r) && r >= 0.1 && r <= 10 ? r : null;
+  const iw = parseFloat(frame.style.width);
+  const ih = parseFloat(frame.style.height);
+  if (frame.style.width.endsWith('px') && frame.style.height.endsWith('px') && iw > 0 && ih > 0) {
+    const ratio = sane(iw / ih);
+    if (ratio) return ratio;
+  }
+  for (const el of [frame, ...Array.from(frame.children) as HTMLElement[]]) {
+    const pct = parseFloat(el.style?.paddingBottom || '');
+    if ((el.style?.paddingBottom || '').endsWith('%') && pct > 0) {
+      const ratio = sane(100 / pct);
+      if (ratio) return ratio;
+    }
+  }
+  // Descendant spacer shell (old-DOM outer spacer inside the
+  // frame): its parent must hold every medium in the frame, so a
+  // slide spacer never becomes the container ratio.
+  const media = Array.from(
+    frame.querySelectorAll('video, img[src*="pbs.twimg.com/media/"]'),
+  );
+  for (const spacer of frame.querySelectorAll<HTMLElement>(
+    'div[style*="padding-bottom"]',
+  )) {
+    const pct = parseFloat(spacer.style.paddingBottom || '');
+    const parent = spacer.parentElement;
+    if (
+      spacer.style.paddingBottom.endsWith('%') &&
+      pct > 0 &&
+      parent &&
+      media.length > 0 &&
+      media.every((m) => parent.contains(m))
+    ) {
+      const ratio = sane(100 / pct);
+      if (ratio) return ratio;
+    }
+  }
+  try {
+    const value = (getComputedStyle(frame).aspectRatio || '').trim();
+    const parts = value.split('/').map((p) => parseFloat(p));
+    if (parts.length === 2 && parts[0] > 0 && parts[1] > 0) {
+      return sane(parts[0] / parts[1]);
+    }
+    if (parts.length === 1) return sane(parts[0]);
+  } catch {
+    /* jsdom / detached: inline sources only */
+  }
+  return null;
+}
+
+/**
+ * Sync clone ancestors with the frame (phaseAC round 2): the
+ * portrait popup clone's frame was 238x424 inside an untagged
+ * 285x134 overflow-hidden player ancestor, so only a strip was
+ * visible. Timeline classification now climbs through those
+ * ancestors, but a clone taken before classification (or from an
+ * older tag set) still carries them untagged. Tag every
+ * media-only ancestor above an outermost frame as a shell/cap and
+ * copy the frame's ratio/multi/natural-width verdict onto it, so
+ * the popup width/aspect rules size the whole chain as one box
+ * and nothing clips the frame. Stops at post chrome (text, time
+ * link, action bar, quote card) and at ancestors holding sibling
+ * media (a grid container must not inherit one cell's ratio).
+ * Player layers inside the frame get the cap tag so the inner
+ * chain fills the synced frame.
+ */
+function syncCloneMediaAncestors(clone: Element): void {
+  clone
+    .querySelectorAll<HTMLElement>(
+      '[data-testid="videoComponent"], [data-testid="videoPlayer"], ' +
+        '[data-testid="tweetPhoto"], [data-testid="placementTracking"]',
+    )
+    .forEach((el) => el.classList.add('omx-media-cap'));
+  // A clone taken before any classification has no frame at all:
+  // build one from the outermost media-only ancestor of each
+  // video/poster, so the popup caps have a box to size.
+  clone
+    .querySelectorAll<HTMLElement>(
+      'video, img[src*="pbs.twimg.com/amplify_video_thumb/"], ' +
+        'img[src*="pbs.twimg.com/ext_tw_video_thumb/"], ' +
+        'img[src*="pbs.twimg.com/tweet_video_thumb/"]',
+    )
+    .forEach((media) => {
+      if (media.closest('.omx-media-frame, .omx-media-shell')) return;
+      let outermost: HTMLElement | null = null;
+      let node = media.parentElement;
       while (node && node !== clone) {
-        // Shared ancestors (carousel track/frame) keep the MAX
-        // natural width, not the last photo's.
-        const prev = parseFloat(node.style.getPropertyValue('--omx-natural-w')) || 0;
-        if (natural > prev) node.style.setProperty('--omx-natural-w', `${natural}px`);
+        if (
+          node.getAttribute('role') === 'link' ||
+          !isMediaOnly(node) ||
+          hasOtherMedia(node, media)
+        ) {
+          break;
+        }
+        node.classList.add('omx-media-cap');
+        outermost = node;
         node = node.parentElement;
       }
+      outermost?.classList.add('omx-media-frame', 'omx-media-shell');
+    });
+  const frames = Array.from(
+    clone.querySelectorAll<HTMLElement>('.omx-media-frame, .omx-media-shell'),
+  ).filter(
+    (frame) =>
+      !frame.parentElement?.closest('.omx-media-frame, .omx-media-shell'),
+  );
+  for (const frame of frames) {
+    let node = frame.parentElement;
+    while (node && node !== clone) {
+      if (
+        node.getAttribute('role') === 'link' ||
+        !isMediaOnly(node) ||
+        hasOtherMedia(node, frame)
+      ) {
+        break;
+      }
+      node.classList.add('omx-media-shell', 'omx-media-cap');
+      if (frame.classList.contains('omx-multi-photo')) {
+        node.classList.add('omx-multi-photo');
+      }
+      const ratio = frame.style.getPropertyValue('--omx-frame-ratio-num');
+      if (ratio && !node.style.getPropertyValue('--omx-frame-ratio-num')) {
+        node.style.setProperty('--omx-frame-ratio-num', ratio);
+        node.classList.add('omx-ratio-frame');
+      }
+      if (frame.classList.contains('omx-cover-frame')) {
+        node.classList.add('omx-cover-frame');
+      }
+      const naturalW = frame.style.getPropertyValue('--omx-natural-w');
+      if (naturalW && !node.style.getPropertyValue('--omx-natural-w')) {
+        node.style.setProperty('--omx-natural-w', naturalW);
+      }
+      node = node.parentElement;
+    }
+  }
+}
+
+function prepareCloneMedia(clone: Element): void {
+  // Shrink-to-content fit + dead-arrow tags were measured at
+  // timeline/detail geometry; in the clone the frame caps at
+  // 680px/52vh and slides resize with it, so the inherited fit
+  // width could clip a now-scrollable carousel and inherited
+  // hidden arrows could strand it. Strip both: classify
+  // re-verdicts the clone at popup geometry (the clone article
+  // mutation queues it), arrows live until then.
+  clone.querySelectorAll<HTMLElement>('.omx-fit-frame').forEach((el) => {
+    el.classList.remove('omx-fit-frame');
+    el.style.removeProperty('--omx-frame-fit-w');
+    el.style.removeProperty('--omx-frame-fit-h');
+  });
+  clone.querySelectorAll<HTMLElement>('.omx-arrow-hidden').forEach((el) => {
+    el.classList.remove('omx-arrow-hidden');
+  });
+  syncCloneMediaAncestors(clone);
+  clone.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
+    if (!/pbs\.twimg\.com\/(media|card_img|amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(img.src)) return;
+    if (/pbs\.twimg\.com\/(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(img.src)) {
+      img.classList.add('omx-video-poster');
+    }
+    if (img.naturalWidth > 0) {
+      tagCloneMediaSize(clone, img, img.naturalWidth, img.naturalHeight);
+    } else if (!img.complete) {
+      // Poster/photo not loaded at clone time: tag on arrival
+      // instead of leaving the frame at the fixed-box caps.
+      img.addEventListener(
+        'load',
+        () => tagCloneMediaSize(clone, img, img.naturalWidth, img.naturalHeight),
+        { once: true },
+      );
     }
   });
   // Cloned <video> carries a dead blob: MSE source. Drop it (poster
@@ -1123,6 +1385,29 @@ function prepareCloneMedia(clone: Element): void {
     video.querySelectorAll('source').forEach((src) => {
       if ((src.src || '').startsWith('blob:')) src.remove();
     });
+    // Ratio + natural width from the video's intrinsic size; the
+    // direct mp4 swapped in later reports the same size on
+    // loadedmetadata, and a poster (GIF tweet_video_thumb
+    // included) covers the gap before metadata arrives, so the
+    // frame geometry is consistent poster-first and playing.
+    if (video.videoWidth > 0 && video.videoHeight > 0) {
+      tagCloneMediaSize(clone, video, video.videoWidth, video.videoHeight);
+    } else {
+      const posterUrl = video.getAttribute('poster') || video.poster;
+      const frame = video.closest<HTMLElement>('.omx-media-frame, .omx-media-shell');
+      const frameHasRatio = !!frame?.style.getPropertyValue('--omx-frame-ratio-num');
+      if (posterUrl && !frameHasRatio) {
+        const posterImg = new Image();
+        posterImg.onload = () =>
+          tagCloneMediaSize(clone, video, posterImg.naturalWidth, posterImg.naturalHeight);
+        posterImg.src = posterUrl;
+      }
+    }
+    video.addEventListener(
+      'loadedmetadata',
+      () => tagCloneMediaSize(clone, video, video.videoWidth, video.videoHeight),
+      { once: true },
+    );
     if (gif && video.src) playCloneVideo(video);
     // X's cloned overlay layers cover the video + native controls
     // (CSS makes them click-through); a click on the video body
@@ -2798,7 +3083,7 @@ function wireCloneControls(clone: Element, ctx: PopupCtx): void {
     el.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      scrollCarousel(clone, dir);
+      scrollCarousel(mediaScopeOf(clone, el), dir);
     });
   }
 
@@ -2815,7 +3100,7 @@ function wireCloneControls(clone: Element, ctx: PopupCtx): void {
     el.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      scrollCarouselTo(clone, index);
+      scrollCarouselTo(mediaScopeOf(clone, el), index);
     });
   }
 
@@ -3285,9 +3570,11 @@ export function startTweetPopup(): void {
   // keyboard clicks (detail=0) cannot be half of a double-click
   // and open immediately.
   let pendingArticle: Element | null = null;
+  let pendingSignature = '';
   const cancelPendingOpen = (): void => {
     clearPendingTimer();
     pendingArticle = null;
+    pendingSignature = '';
   };
   // Master switch (or popup switch) turned off while the popup is
   // open: close it and drop any pending open, instead of leaving
@@ -3470,11 +3757,16 @@ export function startTweetPopup(): void {
       if (event.detail === 1) {
         cancelPendingOpen();
         pendingArticle = article;
+        pendingSignature = postSignature(article);
         pendingTimer = window.setTimeout(() => {
           pendingTimer = null;
           const pending = pendingArticle;
+          const signature = pendingSignature;
           pendingArticle = null;
-          if (pending) openTweetPopup(pending);
+          pendingSignature = '';
+          if (pending && stillSamePost(pending, signature)) {
+            openTweetPopup(pending);
+          }
         }, 250);
         return;
       }

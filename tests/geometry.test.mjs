@@ -359,3 +359,837 @@ test('layout variant geometry: grid variants fill, focus centres, narrow no over
   assert.ok(narrow.docW <= 800, `narrow no horizontal overflow, docW ${narrow.docW}`);
   assert.equal(narrow.aside.right, 800);
 });
+
+// v0.9.40 video letterbox regression (real-X phaseAB): wide
+// column (1700px) + short viewport (854px, 50vh cap = 427px) is
+// where width/height desync distorted frames (16:9 at 455x427 /
+// 910x427) and single videos were mis-tagged multi via their
+// poster <img>. Real <video> structure per case; intrinsic sizes
+// stubbed (offline fixture, no video file), container aspect set
+// the way X sets it. Expected: frame width =
+// min(scale * column, column, cap * ratio), height = width /
+// ratio, video box = frame box (no letterbox), height <= cap.
+function videoFixture(layout) {
+  const post = (id, cls, inner) => `
+  <div role="article" data-case="${cls}"><article role="none">
+    <div><a href="/alice"><span>Alice</span></a>
+    <a href="/alice/status/${id}"><time>1h</time></a></div>
+    <div dir="auto" class="text-body font-normal">post ${cls}</div>
+    ${inner}
+    <div role="group" aria-label="1 回复、2 点赞">
+      <button class="x-engagement-button">like</button>
+    </div>
+  </article></div>`;
+  const videoCase = (cls, ar, w, h, poster) => `<div class="flex">
+    <div class="${cls}-frame relative w-full overflow-hidden" style="aspect-ratio: ${ar}">
+      <div class="absolute inset-0">
+        <img class="${cls}-poster absolute inset-0 w-full h-full" alt="嵌入式视频"
+          data-nw="${w}" data-nh="${h}" src="${poster}">
+        <video class="${cls}-video absolute inset-0 w-full h-full"
+          data-w="${w}" data-h="${h}" poster="${poster}"></video>
+        <button class="${cls}-play" aria-label="播放此视频"
+          style="position:absolute;right:8px;bottom:8px;width:40px;height:40px">▶</button>
+      </div>
+    </div>
+  </div>`;
+  const thumb = 'https://pbs.twimg.com/amplify_video_thumb/123/img/poster.jpg';
+  // Real old-DOM player chain (phaseAC evidence): inner absolute
+  // frame inside videoComponent (inline 100% sizing, >60 chars of
+  // player chrome) inside videoPlayer/placementTracking inside
+  // tweetPhoto inside an aspect spacer inside role=presentation.
+  // Round 1 tagged only the inner layer; the outer 868x408 box
+  // stayed full-size with controls anchored to its corner.
+  const oldChain = (cls, containerAr, w, h) => `<div class="${cls}-wrap">
+    <div role="presentation" class="${cls}-presentation" style="position:relative;display:flex">
+      <div class="${cls}-frame ${cls}-spacer" style="position:relative;overflow:hidden;aspect-ratio:${containerAr};background:rgba(29,155,240,.1);width:100%">
+        <div data-testid="tweetPhoto" class="${cls}-tweetPhoto" style="position:relative;width:100%;height:100%;display:flex">
+          <div style="position:relative;display:flex;width:100%">
+            <div style="position:relative;overflow:hidden;width:100%">
+              <div class="absolute inset-0">
+                <div data-testid="placementTracking" class="absolute inset-0" style="display:flex">
+                  <div data-testid="videoPlayer" class="${cls}-player absolute inset-0" style="display:flex">
+                    <div style="position:relative;overflow:hidden;width:100%">
+                      <div class="absolute inset-0">
+                        <div data-testid="videoComponent" class="${cls}-component" style="height:100%;position:relative;transform:translateZ(0);width:100%">
+                          <div class="${cls}-inner absolute inset-0">
+                            <div style="position:relative;overflow:hidden;width:100%;height:100%">
+                              <img class="${cls}-poster absolute inset-0 w-full h-full" alt="嵌入式视频"
+                                data-nw="${w}" data-nh="${h}" src="${thumb}">
+                              <video class="${cls}-video absolute inset-0 w-full h-full"
+                                data-w="${w}" data-h="${h}" poster="${thumb}"
+                                style="object-fit:cover"></video>
+                            </div>
+                          </div>
+                          <div style="position:absolute;left:0;top:0">player chrome: watch later, settings, captions, playback speed, quality, report</div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="${cls}-controls" style="position:absolute;right:0;bottom:0;width:180px;height:36px">0:04 / 0:59 fullscreen</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+  body { margin: 0; }
+  main { width: 1700px; }
+  .flex { display: flex; } .flex-col { flex-direction: column; }
+  .relative { position: relative; } .absolute { position: absolute; }
+  .inset-0 { inset: 0; } .w-full { width: 100%; } .h-full { height: 100%; }
+  .overflow-hidden { overflow: hidden; }
+  img, video { display: block; }
+</style></head><body>
+<main>
+${post(401, 'land', videoCase('land', '16/9', 1920, 1080, thumb))}
+${post(402, 'port', videoCase('port', '9/16', 1080, 1920, thumb))}
+${post(403, 'square', videoCase('square', '1/1', 600, 600, thumb))}
+${post(404, 'ultra', videoCase('ultra', '64/27', 2560, 1080, thumb))}
+${post(405, 'gif', videoCase('gif', '40/21', 1200, 630,
+  'https://pbs.twimg.com/tweet_video_thumb/GIF1.jpg'))}
+${post(406, 'multi', `<div class="flex flex-col">
+  <div class="multi-frame relative w-full" style="aspect-ratio: 1700/800">
+    <div class="absolute inset-0 overflow-hidden">
+      <div class="multi-track flex h-full" style="width: 150%;overflow-x: auto">
+        <div class="relative overflow-hidden" style="flex: 0 0 60%">
+          <img class="multi-poster absolute inset-0 w-full h-full" alt="嵌入式视频"
+            data-nw="1920" data-nh="1080" src="${thumb}">
+          <video class="multi-video absolute inset-0 w-full h-full"
+            data-w="1920" data-h="1080" poster="${thumb}"></video>
+        </div>
+        <div class="relative overflow-hidden" style="flex: 0 0 60%">
+          <a href="/alice/status/406/photo/2"><img class="multi-img absolute inset-0 w-full h-full" alt=""
+            src="https://pbs.twimg.com/media/a.jpg"></a>
+        </div>
+        <div class="relative overflow-hidden" style="flex: 0 0 60%">
+          <a href="/alice/status/406/photo/3"><img class="multi-img2 absolute inset-0 w-full h-full" alt=""
+            src="https://pbs.twimg.com/media/b.jpg"></a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>`)}
+${post(407, 'spacer', `<div class="flex">
+  <div class="spacer-frame relative w-full overflow-hidden">
+    <div style="padding-bottom: 56.25%"></div>
+    <div class="absolute inset-0">
+      <div data-testid="tweetPhoto" class="relative w-full h-full">
+        <img class="spacer-poster absolute inset-0 w-full h-full" alt="嵌入式视频"
+          data-nw="1920" data-nh="1080" src="${thumb}">
+        <video class="spacer-video absolute inset-0 w-full h-full"
+          data-w="1920" data-h="1080" poster="${thumb}"></video>
+      </div>
+    </div>
+  </div>
+</div>`)}
+${post(408, 'plain', `<div class="flex">
+  <div class="plain-frame relative w-full overflow-hidden" style="aspect-ratio: 16/9">
+    <div class="absolute inset-0">
+      <img class="plain-poster absolute inset-0 w-full h-full" alt=""
+        data-nw="1920" data-nh="1080" src="https://pbs.twimg.com/media/plain.jpg">
+      <button aria-label="播放此视频"
+        style="position:absolute;left:50%;top:50%;width:56px;height:56px">▶</button>
+      <span>0:42</span>
+    </div>
+  </div>
+</div>`)}
+${post(409, 'quoteWide', `<div role="link" class="quote-card">
+    <div><a href="/bob"><span>Bob</span></a>
+    <a href="/bob/status/4091"><time>2h</time></a></div>
+    <div dir="auto" class="text-body font-normal">quoted portrait video</div>
+    ${videoCase('quoteWide', '16/9', 1080, 1920, thumb)}
+  </div>`)}
+${post(411, 'oldDom', oldChain('oldDom', '868/408', 1920, 1080))}
+${post(412, 'oldPort', oldChain('oldPort', '16/9', 1080, 1920))}
+${post(413, 'multiGrid', `<div class="multiGrid-wrap">
+  <div class="multiGrid-frame relative w-full overflow-hidden" style="aspect-ratio: 2/1">
+    <div style="display:grid;grid-template-columns:1fr 1fr;height:100%">
+      <div class="multiGrid-cell relative overflow-hidden">
+        <div data-testid="tweetPhoto" style="position:relative;width:100%;height:100%">
+          <img class="multiGrid-poster absolute inset-0 w-full h-full" alt="嵌入式视频"
+            data-nw="1080" data-nh="1920" src="${thumb}">
+          <video class="multiGrid-video absolute inset-0 w-full h-full"
+            data-w="1080" data-h="1920" poster="${thumb}"></video>
+        </div>
+      </div>
+      <div class="relative overflow-hidden">
+        <a href="/alice/status/413/photo/2"><img class="multiGrid-img absolute inset-0 w-full h-full" alt=""
+          src="https://pbs.twimg.com/media/grid.jpg"></a>
+      </div>
+    </div>
+  </div>
+</div>`)}
+${post(414, 'dupPoster', `<div class="flex">
+  <div class="dupPoster-frame relative w-full overflow-hidden" style="aspect-ratio: 4/3">
+    <div class="absolute inset-0">
+      <img class="dupPoster-poster absolute inset-0 w-full h-full" alt="嵌入式视频"
+        data-nw="960" data-nh="720"
+        src="https://pbs.twimg.com/amplify_video_thumb/777/img/x.jpg">
+      <img class="dupPoster-poster2 absolute inset-0 w-full h-full" alt="嵌入式视频"
+        data-nw="960" data-nh="720"
+        src="https://pbs.twimg.com/amplify_video_thumb/777/img/x.jpg">
+      <video class="dupPoster-video absolute inset-0 w-full h-full"
+        data-w="960" data-h="720"
+        poster="https://pbs.twimg.com/amplify_video_thumb/777/img/x.jpg"></video>
+    </div>
+  </div>
+</div>`)}
+${post(415, 'quoteImposed', `<div role="link" class="quoteImposed-card"
+    style="aspect-ratio:16/9;overflow:hidden;position:relative">
+    <div style="display:flex;flex-direction:column;height:100%">
+      <div><a href="/bob"><span>Bob</span></a>
+      <a href="/bob/status/4151"><time>2h</time></a></div>
+      <div dir="auto" class="text-body font-normal">quoted portrait video in imposed card</div>
+      <div class="quoteImposed-frame relative overflow-hidden" style="flex:1">
+        <img class="quoteImposed-poster absolute inset-0 w-full h-full" alt="嵌入式视频"
+          data-nw="1080" data-nh="1920" src="${thumb}">
+        <video class="quoteImposed-video absolute inset-0 w-full h-full"
+          data-w="1080" data-h="1920" poster="${thumb}"></video>
+      </div>
+    </div>
+  </div>`)}
+${post(410, 'quotePort', `<div role="link" class="quote-card">
+    <div><a href="/bob"><span>Bob</span></a>
+    <a href="/bob/status/4101"><time>2h</time></a></div>
+    <div dir="auto" class="text-body font-normal">quoted portrait video, no container aspect</div>
+    <div class="flex">
+      <div class="quotePort-frame relative w-full overflow-hidden">
+        <div class="absolute inset-0">
+          <img class="quotePort-poster absolute inset-0 w-full h-full" alt="嵌入式视频"
+            data-nw="1080" data-nh="1920" src="${thumb}">
+          <video class="quotePort-video absolute inset-0 w-full h-full"
+            data-w="1080" data-h="1920" poster="${thumb}"></video>
+        </div>
+      </div>
+    </div>
+  </div>`)}
+</main>
+<div id="result">pending</div>
+<script>
+  // Intrinsic sizes: no video file / remote poster offline, so
+  // stub the properties classify reads (videoWidth, naturalWidth).
+  document.querySelectorAll('video[data-w]').forEach((v) => {
+    Object.defineProperty(v, 'videoWidth', { value: +v.dataset.w });
+    Object.defineProperty(v, 'videoHeight', { value: +v.dataset.h });
+  });
+  document.querySelectorAll('img[data-nw]').forEach((img) => {
+    Object.defineProperty(img, 'naturalWidth', { value: +img.dataset.nw });
+    Object.defineProperty(img, 'naturalHeight', { value: +img.dataset.nh });
+  });
+  const store = new Map();
+  store.set('ohmyx.settings.v1', { layout: ${JSON.stringify(layout)} });
+  window.GM_getValue = (k, f) => (store.has(k) ? store.get(k) : f);
+  window.GM_setValue = (k, v) => store.set(k, v);
+  window.GM_addStyle = (css) => {
+    const s = document.createElement('style');
+    s.textContent = css; document.head.appendChild(s); return s;
+  };
+  window.GM_registerMenuCommand = () => {};
+  window.GM_info = { script: { version: '0.0.0-test' } };
+  window.unsafeWindow = window;
+</script>
+<script src="bundle.js"></script>
+<script>
+  const box = (el) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { w: Math.round(r.width), h: Math.round(r.height),
+             x: Math.round(r.x), right: Math.round(r.right),
+             top: Math.round(r.top), bottom: Math.round(r.bottom),
+             cls: el.className,
+             ratio: el.style.getPropertyValue('--omx-frame-ratio-num') || null };
+  };
+  const measure = (cls, root = document) => ({
+    // Outermost tagged frame for the case's video (old-DOM chain:
+    // the wrapper, not the inner spacer/player layers).
+    frame: box(
+      root.querySelector('.' + cls + '-video')?.closest('.omx-media-frame') ||
+        root.querySelector('.' + cls + '-frame'),
+    ),
+    video: box(root.querySelector('.' + cls + '-video')),
+    poster: box(root.querySelector('.' + cls + '-poster')),
+    posterFit: (() => {
+      const img = root.querySelector('.' + cls + '-poster');
+      if (!img) return null;
+      const cs = getComputedStyle(img);
+      return { objectFit: cs.objectFit, maxHeight: cs.maxHeight };
+    })(),
+    play: box(root.querySelector('.' + cls + '-play')),
+    videoFit: (() => {
+      const v = root.querySelector('.' + cls + '-video');
+      return v ? getComputedStyle(v).objectFit : null;
+    })(),
+  });
+  setTimeout(() => {
+    const cases = {};
+    for (const cls of ['land','port','square','ultra','gif','multi','spacer','plain','quoteWide','quotePort','oldDom','oldPort','multiGrid','dupPoster','quoteImposed']) {
+      cases[cls] = measure(cls);
+    }
+    const track = document.querySelector('.multi-track');
+    track.scrollLeft = 120;
+    cases.multiTrack = {
+      overflowX: getComputedStyle(track).overflowX,
+      scrollLeft: track.scrollLeft,
+      scrollWidth: track.scrollWidth, clientWidth: track.clientWidth,
+      cls: track.className,
+    };
+    cases.oldDomAncestors = {
+      wrap: box(document.querySelector('.oldDom-wrap')),
+      presentation: box(document.querySelector('.oldDom-presentation')),
+      spacer: box(document.querySelector('.oldDom-spacer')),
+      tweetPhoto: box(document.querySelector('.oldDom-tweetPhoto')),
+      player: box(document.querySelector('.oldDom-player')),
+      component: box(document.querySelector('.oldDom-component')),
+      controls: box(document.querySelector('.oldDom-controls')),
+    };
+    cases.multiGridCell = box(document.querySelector('.multiGrid-cell'));
+    // Popup clone: portrait frame must shrink to 52vh * ratio
+    // instead of the fixed 680x52vh letterbox box; GIF poster
+    // gets contain/max-height like the video.
+    document.querySelector('[data-case="port"] .text-body').click();
+    setTimeout(() => {
+      const popup = document.querySelector('.omx-tweet-popup');
+      cases.popupPort = popup && !popup.hidden ? measure('port', popup) : null;
+      popup?.querySelector('.omx-tp-close')?.click();
+      document.querySelector('[data-case="gif"] .text-body').click();
+      setTimeout(() => {
+        const popup2 = document.querySelector('.omx-tweet-popup');
+        cases.popupGif = popup2 && !popup2.hidden ? measure('gif', popup2) : null;
+        popup2?.querySelector('.omx-tp-close')?.click();
+        document.querySelector('[data-case="oldPort"] .text-body').click();
+        setTimeout(() => {
+        const popup3 = document.querySelector('.omx-tweet-popup');
+        cases.popupOldPort = popup3 && !popup3.hidden ? {
+          ...measure('oldPort', popup3),
+          wrap: box(popup3.querySelector('.oldPort-wrap')),
+          presentation: box(popup3.querySelector('.oldPort-presentation')),
+          spacer: box(popup3.querySelector('.oldPort-spacer')),
+          player: box(popup3.querySelector('.oldPort-player')),
+          component: box(popup3.querySelector('.oldPort-component')),
+          controls: box(popup3.querySelector('.oldPort-controls')),
+        } : null;
+        document.getElementById('result').textContent = JSON.stringify({
+          innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+          column: Math.round(document.querySelector('main').getBoundingClientRect().width),
+          cases,
+        });
+        }, 600);
+      }, 600);
+    }, 600);
+  }, 400);
+</script>
+</body></html>`;
+}
+
+test('video geometry: aspect-synced frames, no letterbox, wide column short viewport', async (t) => {
+  if (!chrome) {
+    t.skip('headless Chromium not available');
+    return;
+  }
+  const bundle = await readFile(new URL('../dist/oh-my-x.user.js', import.meta.url), 'utf8');
+  const dir = await mkdtemp(join(tmpdir(), 'omx-geometry-video-'));
+  await writeFile(join(dir, 'bundle.js'), bundle);
+  const base = {
+    enabled: true, leftPct: 16, centerPct: 68, rightPct: 16,
+    hideLeft: false, hideSidebar: false, fullWidth: false,
+    centerFill: true, align: 'left', rightGap: 16,
+    // defaultsMigrated: imageScale 1 is a legacy default that
+    // config migration would otherwise rewrite to 0.5.
+    imageScale: 0.5, imageMaxHeight: 50, navDensity: 'default',
+    defaultsMigrated: true,
+  };
+  const runCase = async (layout) => {
+    await writeFile(join(dir, 'f.html'), videoFixture(layout));
+    const { stdout } = await run(chrome, [
+      '--headless=new', '--disable-gpu', '--no-sandbox',
+      '--window-size=1900,854', '--virtual-time-budget=3000',
+      '--dump-dom', `file://${join(dir, 'f.html')}`,
+    ], { timeout: 60000 });
+    const m = stdout.match(/<div id="result">(\{.*?\})<\/div>/s);
+    assert.ok(m, 'video fixture reports');
+    return JSON.parse(m[1]);
+  };
+  // Aspect per case; expected width/height derive from the
+  // measured column + viewport (headless window-size is not the
+  // exact viewport): width = min(scale * column, column,
+  // cap * aspect) scaled, min(column, cap * aspect) full-width,
+  // height = width / aspect, cap = 50vh.
+  const aspects = {
+    land: 16 / 9, port: 9 / 16, square: 1, ultra: 64 / 27,
+    gif: 40 / 21, multi: 1700 / 800, spacer: 16 / 9, plain: 16 / 9,
+    // quoteWide: container 16/9 around a portrait video syncs to
+    // intrinsic (frame is ours to size); quoteImposed keeps the
+    // card-imposed 16/9 and cover-fills.
+    quoteWide: 9 / 16, quotePort: 9 / 16,
+    oldDom: 16 / 9, oldPort: 9 / 16, multiGrid: 2,
+    dupPoster: 4 / 3, quoteImposed: 16 / 9,
+  };
+  for (const [name, layout, scale] of [
+    ['scale 0.5', base, 0.5],
+    ['scale 1', { ...base, imageScale: 1 }, 1],
+    ['fullWidthMedia', { ...base, fullWidthMedia: true }, Infinity],
+  ]) {
+    const r = await runCase(layout);
+    const cap = r.innerHeight / 2;
+    assert.ok(Math.abs(r.column - 1700) <= 3, `${name} column ~1700, got ${r.column}`);
+    for (const [cls, aspect] of Object.entries(aspects)) {
+      const w = Math.min(scale * r.column, r.column, cap * aspect);
+      const h = w / aspect;
+      const c = r.cases[cls];
+      assert.ok(c.frame, `${name} ${cls} has frame`);
+      assert.ok(Math.abs(c.frame.w - w) <= 3,
+        `${name} ${cls} frame width ~${Math.round(w)}, got ${c.frame.w} (${c.frame.cls})`);
+      assert.ok(Math.abs(c.frame.h - h) <= 3,
+        `${name} ${cls} frame height ~${Math.round(h)}, got ${c.frame.h}`);
+      assert.ok(c.frame.h <= cap + 2, `${name} ${cls} height <= cap ${cap}`);
+      assert.ok(Math.abs(c.frame.w / c.frame.h - aspect) <= 0.02,
+        `${name} ${cls} frame aspect ~${aspect.toFixed(3)}, got ${(c.frame.w / c.frame.h).toFixed(3)}`);
+      assert.ok(c.frame.cls.includes('omx-ratio-frame'),
+        `${name} ${cls} ratio-tagged (${c.frame.cls})`);
+      assert.ok(Math.abs(parseFloat(c.frame.ratio) - aspect) <= 0.01,
+        `${name} ${cls} ratio var ~${aspect.toFixed(3)}, got ${c.frame.ratio}`);
+      if (cls === 'multi' || cls === 'multiGrid') {
+        assert.ok(c.frame.cls.includes('omx-multi-photo'), `${name} ${cls} tagged multi`);
+      } else {
+        assert.ok(!c.frame.cls.includes('omx-multi-photo'),
+          `${name} ${cls} single video not multi (${c.frame.cls})`);
+      }
+      if (c.video && (cls === 'multi' || cls === 'multiGrid')) {
+        // A carousel slide fills the container height, not its
+        // width (slides page horizontally inside the frame).
+        assert.ok(Math.abs(c.video.h - c.frame.h) <= 3 && c.video.w <= c.frame.w,
+          `${name} multi slide ${c.video.w}x${c.video.h} inside frame ${c.frame.w}x${c.frame.h}`);
+      } else if (c.video) {
+        assert.ok(Math.abs(c.video.w - c.frame.w) <= 3 && Math.abs(c.video.h - c.frame.h) <= 3,
+          `${name} ${cls} video box ${c.video.w}x${c.video.h} fills frame ${c.frame.w}x${c.frame.h}`);
+      }
+    }
+    // Controls stay inside the synced frame.
+    const land = r.cases.land;
+    assert.ok(land.play.w > 0 && land.play.right <= land.frame.right + 1,
+      `${name} play button inside frame`);
+    // Old-DOM chain: every player ancestor shrinks with the frame
+    // (no reserved 868x408-style blank), controls inside it.
+    const od = r.cases.oldDom;
+    for (const [layer, b] of Object.entries(r.cases.oldDomAncestors)) {
+      if (layer === 'controls') continue;
+      assert.ok(Math.abs(b.w - od.frame.w) <= 3 && Math.abs(b.h - od.frame.h) <= 3,
+        `${name} oldDom ${layer} ${b.w}x${b.h} == frame ${od.frame.w}x${od.frame.h}`);
+    }
+    const ctl = r.cases.oldDomAncestors.controls;
+    assert.ok(ctl.right <= od.frame.right + 1 && ctl.bottom <= od.frame.bottom + 1,
+      `${name} oldDom controls inside frame (right ${ctl.right}/${od.frame.right}, bottom ${ctl.bottom}/${od.frame.bottom})`);
+    assert.equal(od.videoFit, 'contain', `${name} oldDom single video contain`);
+    // Multi grid cell: portrait video cover-fills its cell.
+    const mg = r.cases.multiGrid;
+    assert.equal(mg.videoFit, 'cover', `${name} multiGrid video cover`);
+    assert.equal(mg.posterFit.objectFit, 'cover', `${name} multiGrid poster cover`);
+    assert.ok(Math.abs(mg.video.w - r.cases.multiGridCell.w) <= 3 &&
+      Math.abs(mg.video.h - r.cases.multiGridCell.h) <= 3,
+      `${name} multiGrid video fills cell`);
+    assert.equal(r.cases.multi.videoFit, 'cover', `${name} carousel slide video cover`);
+    // Imposed quote aspect: cover-fill, tagged; synced quote: contain.
+    assert.ok(r.cases.quoteImposed.frame.cls.includes('omx-cover-frame'),
+      `${name} quoteImposed cover-tagged (${r.cases.quoteImposed.frame.cls})`);
+    assert.equal(r.cases.quoteImposed.videoFit, 'cover', `${name} quoteImposed video cover`);
+    assert.equal(r.cases.quoteWide.videoFit, 'contain', `${name} quoteWide synced contain`);
+    // Carousel still scrolls horizontally inside the shrunk frame.
+    assert.equal(r.cases.multiTrack.overflowX, 'auto', `${name} track overflow-x auto`);
+    assert.ok(r.cases.multiTrack.scrollWidth > r.cases.multiTrack.clientWidth,
+      `${name} track content overflows`);
+    assert.ok(r.cases.multiTrack.scrollLeft > 0,
+      `${name} track scrolls, scrollLeft ${r.cases.multiTrack.scrollLeft}`);
+    // GIF poster geometry matches the video: contain + height cap.
+    assert.equal(r.cases.gif.posterFit.objectFit, 'contain', `${name} gif poster contain`);
+    assert.ok(Math.abs(parseFloat(r.cases.gif.posterFit.maxHeight) - cap) <= 2,
+      `${name} gif poster max-height ~cap, got ${r.cases.gif.posterFit.maxHeight}`);
+    // Popup clone: portrait shrinks to 52vh * 9/16 wide, 52vh
+    // tall (was fixed 680x52vh, fill 0.354); GIF caps at 680
+    // wide with synced height and poster contain/max-height.
+    const popupCap = r.innerHeight * 0.52;
+    const pp = r.cases.popupPort;
+    assert.ok(pp?.frame, `${name} popup portrait frame`);
+    assert.ok(Math.abs(pp.frame.w - popupCap * 9 / 16) <= 6,
+      `${name} popup portrait width ~${Math.round(popupCap * 9 / 16)}, got ${pp.frame.w}`);
+    assert.ok(Math.abs(pp.frame.h - popupCap) <= 6,
+      `${name} popup portrait height ~${Math.round(popupCap)}, got ${pp.frame.h}`);
+    assert.ok(Math.abs(pp.frame.w / pp.frame.h - 9 / 16) <= 0.02,
+      `${name} popup portrait aspect ~0.563, got ${(pp.frame.w / pp.frame.h).toFixed(3)}`);
+    assert.ok(Math.abs(pp.video.w - pp.frame.w) <= 3 && Math.abs(pp.video.h - pp.frame.h) <= 3,
+      `${name} popup portrait video fills frame`);
+    const pg = r.cases.popupGif;
+    assert.ok(pg?.frame, `${name} popup gif frame`);
+    const gifW = Math.min(r.innerWidth * 0.64, 680, popupCap * 40 / 21);
+    // Flex parent may shrink the definite width a few px; the
+    // aspect must stay synced regardless.
+    assert.ok(Math.abs(pg.frame.w - gifW) <= 10,
+      `${name} popup gif width ~${Math.round(gifW)}, got ${pg.frame.w}`);
+    assert.ok(Math.abs(pg.frame.h - pg.frame.w * 21 / 40) <= 3,
+      `${name} popup gif height synced, got ${pg.frame.h} for width ${pg.frame.w}`);
+    assert.equal(pg.posterFit.objectFit, 'contain', `${name} popup gif poster contain`);
+    // Inner-chain fill caps the poster at 100% of the synced
+    // frame (itself <= 52vh); either computed form is the cap.
+    assert.ok(pg.posterFit.maxHeight === '100%' ||
+      Math.abs(parseFloat(pg.posterFit.maxHeight) - popupCap) <= 2,
+      `${name} popup gif poster max-height capped, got ${pg.posterFit.maxHeight}`);
+    // Popup old-DOM portrait: no ancestor clips the frame — every
+    // player ancestor box matches the synced portrait frame and
+    // the controls land inside it (was 238x424 in a 285x134 strip).
+    const po = r.cases.popupOldPort;
+    assert.ok(po?.frame, `${name} popup oldPort frame`);
+    assert.ok(Math.abs(po.frame.w - popupCap * 9 / 16) <= 6,
+      `${name} popup oldPort width ~${Math.round(popupCap * 9 / 16)}, got ${po.frame.w}`);
+    assert.ok(Math.abs(po.frame.h - popupCap) <= 6,
+      `${name} popup oldPort height ~${Math.round(popupCap)}, got ${po.frame.h}`);
+    for (const layer of ['wrap', 'presentation', 'spacer', 'player', 'component']) {
+      const b = po[layer];
+      assert.ok(b && Math.abs(b.w - po.frame.w) <= 3 && b.h >= po.frame.h - 3,
+        `${name} popup oldPort ${layer} ${b?.w}x${b?.h} not clipping frame ${po.frame.w}x${po.frame.h}`);
+    }
+    assert.ok(Math.abs(po.video.w - po.frame.w) <= 3 && Math.abs(po.video.h - po.frame.h) <= 3,
+      `${name} popup oldPort video fills frame`);
+    assert.ok(po.controls.right <= po.frame.right + 1 && po.controls.bottom <= po.frame.bottom + 1,
+      `${name} popup oldPort controls inside frame`);
+  }
+});
+
+// Round 3 (real-X phaseAD residual, detail mixed carousel sid
+// 2133060298819154072): fixed-size slides 225 + 301px in a
+// full-column 918px frame left ~385px white space with dead
+// prev/next arrows at the frame edges. Shrink-to-content fit:
+// extent < column -> frame width ~= extent, centred, arrows
+// hidden; extent overflow -> frame 100%, scrollable, arrows
+// live; photo grid (cells % width) unchanged; %-sized slides
+// never fit (shrinking would shrink the slides and iterate);
+// ratio fit frame keeps its height; popup clone re-verdicts at
+// popup geometry; resize narrower/wider restores/re-applies.
+function carouselFitFixture(layout) {
+  const post = (id, cls, inner) => `
+  <div role="article" data-case="${cls}"><article role="none">
+    <div><a href="/alice"><span>Alice</span></a>
+    <a href="/alice/status/${id}"><time>1h</time></a></div>
+    <div dir="auto" class="text-body font-normal">post ${cls}</div>
+    ${inner}
+    <div role="group" aria-label="1 回复、2 点赞">
+      <button class="x-engagement-button">like</button>
+    </div>
+  </article></div>`;
+  const thumb = 'https://pbs.twimg.com/amplify_video_thumb/123/img/poster.jpg';
+  const arrows = (cls) => `
+    <button class="${cls}-prev" aria-label="上一个"
+      style="position:absolute;left:2px;top:50%;width:36px;height:36px">‹</button>
+    <button class="${cls}-next" aria-label="下一步"
+      style="position:absolute;right:2px;top:50%;width:36px;height:36px">›</button>`;
+  const slide = (cls, style, media) => `
+        <div class="${cls}-slide relative overflow-hidden" style="${style}">${media}</div>`;
+  const videoSlide = (cls, style) => slide(cls, style, `
+          <img class="${cls}-poster absolute inset-0 w-full h-full" alt="嵌入式视频" src="${thumb}">
+          <video class="${cls}-video absolute inset-0 w-full h-full" poster="${thumb}"></video>`);
+  const photoSlide = (cls, style, name) => slide(cls, style, `
+          <a href="/alice/status/1/photo/2"><img class="${cls}-img absolute inset-0 w-full h-full" alt=""
+            src="https://pbs.twimg.com/media/${name}.jpg"></a>`);
+  const carousel = (cls, frameStyle, trackStyle, slides) => `<div class="flex flex-col">
+  <div class="${cls}-frame relative w-full" style="${frameStyle}">
+    <div class="${cls}-scroller absolute inset-0" style="overflow-x:auto;scroll-snap-type:x mandatory">
+      <div class="${cls}-track flex h-full" style="${trackStyle}">${slides}
+      </div>
+    </div>${arrows(cls)}
+  </div>
+</div>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+  body { margin: 0; }
+  main { width: 1700px; }
+  .flex { display: flex; } .flex-col { flex-direction: column; }
+  .relative { position: relative; } .absolute { position: absolute; }
+  .inset-0 { inset: 0; } .w-full { width: 100%; } .h-full { height: 100%; }
+  .overflow-hidden { overflow: hidden; }
+  img, video { display: block; }
+</style></head><body>
+<main>
+${post(507, 'spacerFit', `<div class="flex flex-col">
+  <div class="spacerFit-frame relative w-full">
+    <div style="padding-bottom:25%"></div>
+    <div class="absolute inset-0">
+      <div class="spacerFit-scroller flex h-full" style="margin:0 -14px;padding:0 16px;gap:6px;overflow-x:auto;scroll-snap-type:x mandatory">
+        <div class="spacerFit-slide relative overflow-hidden" style="flex:0 0 auto;height:100%;aspect-ratio:225/402">
+          <img class="spacerFit-poster absolute inset-0 w-full h-full" alt="嵌入式视频" src="${thumb}">
+          <video class="spacerFit-video absolute inset-0 w-full h-full" poster="${thumb}"></video>
+        </div>
+        <div class="spacerFit-slide relative overflow-hidden" style="flex:0 0 auto;height:100%;aspect-ratio:301/402">
+          <a href="/alice/status/507/photo/2"><img class="spacerFit-img absolute inset-0 w-full h-full" alt=""
+            src="https://pbs.twimg.com/media/spacerfit.jpg"></a>
+        </div>
+      </div>
+    </div>${arrows('spacerFit')}
+  </div>
+</div>`)}
+${post(501, 'fit', carousel('fit', 'height:408px', 'gap:6px;width:max-content',
+  videoSlide('fit', 'flex:none;height:402px;aspect-ratio:225/402') +
+  photoSlide('fit', 'flex:none;height:402px;aspect-ratio:301/402', 'fit')))}
+${post(502, 'over', carousel('over', 'height:408px', 'gap:6px;width:max-content',
+  videoSlide('over', 'flex:none;height:402px;aspect-ratio:600/402') +
+  photoSlide('over', 'flex:none;height:402px;aspect-ratio:600/402', 'over1') +
+  photoSlide('over', 'flex:none;height:402px;aspect-ratio:600/402', 'over2')))}
+${post(503, 'grid', `<div class="grid-wrap">
+  <div class="grid-frame relative w-full overflow-hidden" style="aspect-ratio:2/1">
+    <div style="display:grid;grid-template-columns:1fr 1fr;height:100%">
+      <div class="grid-cell relative overflow-hidden">
+        <div data-testid="tweetPhoto" style="position:relative;width:100%;height:100%">
+          <img class="grid-poster absolute inset-0 w-full h-full" alt="嵌入式视频" src="${thumb}">
+          <video class="grid-video absolute inset-0 w-full h-full" poster="${thumb}"></video>
+        </div>
+      </div>
+      <div class="grid-cell2 relative overflow-hidden">
+        <a href="/alice/status/503/photo/2"><img class="grid-img absolute inset-0 w-full h-full" alt=""
+          src="https://pbs.twimg.com/media/grid2.jpg"></a>
+      </div>
+    </div>
+  </div>
+</div>`)}
+${post(504, 'ratioFit', carousel('ratioFit', 'aspect-ratio:1700/800',
+  'gap:6px;width:max-content;align-items:center',
+  videoSlide('ratioFit', 'flex:none;height:402px;aspect-ratio:225/402') +
+  photoSlide('ratioFit', 'flex:none;height:402px;aspect-ratio:301/402', 'ratioFit')))}
+${post(505, 'pct', carousel('pct', 'height:408px', 'width:100%',
+  videoSlide('pct', 'flex:0 0 30%;height:402px') +
+  photoSlide('pct', 'flex:0 0 30%;height:402px', 'pct')))}
+${post(506, 'bleed', `<div class="flex flex-col">
+  <div class="bleed-frame relative w-full" style="height:408px">
+    <div class="bleed-abs absolute inset-0">
+      <div class="bleed-scroller flex h-full" style="margin:0 -14px;padding:0 16px;gap:6px;overflow-x:auto;scroll-snap-type:x mandatory">
+        <div class="bleed-slide relative overflow-hidden" style="flex:0 0 auto;height:402px;aspect-ratio:225/402">
+          <img class="bleed-poster absolute inset-0 w-full h-full" alt="嵌入式视频" src="${thumb}">
+          <video class="bleed-video absolute inset-0 w-full h-full" poster="${thumb}"></video>
+        </div>
+        <div class="bleed-slide relative overflow-hidden" style="flex:0 0 auto;height:402px;aspect-ratio:301/402">
+          <a href="/alice/status/506/photo/2"><img class="bleed-img absolute inset-0 w-full h-full" alt=""
+            src="https://pbs.twimg.com/media/bleed.jpg"></a>
+        </div>
+      </div>
+    </div>${arrows('bleed')}
+  </div>
+</div>`)}
+</main>
+<div id="result">pending</div>
+<script>
+  const store = new Map();
+  store.set('ohmyx.settings.v1', { layout: ${JSON.stringify(layout)} });
+  window.GM_getValue = (k, f) => (store.has(k) ? store.get(k) : f);
+  window.GM_setValue = (k, v) => store.set(k, v);
+  window.GM_addStyle = (css) => {
+    const s = document.createElement('style');
+    s.textContent = css; document.head.appendChild(s); return s;
+  };
+  window.GM_registerMenuCommand = () => {};
+  window.GM_info = { script: { version: '0.0.0-test' } };
+  window.unsafeWindow = window;
+</script>
+<script src="bundle.js"></script>
+<script>
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const box = (el) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { w: Math.round(r.width), h: Math.round(r.height),
+             x: Math.round(r.x), right: Math.round(r.right),
+             cls: el.className,
+             display: getComputedStyle(el).display,
+             fitW: el.style.getPropertyValue('--omx-frame-fit-w') || null };
+  };
+  const measure = (cls, root = document) => {
+    const frame = root.querySelector('.' + cls + '-frame');
+    const scroller = root.querySelector('.' + cls + '-scroller');
+    return {
+      frame: box(frame),
+      prev: box(root.querySelector('.' + cls + '-prev')),
+      next: box(root.querySelector('.' + cls + '-next')),
+      slide: box(root.querySelector('.' + cls + '-slide')),
+      scroller: scroller ? {
+        scrollWidth: scroller.scrollWidth, clientWidth: scroller.clientWidth,
+        scrollLeft: scroller.scrollLeft,
+      } : null,
+    };
+  };
+  (async () => {
+    await wait(500);
+    const out = { column: Math.round(document.querySelector('main').getBoundingClientRect().width) };
+    for (const cls of ['fit', 'over', 'ratioFit', 'pct', 'bleed', 'spacerFit']) out[cls] = measure(cls);
+    out.grid = {
+      frame: box(document.querySelector('.grid-frame')),
+      cell: box(document.querySelector('.grid-cell')),
+      cell2: box(document.querySelector('.grid-cell2')),
+    };
+    // Overflow carousel still pages.
+    const overScroller = document.querySelector('.over-scroller');
+    overScroller.scrollLeft = 200;
+    out.overScrollLeft = overScroller.scrollLeft;
+    overScroller.scrollLeft = 0;
+    // Popup clone of the fit post: re-verdict at popup geometry.
+    document.querySelector('[data-case="fit"] .text-body').click();
+    await wait(1000);
+    let popup = document.querySelector('.omx-tweet-popup');
+    out.popupFit = popup && !popup.hidden ? measure('fit', popup) : null;
+    popup?.querySelector('.omx-tp-close')?.click();
+    await wait(200);
+    // Popup clone of the overflow post: arrows live, scrollable.
+    document.querySelector('[data-case="over"] .text-body').click();
+    await wait(1000);
+    popup = document.querySelector('.omx-tweet-popup');
+    out.popupOver = popup && !popup.hidden ? measure('over', popup) : null;
+    popup?.querySelector('.omx-tp-close')?.click();
+    await wait(200);
+    // Resize narrower than the extent: fit drops, arrows return.
+    document.querySelector('main').style.width = '400px';
+    window.dispatchEvent(new Event('resize'));
+    await wait(800);
+    out.fitNarrow = measure('fit');
+    // Resize back: fit re-applies, arrows hide again.
+    document.querySelector('main').style.width = '1700px';
+    window.dispatchEvent(new Event('resize'));
+    await wait(800);
+    out.fitWide = measure('fit');
+    out.spacerFitLate = measure('spacerFit');
+    document.getElementById('result').textContent = JSON.stringify(out);
+  })();
+</script>
+</body></html>`;
+}
+
+test('carousel fit geometry: shrink-to-content, dead arrows, grid/overflow unchanged', async (t) => {
+  if (!chrome) {
+    t.skip('headless Chromium not available');
+    return;
+  }
+  const bundle = await readFile(new URL('../dist/oh-my-x.user.js', import.meta.url), 'utf8');
+  const dir = await mkdtemp(join(tmpdir(), 'omx-geometry-fit-'));
+  await writeFile(join(dir, 'bundle.js'), bundle);
+  const layout = {
+    enabled: true, leftPct: 16, centerPct: 68, rightPct: 16,
+    hideLeft: false, hideSidebar: false, fullWidth: false,
+    centerFill: true, align: 'left', rightGap: 16,
+    imageScale: 0.5, imageMaxHeight: 50, navDensity: 'default',
+    defaultsMigrated: true,
+  };
+  await writeFile(join(dir, 'f.html'), carouselFitFixture(layout));
+  const { stdout } = await run(chrome, [
+    '--headless=new', '--disable-gpu', '--no-sandbox',
+    '--window-size=1900,941', '--virtual-time-budget=8000',
+    '--dump-dom', `file://${join(dir, 'f.html')}`,
+  ], { timeout: 60000 });
+  const m = stdout.match(/<div id="result">(\{.*?\})<\/div>/s);
+  assert.ok(m, 'carousel fit fixture reports');
+  const r = JSON.parse(m[1]);
+  assert.equal(r.column, 1700);
+
+  // Slides total 225 + 6 + 301 = 532 < column: frame hugs the
+  // extent, centred, arrows hidden/tagged.
+  assert.ok(Math.abs(r.fit.frame.w - 532) <= 3, `fit frame ~532, got ${r.fit.frame.w} (${r.fit.frame.cls})`);
+  assert.ok(r.fit.frame.cls.includes('omx-fit-frame'), `fit tagged (${r.fit.frame.cls})`);
+  assert.equal(r.fit.frame.fitW, '532px');
+  assert.ok(Math.abs(r.fit.frame.x - (1700 - 532) / 2) <= 3, `fit centred x~584, got ${r.fit.frame.x}`);
+  assert.ok(Math.abs(r.fit.frame.h - 408) <= 3, `fit height kept, got ${r.fit.frame.h}`);
+  for (const arrow of [r.fit.prev, r.fit.next]) {
+    assert.ok(arrow.cls.includes('omx-arrow-hidden'), `fit arrow tagged (${arrow.cls})`);
+    assert.equal(arrow.display, 'none', 'fit arrow hidden');
+  }
+
+  // Slides overflow the column: frame 100%, scrollable, arrows live.
+  assert.ok(Math.abs(r.over.frame.w - 1700) <= 3, `overflow frame full width, got ${r.over.frame.w}`);
+  assert.ok(!r.over.frame.cls.includes('omx-fit-frame'), 'overflow frame not fit');
+  assert.ok(r.over.scroller.scrollWidth > r.over.scroller.clientWidth,
+    `overflow scroller overflows ${r.over.scroller.scrollWidth}/${r.over.scroller.clientWidth}`);
+  assert.ok(r.overScrollLeft > 0, `overflow carousel pages, scrollLeft ${r.overScrollLeft}`);
+  for (const arrow of [r.over.prev, r.over.next]) {
+    assert.ok(!arrow.cls.includes('omx-arrow-hidden'), 'overflow arrow not tagged');
+    assert.notEqual(arrow.display, 'none', 'overflow arrow visible');
+  }
+
+  // Photo grid: cells % width, frame ratio-capped as before, no fit.
+  assert.ok(!r.grid.frame.cls.includes('omx-fit-frame'), 'grid frame not fit');
+  assert.ok(Math.abs(r.grid.frame.w - 854) <= 3, `grid frame ~854, got ${r.grid.frame.w}`);
+  assert.ok(Math.abs(r.grid.cell.w - r.grid.frame.w / 2) <= 3, 'grid cell half frame');
+  assert.ok(Math.abs(r.grid.cell2.w - r.grid.frame.w / 2) <= 3, 'grid cell2 half frame');
+
+  // Ratio carousel: slides fill the ratio frame height (427, the
+  // 50vh cap), so extent is 239 + 6 + 320 = 565; width hugs it,
+  // height preserved (not re-derived from the narrower width,
+  // which would scale the slides down to ~266px tall).
+  assert.ok(Math.abs(r.ratioFit.frame.w - 565) <= 3, `ratioFit frame ~565, got ${r.ratioFit.frame.w}`);
+  assert.ok(Math.abs(r.ratioFit.frame.h - 427) <= 3, `ratioFit height ~427, got ${r.ratioFit.frame.h}`);
+  assert.ok(Math.abs(r.ratioFit.slide.h - 427) <= 3, `ratioFit slide height kept, got ${r.ratioFit.slide.h}`);
+  assert.ok(Math.abs(r.ratioFit.frame.x - (1700 - 565) / 2) <= 3, 'ratioFit centred');
+  assert.equal(r.ratioFit.next.display, 'none', 'ratioFit arrow hidden');
+
+  // %-sized slides: no fit (would iterate-shrink), frame full
+  // width, but arrows still hidden — every slide is visible.
+  assert.ok(!r.pct.frame.cls.includes('omx-fit-frame'), 'pct frame not fit');
+  assert.ok(Math.abs(r.pct.frame.w - 1700) <= 3, `pct frame full width, got ${r.pct.frame.w}`);
+  assert.equal(r.pct.next.display, 'none', 'pct arrow hidden (all visible)');
+
+  // Real-X ScrollSnap-List bleed (phaseAF dump, sid
+  // 2133060298819154072): the snap scroller is wider than the
+  // column (margin -14px / padding 16px a side; live clientWidth
+  // == scrollWidth == 950 in a 918px column) with flex:0 0 auto
+  // aspect-sized slide cells. The 28-32px bleed is not paging
+  // overflow: fit still applies and arrows hide. (scrollWidth -
+  // available read the bleed as overflow > 24 and the fit never
+  // triggered on real X while this fixture passed.)
+  // Post-fit the scroller is frame + 28px bleed (pre-fit it was
+  // column + 28); either way it is wider than the frame it pages.
+  assert.ok(r.bleed.scroller.clientWidth > r.bleed.frame.w + 20,
+    `bleed scroller wider than frame, got ${r.bleed.scroller.clientWidth} vs frame ${r.bleed.frame.w}`);
+  assert.ok(r.bleed.scroller.scrollWidth <= r.bleed.scroller.clientWidth + 8,
+    `bleed scroller has no paging overflow ${r.bleed.scroller.scrollWidth}/${r.bleed.scroller.clientWidth}`);
+  assert.ok(Math.abs(r.bleed.frame.w - 532) <= 3, `bleed fit frame ~532, got ${r.bleed.frame.w} (${r.bleed.frame.cls})`);
+  assert.ok(r.bleed.frame.cls.includes('omx-fit-frame'), `bleed fit tagged (${r.bleed.frame.cls})`);
+  assert.ok(Math.abs(r.bleed.frame.x - (1700 - 532) / 2) <= 3, `bleed fit centred, got ${r.bleed.frame.x}`);
+  for (const arrow of [r.bleed.prev, r.bleed.next]) {
+    assert.ok(arrow.cls.includes('omx-arrow-hidden'), `bleed arrow tagged (${arrow.cls})`);
+    assert.equal(arrow.display, 'none', 'bleed arrow hidden');
+  }
+
+  // Popup clone: fit re-verdicts at popup geometry (frame hugs
+  // the 532px extent under the 680px cap, arrows hidden);
+  // overflow clone keeps live arrows and a scrollable track.
+  assert.ok(r.popupFit?.frame, 'popup fit frame');
+  assert.ok(Math.abs(r.popupFit.frame.w - 532) <= 3, `popup fit frame ~532, got ${r.popupFit.frame.w} (${r.popupFit.frame.cls})`);
+  assert.equal(r.popupFit.next.display, 'none', 'popup fit arrow hidden');
+  assert.ok(r.popupOver?.frame, 'popup overflow frame');
+  assert.ok(Math.abs(r.popupOver.frame.w - 680) <= 3, `popup overflow frame ~680, got ${r.popupOver.frame.w}`);
+  assert.notEqual(r.popupOver.next.display, 'none', 'popup overflow arrow visible');
+  // (Clone track width is forced to the frame by the popup
+  // nested-shell rule, so scrollWidth does not report the slide
+  // overflow in this fixture; timeline overflow above asserts
+  // real paging. Here: extent still overflows the 680px frame.)
+  assert.ok(r.popupOver.slide.w * 3 > r.popupOver.frame.w,
+    `popup overflow extent overflows frame, slide ${r.popupOver.slide.w} frame ${r.popupOver.frame.w}`);
+
+  // Resize: narrower than the extent caps the fit frame at the
+  // column and restores arrows (the measured fit is kept, not
+  // dropped — dropping it let spacer-height slides shrink and
+  // re-fit collapsed, see spacerFit below); wider re-applies.
+  assert.ok(Math.abs(r.fitNarrow.frame.w - 400) <= 3, `narrow fit frame ~400, got ${r.fitNarrow.frame.w}`);
+  assert.ok(r.fitNarrow.frame.cls.includes('omx-fit-frame'), 'narrow fit kept (capped)');
+  assert.notEqual(r.fitNarrow.next.display, 'none', 'narrow arrow restored');
+  assert.ok(Math.abs(r.fitWide.frame.w - 532) <= 3, `wide fit frame ~532, got ${r.fitWide.frame.w}`);
+  assert.equal(r.fitWide.next.display, 'none', 'wide arrow hidden again');
+
+  // Spacer-height fit (phaseAF live drift): frame height from a
+  // padding-bottom % spacer (25% of 1700 = 425), slides height:
+  // 100% aspect-sized (238 + 6 + 318 = 562 extent). Narrowing
+  // the frame must not drop its height (425 -> spacer % of the
+  // fit width) and shrink the slides into a narrower re-fit
+  // every pass: measured height is pinned and an existing fit
+  // never updates downward. Still ~562x425 after the resize
+  // round-trip reclassifies.
+  for (const [name, m] of [['spacerFit', r.spacerFit], ['spacerFitLate', r.spacerFitLate]]) {
+    assert.ok(m.frame.cls.includes('omx-fit-frame'), `${name} fit tagged (${m.frame.cls})`);
+    assert.ok(Math.abs(m.frame.w - 562) <= 6, `${name} frame ~562, got ${m.frame.w}`);
+    assert.ok(Math.abs(m.frame.h - 425) <= 6, `${name} height pinned ~425, got ${m.frame.h}`);
+    assert.ok(Math.abs(m.slide.h - 425) <= 6, `${name} slide height kept ~425, got ${m.slide.h}`);
+    assert.equal(m.next.display, 'none', `${name} arrow hidden`);
+  }
+});

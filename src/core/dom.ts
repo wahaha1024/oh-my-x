@@ -60,10 +60,72 @@ export function postElements(root: ParentNode = document): HTMLElement[] {
  * passed in does not match ARTICLE_SELECTOR, its own nodes resolve
  * to the outer wrapper, quoted nodes to the quoted element inside).
  */
-export function isOwnPostNode(article: Element, node: Element): boolean {
+/**
+ * Is `card` a quoted-post card inside `article`, rather than a
+ * link/article card or a bare media wrapper? New-DOM quotes render
+ * as div[role="link"] with author/text/time chrome but no nested
+ * article element. A pure-media quote may have no body text, so
+ * author/status chrome beside media also qualifies; a card holding
+ * the main body text or the engagement bar is the post itself.
+ */
+export function isQuoteCard(article: Element, card: Element): boolean {
+  if (card === article || !article.contains(card)) return false;
+  if (card.querySelector('.x-engagement-button')) return false;
+  const mainText = article.querySelector(POST_TEXT_SELECTOR);
+  if (mainText && card.contains(mainText)) return false;
+  if (card.querySelector(POST_TEXT_SELECTOR)) return true;
+  if (card.querySelector('a[href*="/status/"] time')) return true;
+  const hasMedia = !!card.querySelector('img, video');
+  const hasAuthorChrome = !!card.querySelector(
+    'a[href*="/status/"], a[href^="/"]:not([href*="/status/"]):not([href*="/photo/"]), time',
+  );
+  return hasMedia && hasAuthorChrome;
+}
+
+/** Quoted regions inside a post: nested post elements plus
+ *  role="link" quote cards (outermost only, deduped). */
+export function quotedRegionsOf(article: Element): Element[] {
+  const regions: Element[] = [];
+  for (const el of article.querySelectorAll(ARTICLE_SELECTOR)) {
+    if (el !== article) regions.push(el);
+  }
+  for (const card of article.querySelectorAll('[role="link"]')) {
+    if (isQuoteCard(article, card)) regions.push(card);
+  }
+  return regions.filter(
+    (region, i) =>
+      !regions.some((other, j) => j !== i && other.contains(region)),
+  );
+}
+
+/**
+ * The media scope a node belongs to inside `article`: the article
+ * itself, a nested quoted article, or a role="link" quote card.
+ * This is THE attribution rule for classification, download,
+ * lightbox and carousel alike — when only classification used it,
+ * quoted media leaked into the outer post's download/lightbox/
+ * carousel (audit 2026-12-16 P1). A bare media link wrapper (no
+ * post chrome) stays own-post media.
+ */
+export function mediaScopeOf(article: Element, node: Element): Element {
   const owner = node.closest(ARTICLE_SELECTOR);
-  if (!owner || owner === article) return true;
-  return !article.contains(owner);
+  if (owner && owner !== article && article.contains(owner)) return owner;
+  // Walk every role="link" ancestor: a quoted photo's own anchor
+  // is also role="link" (real X old DOM) and sits INSIDE the
+  // quote card — closest() alone stops at the photo anchor, which
+  // is not a quote card, and the quote media leaked (phaseAH).
+  for (
+    let card = node.closest('[role="link"]');
+    card && article.contains(card);
+    card = card.parentElement?.closest('[role="link"]') ?? null
+  ) {
+    if (isQuoteCard(article, card)) return card;
+  }
+  return article;
+}
+
+export function isOwnPostNode(article: Element, node: Element): boolean {
+  return mediaScopeOf(article, node) === article;
 }
 
 /** The post's own status link (never the /analytics views link,
@@ -202,20 +264,31 @@ export function actionBarOf(article: Element): HTMLElement | null {
   );
 }
 
-/** Post media <img> elements (old tweetPhoto + new pbs.twimg.com/media), deduped. */
-export function postImagesOf(article: Element): HTMLImageElement[] {
+/** Every post-media <img> under the article, quoted scopes
+ *  included (media classification marks quote frames too). */
+export function allPostImagesOf(article: Element): HTMLImageElement[] {
   const seen = new Set<string>();
   const out: HTMLImageElement[] = [];
-  for (const img of article.querySelectorAll<HTMLImageElement>(POST_IMAGE_SELECTOR)) {
-    // Own post only: a quoted post's photo must not make the
-    // outer single photo count as multi (full-column, unscaled).
-    if (img.closest(ARTICLE_SELECTOR) !== article) continue;
+  // Not POST_IMAGE_SELECTOR: its :is(article) ancestor branch
+  // does not match when the scope root is a quote card inside the
+  // article (qSA scoping), which emptied quote-scope image lists.
+  for (const img of article.querySelectorAll<HTMLImageElement>(
+    '[data-testid="tweetPhoto"] img, img[src*="pbs.twimg.com/media/"]',
+  )) {
     const src = img.src || img.getAttribute('src') || '';
     if (!src || seen.has(src)) continue;
     seen.add(src);
     out.push(img);
   }
   return out;
+}
+
+/** The post's OWN media <img> elements (old tweetPhoto + new
+ *  pbs.twimg.com/media), deduped. Quoted media (nested article or
+ *  role="link" card) is excluded by mediaScopeOf — download,
+ *  lightbox, carousel and records must never claim it. */
+export function postImagesOf(article: Element): HTMLImageElement[] {
+  return allPostImagesOf(article).filter((img) => isOwnPostNode(article, img));
 }
 
 // --- Multi-photo carousel ---------------------------------------
@@ -533,7 +606,11 @@ export function carouselDotAt(
   clientX: number,
   clientY: number,
 ): CarouselDot | null {
-  for (const dot of carouselDotsOf(root)) {
+  // A post can hold two carousels (own + quoted); dots are counted
+  // per media scope, so hit-test every scope, not just the outer
+  // post (whose slide count excludes the quote's).
+  const scopes = [root, ...quotedRegionsOf(root)];
+  for (const dot of scopes.flatMap((scope) => carouselDotsOf(scope))) {
     const r = dot.el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) continue;
     if (

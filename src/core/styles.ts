@@ -483,41 +483,119 @@ const BASE_CSS = `
 /* Popup media caps (live 2026-12-15): clone frames are sized for
    the widened timeline column; at 66.7vw they upscale past natural
    size and fill the first screen. Cap width at natural/680px and
-   height at 52vh; nested frames fill the capped outer frame. */
-.omx-tp-body .omx-media-frame,
-.omx-tp-body .omx-media-shell {
+   height at 52vh; nested frames fill the capped outer frame.
+   Aspect-synced (v0.9.40): width is also capped at 52vh * ratio
+   and height derives from aspect-ratio, so the clone is never the
+   fixed 680x52vh box a portrait video letterboxed inside (fill
+   0.354, phaseAB). Ratio unknown: the 999 fallback leaves the
+   previous caps standing and no aspect-ratio applies. */
+.omx-tweet-popup .omx-tp-body .omx-media-frame,
+.omx-tweet-popup .omx-tp-body .omx-media-shell {
   /* Definite vw-based width (never %): tall frames sit in
      shrink-to-fit wrappers where % width collapses to 0. */
-  width: min(64vw, var(--omx-natural-w, 680px), 680px) !important;
-  max-width: min(64vw, var(--omx-natural-w, 680px), 680px) !important;
+  width: min(64vw, var(--omx-natural-w, 680px), 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+  max-width: min(64vw, var(--omx-natural-w, 680px), 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
   max-height: 52vh !important;
   margin-inline: auto !important;
 }
-.omx-tp-body .omx-media-frame .omx-media-frame,
-.omx-tp-body .omx-media-shell .omx-media-frame {
+.omx-tweet-popup .omx-tp-body .omx-ratio-frame {
+  aspect-ratio: var(--omx-frame-ratio-num) / 1 !important;
+  height: auto !important;
+}
+/* Inner chain fills the synced frame (a native aspect shell
+   shorter than the frame would leave the video/controls in a
+   sub-box with blank below); nested frames/shells fill the outer
+   frame instead of re-deriving their own box inside it. */
+.omx-tweet-popup .omx-tp-body .omx-ratio-frame .omx-media-cap,
+.omx-tweet-popup .omx-tp-body .omx-ratio-frame .omx-media-shell {
+  height: 100% !important;
+  max-height: 100% !important;
+}
+.omx-tweet-popup .omx-tp-body .omx-media-frame .omx-media-frame,
+.omx-tweet-popup .omx-tp-body .omx-media-shell .omx-media-frame,
+.omx-tweet-popup .omx-tp-body .omx-media-frame .omx-media-shell,
+.omx-tweet-popup .omx-tp-body .omx-media-shell .omx-media-shell {
   width: 100% !important;
   max-width: 100% !important;
 }
+.omx-tweet-popup .omx-tp-body .omx-media-frame .omx-ratio-frame,
+.omx-tweet-popup .omx-tp-body .omx-media-shell .omx-ratio-frame {
+  height: 100% !important;
+  max-height: 100% !important;
+  aspect-ratio: auto !important;
+}
 /* Multi-photo carousel frame: cap by viewport, not by one photo's
    natural width (the shared frame would shrink to the smallest /
-   last photo and squeeze the snap track). */
-.omx-tp-body .omx-media-frame.omx-multi-photo {
-  width: min(64vw, 680px) !important;
-  max-width: min(64vw, 680px) !important;
+   last photo and squeeze the snap track); the container ratio
+   still caps width so height stays synced instead of letterboxing
+   the track at 52vh. */
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-multi-photo,
+.omx-tweet-popup .omx-tp-body .omx-media-shell.omx-multi-photo {
+  width: min(64vw, 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+  max-width: min(64vw, 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+}
+/* A multi shell/frame nested inside the capped outer frame fills
+   it; the viewport cap above is for the outermost box only. */
+.omx-tweet-popup .omx-tp-body .omx-media-frame .omx-media-frame.omx-multi-photo,
+.omx-tweet-popup .omx-tp-body .omx-media-frame .omx-media-shell.omx-multi-photo,
+.omx-tweet-popup .omx-tp-body .omx-media-shell .omx-media-frame.omx-multi-photo {
+  width: 100% !important;
+  max-width: 100% !important;
 }
 /* A potential scroll container is never overflow:hidden, in the
    popup clone either: whichever ancestor X made the snap
    scroller (frame, shell or inner track) keeps paging. */
-.omx-tp-body .omx-media-frame.omx-multi-photo,
-.omx-tp-body .omx-media-shell.omx-multi-photo,
-.omx-tp-body .omx-scroll-x {
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-multi-photo,
+.omx-tweet-popup .omx-tp-body .omx-media-shell.omx-multi-photo,
+.omx-tweet-popup .omx-tp-body .omx-scroll-x {
   overflow-x: auto !important;
   overflow-y: hidden !important;
   scrollbar-width: none;
 }
-.omx-tp-body img[src*="pbs.twimg.com/media/"],
-.omx-tp-body img[src*="pbs.twimg.com/card_img/"],
-.omx-tp-body video {
+/* Old-DOM spacer frame in the clone: the timeline spacer
+   selector outranks the popup frame rule above, so restate the
+   popup cap at higher specificity (multi variant included). */
+.omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+  width: min(64vw, var(--omx-natural-w, 680px), 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+  max-width: min(64vw, var(--omx-natural-w, 680px), 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+  margin-inline: auto !important;
+}
+.omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame.omx-multi-photo:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+  width: min(64vw, 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+  max-width: min(64vw, 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+}
+/* Shrink-to-content carousel in the clone (round 3): classify
+   measured the clone's own slide extent (--omx-frame-fit-w) at
+   popup geometry, so the frame hugs the slides instead of the
+   680px cap leaving white space (and dead arrows) beside them.
+   A ratio fit frame keeps its measured height: deriving height
+   from the narrower width would scale every slide down. Placed
+   after the nested-fill and spacer rules it must outrank. */
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-multi-photo.omx-fit-frame,
+.omx-tweet-popup .omx-tp-body .omx-media-shell.omx-multi-photo.omx-fit-frame,
+.omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+  width: min(var(--omx-frame-fit-w, 680px), 64vw, 680px) !important;
+  max-width: min(var(--omx-frame-fit-w, 680px), 64vw, 680px) !important;
+  margin-inline: auto !important;
+}
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-multi-photo.omx-fit-frame,
+.omx-tweet-popup .omx-tp-body .omx-media-shell.omx-multi-photo.omx-fit-frame {
+  aspect-ratio: auto !important;
+  height: min(var(--omx-frame-fit-h, 52vh), 52vh) !important;
+}
+/* Dead carousel arrows (round 3): classify tags prev/next
+   .omx-arrow-hidden when every slide is already visible
+   (nothing to page to) and restores them when the carousel can
+   scroll. Global, not layout-gated: a dead arrow in white space
+   is wrong with layout tuning off too, and the popup clone
+   shares the tag. */
+.omx-arrow-hidden { display: none !important; }
+.omx-tweet-popup .omx-tp-body img[src*="pbs.twimg.com/media/"],
+.omx-tweet-popup .omx-tp-body img[src*="pbs.twimg.com/card_img/"],
+.omx-tweet-popup .omx-tp-body img[src*="pbs.twimg.com/amplify_video_thumb/"],
+.omx-tweet-popup .omx-tp-body img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+.omx-tweet-popup .omx-tp-body img[src*="pbs.twimg.com/tweet_video_thumb/"],
+.omx-tweet-popup .omx-tp-body video {
   max-width: 100% !important;
   max-height: 52vh !important;
   object-fit: contain !important;
@@ -528,7 +606,7 @@ const BASE_CSS = `
    post (holds the action bar) must not disable text/links/buttons,
    and a sibling post photo sharing the frame stays clickable.
    prepareCloneMedia's inline pass covers the narrowed branch. */
-.omx-tp-body .omx-media-frame:has(video):not(:has(.x-engagement-button)) :not(video):not(img[src*="pbs.twimg.com/media/"]):not(img[src*="pbs.twimg.com/card_img/"]),
+.omx-tweet-popup .omx-tp-body .omx-media-frame:has(video):not(:has(.x-engagement-button)) :not(video):not(img[src*="pbs.twimg.com/media/"]):not(img[src*="pbs.twimg.com/card_img/"]),
 .omx-tp-body .omx-media-shell:has(video):not(:has(.x-engagement-button)) :not(video):not(img[src*="pbs.twimg.com/media/"]):not(img[src*="pbs.twimg.com/card_img/"]) {
   pointer-events: none !important;
 }
@@ -539,6 +617,46 @@ const BASE_CSS = `
   background-size: contain !important;
   background-repeat: no-repeat !important;
   background-position: center !important;
+}
+/* Popup clone ancestor sync (phaseAC round 2): the portrait clone
+   frame was 238x424 inside a 285x134 overflow-hidden player
+   ancestor that never got tagged, so only a strip showed.
+   prepareCloneMedia tags media-only ancestors above the frame as
+   shells (width/aspect rules above then size them with the
+   frame); these rules make every player layer inside the synced
+   frame fill it, keep a non-multi shell above the frame from
+   clipping it, and cover-fill multi/cover cells like native. */
+.omx-tweet-popup .omx-tp-body .omx-media-frame [data-testid="videoComponent"],
+.omx-tweet-popup .omx-tp-body .omx-media-frame [data-testid="videoPlayer"],
+.omx-tweet-popup .omx-tp-body .omx-media-frame [data-testid="tweetPhoto"],
+.omx-tweet-popup .omx-tp-body .omx-media-frame [data-testid="placementTracking"],
+.omx-tweet-popup .omx-tp-body .omx-media-shell [data-testid="videoComponent"],
+.omx-tweet-popup .omx-tp-body .omx-media-shell [data-testid="videoPlayer"],
+.omx-tweet-popup .omx-tp-body .omx-media-shell [data-testid="tweetPhoto"],
+.omx-tweet-popup .omx-tp-body .omx-media-shell [data-testid="placementTracking"] {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+}
+.omx-tweet-popup .omx-tp-body .omx-media-shell:has(> .omx-media-frame, > .omx-media-shell):not(.omx-multi-photo) {
+  overflow: visible !important;
+}
+.omx-tweet-popup .omx-tp-body .omx-multi-photo video,
+.omx-tweet-popup .omx-tp-body .omx-cover-frame video,
+.omx-tweet-popup .omx-tp-body .omx-multi-photo .omx-video-poster,
+.omx-tweet-popup .omx-tp-body .omx-cover-frame .omx-video-poster,
+.omx-tweet-popup .omx-tp-body .omx-multi-photo img[src*="pbs.twimg.com/amplify_video_thumb/"],
+.omx-tweet-popup .omx-tp-body .omx-multi-photo img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+.omx-tweet-popup .omx-tp-body .omx-multi-photo img[src*="pbs.twimg.com/tweet_video_thumb/"],
+.omx-tweet-popup .omx-tp-body .omx-cover-frame img[src*="pbs.twimg.com/amplify_video_thumb/"],
+.omx-tweet-popup .omx-tp-body .omx-cover-frame img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+.omx-tweet-popup .omx-tp-body .omx-cover-frame img[src*="pbs.twimg.com/tweet_video_thumb/"] {
+  object-fit: cover !important;
+}
+.omx-tp-body .omx-multi-photo [data-testid="tweetPhoto"]:has(video) div[style*="background-image"],
+.omx-tp-body .omx-cover-frame [data-testid="tweetPhoto"]:has(video) div[style*="background-image"] {
+  background-size: cover !important;
 }
 .omx-tp-comment[data-depth] { border-left: 2px solid rgba(128, 128, 128, .35); }
 .omx-tp-body [data-omx-quote-url],
@@ -1498,18 +1616,28 @@ export function applyLayout(layout: LayoutSettings): void {
       min-height: 0 !important;
     }
 
-    /* Full-width media: photos fill the (possibly wide) post column. */
+    /* Full-width media: photos fill the (possibly wide) post column.
+       No-letterbox wins over full width (v0.9.40): the frame/shell
+       width is still capped at max-height * ratio, or a wide column
+       + short viewport distorts the frame to column x 50vh and the
+       media letterboxes inside it. Ratio unknown: 999 fallback
+       leaves full width standing. */
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
     html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
-    html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) { width: 100% !important; }
+    html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      margin-inline: auto !important;
+    }
     /* New DOM frames are tagged .omx-media-frame by mediaFrames.ts;
        outer aspect shells above the first overflow-hidden layer are
        .omx-media-shell (the outermost shell is the frame). */
     html[data-omx-full-media="1"] .omx-media-frame,
     html[data-omx-full-media="1"] .omx-media-shell {
-      width: 100% !important;
-      max-width: 100% !important;
+      width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      margin-inline: auto !important;
     }
 
     /* Media size: the photo block takes a share of the post column
@@ -1538,11 +1666,16 @@ export function applyLayout(layout: LayoutSettings): void {
        (percentage width against an indefinite containing block) is
        covered by the min(...,100%) cap plus the max-width below:
        against an indefinite width the percentage resolves as auto
-       and X's natural sizing stands. */
+       and X's natural sizing stands.
+       Aspect-synced (v0.9.40): width is also capped at
+       max-height * ratio. Scaling width alone while height pinned
+       at the 50vh cap distorted the frame (16:9 at 455x427) and
+       the contain-fit video letterboxed; now width and the
+       aspect-ratio height below shrink together. */
     :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo),
     .omx-media-frame:not(.omx-multi-photo) {
-      width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%) !important;
-      max-width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%) !important;
+      width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      max-width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       margin-inline: auto !important;
     }
     /* Multi-photo frames stay full column width (narrowing breaks
@@ -1552,18 +1685,50 @@ export function applyLayout(layout: LayoutSettings): void {
        column (live: second photo overflowed, shell 941x800). */
     /* Inline-px frames (narrow/portrait, shrink-to-fit wrapper):
        scale the definite inline width, never a column percentage
-       (indefinite containing block -> 0 width blank). Height from
-       the inline aspect ratio; max-height cap still applies. */
+       (indefinite containing block -> 0 width blank), still capped
+       at max-height * ratio so height stays synced. Height from
+       the ratio rule below. */
+    /* Quote-card media: X already sizes it as a thumbnail
+       column beside the quoted text, so imageScale must not
+       shrink it again (85px frame centred in a 169px thumb box,
+       blank either side — user screenshot 2026-12-16). Fill the
+       thumb box; the ratio cap still bounds height. */
+    .omx-media-frame.omx-quote-frame:not(.omx-multi-photo),
+    :is(div, a).omx-media-frame.omx-quote-frame:not(.omx-multi-photo):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      width: 100% !important;
+      max-width: 100% !important;
+      height: 100% !important;
+      max-height: 100% !important;
+      aspect-ratio: auto !important;
+      margin-inline: 0 !important;
+    }
+    /* Native condensed quote media cover-crops into the thumb
+       box; contain + ratio-synced height left blank either side
+       (85x85 in a 171x87 box). */
+    .omx-quote-frame img[src*="pbs.twimg.com/media/"],
+    .omx-quote-frame img[src*="pbs.twimg.com/card_img/"],
+    .omx-quote-frame .omx-video-poster,
+    .omx-quote-frame video {
+      object-fit: cover !important;
+    }
+    .omx-quote-frame [data-testid="tweetPhoto"] div[style*="background-image"] {
+      background-size: cover !important;
+    }
     .omx-media-frame.omx-inline-frame:not(.omx-multi-photo) {
-      width: min(calc(var(--omx-image-scale, 0.5) * var(--omx-frame-w)), var(--omx-frame-w)) !important;
+      width: min(calc(var(--omx-image-scale, 0.5) * var(--omx-frame-w)), var(--omx-frame-w), calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       max-width: none !important;
       height: auto !important;
-      aspect-ratio: var(--omx-frame-ratio, auto) !important;
     }
     .omx-media-frame.omx-multi-photo,
     .omx-media-shell.omx-multi-photo {
-      width: 100% !important;
-      max-width: 100% !important;
+      /* Full column, but capped at max-height * container ratio
+         and centred: shrinking the container preserves its native
+         aspect (and the snap track scrolls inside it) instead of
+         pinning height at the cap and letterboxing every slide
+         (16:9 carousel at 910x427). */
+      width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      margin-inline: auto !important;
       /* Never overflow:hidden on a potential scroll container.
          The old clip self-locked: classification read back the
          overflowX our own rule had forced to hidden, so a
@@ -1605,6 +1770,100 @@ export function applyLayout(layout: LayoutSettings): void {
       width: 100% !important;
       max-width: 100% !important;
     }
+    /* Aspect-synced frame height (v0.9.40): only when classify
+       found a ratio (.omx-ratio-frame), so spacer frames without
+       a verdict keep their native spacer height. Height derives
+       from the synced width; the max-height cap below remains as
+       a safety bound. The inner chain fills the frame: a native
+       aspect shell shorter than the frame (quote container, slide
+       cell) must stretch to it or the video/controls sit in a
+       sub-box with blank below. Nested frames fill the outer
+       frame for the same reason instead of re-deriving a
+       mismatched box inside it. */
+    .omx-media-frame.omx-ratio-frame,
+    .omx-media-shell.omx-ratio-frame {
+      aspect-ratio: var(--omx-frame-ratio-num) / 1 !important;
+      height: auto !important;
+    }
+    .omx-ratio-frame .omx-media-cap,
+    .omx-ratio-frame .omx-media-shell {
+      height: 100% !important;
+      max-height: 100% !important;
+    }
+    /* Player layers fill the synced frame in both dimensions
+       (phaseAC round 2): videoComponent/videoPlayer/tweetPhoto/
+       placementTracking are the ancestors that reserved the
+       868x408 outer box and anchor the native controls; sized
+       to the frame, the controls' bottom/right land inside it
+       instead of at the outer box's corner. Width is only
+       forced on these single-medium layers, never on caps in
+       general (a carousel track cap must keep its >100% width). */
+    .omx-ratio-frame [data-testid="videoComponent"],
+    .omx-ratio-frame [data-testid="videoPlayer"],
+    .omx-ratio-frame [data-testid="tweetPhoto"],
+    .omx-ratio-frame [data-testid="placementTracking"] {
+      width: 100% !important;
+      height: 100% !important;
+      max-width: 100% !important;
+      max-height: 100% !important;
+    }
+    .omx-media-shell .omx-ratio-frame,
+    .omx-media-frame .omx-ratio-frame {
+      height: 100% !important;
+      max-height: 100% !important;
+      aspect-ratio: auto !important;
+    }
+    /* A spacer frame nested inside an outer frame/shell fills it:
+       the spacer selector above outranks the nested width rule
+       and would scale the frame a second time inside the already
+       synced outer box. */
+    .omx-media-shell :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    .omx-media-frame :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      width: 100% !important;
+      max-width: 100% !important;
+      margin-inline: 0 !important;
+    }
+    /* Shrink-to-content carousel (round 3, detail mixed media):
+       fixed-size slides (225 + 301px) in a full-column frame left
+       ~385px of white space with the native arrows dead at the
+       frame edges. Classify measures the slide extent into
+       --omx-frame-fit-w and tags the outermost multi frame
+       .omx-fit-frame; the frame hugs the slides, capped at the
+       column (a narrower column/resize makes it scrollable again
+       and classify restores the arrows), centred by the auto
+       margins. Only carousel-evidence frames with fixed-size
+       slides narrower than the column get the tag: photo grids
+       (cells % width, extent fills the frame) and scrollable
+       carousels (extent overflows) stay full width above. A
+       ratio fit frame keeps its measured height instead of
+       deriving a shorter aspect height from the narrower width,
+       which would scale every slide down with the white space. */
+    .omx-media-frame.omx-multi-photo.omx-fit-frame,
+    .omx-media-shell.omx-multi-photo.omx-fit-frame {
+      width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
+      max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
+      margin-inline: auto !important;
+    }
+    /* Pin the measured height on every fit frame, not just ratio
+       ones (phaseAF): the real frame's height is the max-height
+       cap over a width-derived spacer (padding-bottom %), so
+       narrowing the width dropped the height below the cap and
+       the aspect-sized slides shrank with it, re-triggering a
+       narrower fit every pass (515 -> 500px drift live). */
+    .omx-media-frame.omx-multi-photo.omx-fit-frame,
+    .omx-media-shell.omx-multi-photo.omx-fit-frame {
+      aspect-ratio: auto !important;
+      height: min(var(--omx-frame-fit-h, var(--omx-image-max-height, 50vh)), var(--omx-image-max-height, 50vh)) !important;
+    }
+    /* A fit spacer frame nested in a shell/frame: the nested
+       spacer fill rule above outranks the plain fit rule. */
+    .omx-media-shell :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    html[data-omx-full-media="1"] :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
+      max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
+      margin-inline: auto !important;
+    }
     /* The direct parent of the photo no longer sets the width (it used
        to, and that is what cropped the sides); it just fills the frame.
        Keep the absolute-centering pins so a single photo stays centred
@@ -1635,7 +1894,10 @@ export function applyLayout(layout: LayoutSettings): void {
        sides/top being cropped. Avatars (/profile_images/) and
        card images (/card_img/) are not matched. */
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"],
-    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/card_img/"] {
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/card_img/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/amplify_video_thumb/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/tweet_video_thumb/"] {
       object-fit: contain !important;
     }
     /* The photo container must not paint its own background: with
@@ -1685,10 +1947,41 @@ export function applyLayout(layout: LayoutSettings): void {
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/card_img/"],
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/amplify_video_thumb/"],
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/tweet_video_thumb/"],
     .omx-media-frame video,
     .omx-media-shell video {
       max-height: var(--omx-image-max-height, 50vh) !important;
       object-fit: contain !important;
+    }
+    /* Cover-fill where the cell/box aspect is imposed and differs
+       from the video's intrinsic aspect (phaseAC round 2): multi
+       grid/carousel cells (portrait video in a near-square cell
+       filled 0.59-0.89 with contain bars; native X uses cover
+       there) and .omx-cover-frame (quote-card-imposed aspect).
+       Crop like native, never distort, no bars. Contain stays
+       for single aspect-synced frames and for photos. */
+    /* Frame+multi/cover compound selectors: the article img
+       contain rule above outranks a bare .omx-multi-photo img. */
+    .omx-media-frame.omx-multi-photo video,
+    .omx-media-shell.omx-multi-photo video,
+    .omx-media-frame.omx-cover-frame video,
+    .omx-media-frame.omx-multi-photo .omx-video-poster,
+    .omx-media-shell.omx-multi-photo .omx-video-poster,
+    .omx-media-frame.omx-cover-frame .omx-video-poster,
+    .omx-media-frame.omx-multi-photo img[src*="pbs.twimg.com/amplify_video_thumb/"],
+    .omx-media-frame.omx-multi-photo img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+    .omx-media-frame.omx-multi-photo img[src*="pbs.twimg.com/tweet_video_thumb/"],
+    .omx-media-shell.omx-multi-photo img[src*="pbs.twimg.com/amplify_video_thumb/"],
+    .omx-media-shell.omx-multi-photo img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+    .omx-media-shell.omx-multi-photo img[src*="pbs.twimg.com/tweet_video_thumb/"],
+    .omx-media-frame.omx-cover-frame img[src*="pbs.twimg.com/amplify_video_thumb/"],
+    .omx-media-frame.omx-cover-frame img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+    .omx-media-frame.omx-cover-frame img[src*="pbs.twimg.com/tweet_video_thumb/"] {
+      object-fit: cover !important;
+    }
+    .omx-multi-photo [data-testid="tweetPhoto"]:has(video) div[style*="background-image"],
+    .omx-cover-frame [data-testid="tweetPhoto"]:has(video) div[style*="background-image"] {
+      background-size: cover !important;
     }
   `;
   const style = document.createElement('style');

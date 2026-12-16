@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.39
+// @version      0.9.40
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -1407,41 +1407,119 @@ ${handle}`.toLowerCase();
 /* Popup media caps (live 2026-12-15): clone frames are sized for
    the widened timeline column; at 66.7vw they upscale past natural
    size and fill the first screen. Cap width at natural/680px and
-   height at 52vh; nested frames fill the capped outer frame. */
-.omx-tp-body .omx-media-frame,
-.omx-tp-body .omx-media-shell {
+   height at 52vh; nested frames fill the capped outer frame.
+   Aspect-synced (v0.9.40): width is also capped at 52vh * ratio
+   and height derives from aspect-ratio, so the clone is never the
+   fixed 680x52vh box a portrait video letterboxed inside (fill
+   0.354, phaseAB). Ratio unknown: the 999 fallback leaves the
+   previous caps standing and no aspect-ratio applies. */
+.omx-tweet-popup .omx-tp-body .omx-media-frame,
+.omx-tweet-popup .omx-tp-body .omx-media-shell {
   /* Definite vw-based width (never %): tall frames sit in
      shrink-to-fit wrappers where % width collapses to 0. */
-  width: min(64vw, var(--omx-natural-w, 680px), 680px) !important;
-  max-width: min(64vw, var(--omx-natural-w, 680px), 680px) !important;
+  width: min(64vw, var(--omx-natural-w, 680px), 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+  max-width: min(64vw, var(--omx-natural-w, 680px), 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
   max-height: 52vh !important;
   margin-inline: auto !important;
 }
-.omx-tp-body .omx-media-frame .omx-media-frame,
-.omx-tp-body .omx-media-shell .omx-media-frame {
+.omx-tweet-popup .omx-tp-body .omx-ratio-frame {
+  aspect-ratio: var(--omx-frame-ratio-num) / 1 !important;
+  height: auto !important;
+}
+/* Inner chain fills the synced frame (a native aspect shell
+   shorter than the frame would leave the video/controls in a
+   sub-box with blank below); nested frames/shells fill the outer
+   frame instead of re-deriving their own box inside it. */
+.omx-tweet-popup .omx-tp-body .omx-ratio-frame .omx-media-cap,
+.omx-tweet-popup .omx-tp-body .omx-ratio-frame .omx-media-shell {
+  height: 100% !important;
+  max-height: 100% !important;
+}
+.omx-tweet-popup .omx-tp-body .omx-media-frame .omx-media-frame,
+.omx-tweet-popup .omx-tp-body .omx-media-shell .omx-media-frame,
+.omx-tweet-popup .omx-tp-body .omx-media-frame .omx-media-shell,
+.omx-tweet-popup .omx-tp-body .omx-media-shell .omx-media-shell {
   width: 100% !important;
   max-width: 100% !important;
 }
+.omx-tweet-popup .omx-tp-body .omx-media-frame .omx-ratio-frame,
+.omx-tweet-popup .omx-tp-body .omx-media-shell .omx-ratio-frame {
+  height: 100% !important;
+  max-height: 100% !important;
+  aspect-ratio: auto !important;
+}
 /* Multi-photo carousel frame: cap by viewport, not by one photo's
    natural width (the shared frame would shrink to the smallest /
-   last photo and squeeze the snap track). */
-.omx-tp-body .omx-media-frame.omx-multi-photo {
-  width: min(64vw, 680px) !important;
-  max-width: min(64vw, 680px) !important;
+   last photo and squeeze the snap track); the container ratio
+   still caps width so height stays synced instead of letterboxing
+   the track at 52vh. */
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-multi-photo,
+.omx-tweet-popup .omx-tp-body .omx-media-shell.omx-multi-photo {
+  width: min(64vw, 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+  max-width: min(64vw, 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+}
+/* A multi shell/frame nested inside the capped outer frame fills
+   it; the viewport cap above is for the outermost box only. */
+.omx-tweet-popup .omx-tp-body .omx-media-frame .omx-media-frame.omx-multi-photo,
+.omx-tweet-popup .omx-tp-body .omx-media-frame .omx-media-shell.omx-multi-photo,
+.omx-tweet-popup .omx-tp-body .omx-media-shell .omx-media-frame.omx-multi-photo {
+  width: 100% !important;
+  max-width: 100% !important;
 }
 /* A potential scroll container is never overflow:hidden, in the
    popup clone either: whichever ancestor X made the snap
    scroller (frame, shell or inner track) keeps paging. */
-.omx-tp-body .omx-media-frame.omx-multi-photo,
-.omx-tp-body .omx-media-shell.omx-multi-photo,
-.omx-tp-body .omx-scroll-x {
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-multi-photo,
+.omx-tweet-popup .omx-tp-body .omx-media-shell.omx-multi-photo,
+.omx-tweet-popup .omx-tp-body .omx-scroll-x {
   overflow-x: auto !important;
   overflow-y: hidden !important;
   scrollbar-width: none;
 }
-.omx-tp-body img[src*="pbs.twimg.com/media/"],
-.omx-tp-body img[src*="pbs.twimg.com/card_img/"],
-.omx-tp-body video {
+/* Old-DOM spacer frame in the clone: the timeline spacer
+   selector outranks the popup frame rule above, so restate the
+   popup cap at higher specificity (multi variant included). */
+.omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+  width: min(64vw, var(--omx-natural-w, 680px), 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+  max-width: min(64vw, var(--omx-natural-w, 680px), 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+  margin-inline: auto !important;
+}
+.omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame.omx-multi-photo:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+  width: min(64vw, 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+  max-width: min(64vw, 680px, calc(52vh * var(--omx-frame-ratio-num, 999))) !important;
+}
+/* Shrink-to-content carousel in the clone (round 3): classify
+   measured the clone's own slide extent (--omx-frame-fit-w) at
+   popup geometry, so the frame hugs the slides instead of the
+   680px cap leaving white space (and dead arrows) beside them.
+   A ratio fit frame keeps its measured height: deriving height
+   from the narrower width would scale every slide down. Placed
+   after the nested-fill and spacer rules it must outrank. */
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-multi-photo.omx-fit-frame,
+.omx-tweet-popup .omx-tp-body .omx-media-shell.omx-multi-photo.omx-fit-frame,
+.omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+  width: min(var(--omx-frame-fit-w, 680px), 64vw, 680px) !important;
+  max-width: min(var(--omx-frame-fit-w, 680px), 64vw, 680px) !important;
+  margin-inline: auto !important;
+}
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-multi-photo.omx-fit-frame,
+.omx-tweet-popup .omx-tp-body .omx-media-shell.omx-multi-photo.omx-fit-frame {
+  aspect-ratio: auto !important;
+  height: min(var(--omx-frame-fit-h, 52vh), 52vh) !important;
+}
+/* Dead carousel arrows (round 3): classify tags prev/next
+   .omx-arrow-hidden when every slide is already visible
+   (nothing to page to) and restores them when the carousel can
+   scroll. Global, not layout-gated: a dead arrow in white space
+   is wrong with layout tuning off too, and the popup clone
+   shares the tag. */
+.omx-arrow-hidden { display: none !important; }
+.omx-tweet-popup .omx-tp-body img[src*="pbs.twimg.com/media/"],
+.omx-tweet-popup .omx-tp-body img[src*="pbs.twimg.com/card_img/"],
+.omx-tweet-popup .omx-tp-body img[src*="pbs.twimg.com/amplify_video_thumb/"],
+.omx-tweet-popup .omx-tp-body img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+.omx-tweet-popup .omx-tp-body img[src*="pbs.twimg.com/tweet_video_thumb/"],
+.omx-tweet-popup .omx-tp-body video {
   max-width: 100% !important;
   max-height: 52vh !important;
   object-fit: contain !important;
@@ -1452,7 +1530,7 @@ ${handle}`.toLowerCase();
    post (holds the action bar) must not disable text/links/buttons,
    and a sibling post photo sharing the frame stays clickable.
    prepareCloneMedia's inline pass covers the narrowed branch. */
-.omx-tp-body .omx-media-frame:has(video):not(:has(.x-engagement-button)) :not(video):not(img[src*="pbs.twimg.com/media/"]):not(img[src*="pbs.twimg.com/card_img/"]),
+.omx-tweet-popup .omx-tp-body .omx-media-frame:has(video):not(:has(.x-engagement-button)) :not(video):not(img[src*="pbs.twimg.com/media/"]):not(img[src*="pbs.twimg.com/card_img/"]),
 .omx-tp-body .omx-media-shell:has(video):not(:has(.x-engagement-button)) :not(video):not(img[src*="pbs.twimg.com/media/"]):not(img[src*="pbs.twimg.com/card_img/"]) {
   pointer-events: none !important;
 }
@@ -1463,6 +1541,46 @@ ${handle}`.toLowerCase();
   background-size: contain !important;
   background-repeat: no-repeat !important;
   background-position: center !important;
+}
+/* Popup clone ancestor sync (phaseAC round 2): the portrait clone
+   frame was 238x424 inside a 285x134 overflow-hidden player
+   ancestor that never got tagged, so only a strip showed.
+   prepareCloneMedia tags media-only ancestors above the frame as
+   shells (width/aspect rules above then size them with the
+   frame); these rules make every player layer inside the synced
+   frame fill it, keep a non-multi shell above the frame from
+   clipping it, and cover-fill multi/cover cells like native. */
+.omx-tweet-popup .omx-tp-body .omx-media-frame [data-testid="videoComponent"],
+.omx-tweet-popup .omx-tp-body .omx-media-frame [data-testid="videoPlayer"],
+.omx-tweet-popup .omx-tp-body .omx-media-frame [data-testid="tweetPhoto"],
+.omx-tweet-popup .omx-tp-body .omx-media-frame [data-testid="placementTracking"],
+.omx-tweet-popup .omx-tp-body .omx-media-shell [data-testid="videoComponent"],
+.omx-tweet-popup .omx-tp-body .omx-media-shell [data-testid="videoPlayer"],
+.omx-tweet-popup .omx-tp-body .omx-media-shell [data-testid="tweetPhoto"],
+.omx-tweet-popup .omx-tp-body .omx-media-shell [data-testid="placementTracking"] {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+}
+.omx-tweet-popup .omx-tp-body .omx-media-shell:has(> .omx-media-frame, > .omx-media-shell):not(.omx-multi-photo) {
+  overflow: visible !important;
+}
+.omx-tweet-popup .omx-tp-body .omx-multi-photo video,
+.omx-tweet-popup .omx-tp-body .omx-cover-frame video,
+.omx-tweet-popup .omx-tp-body .omx-multi-photo .omx-video-poster,
+.omx-tweet-popup .omx-tp-body .omx-cover-frame .omx-video-poster,
+.omx-tweet-popup .omx-tp-body .omx-multi-photo img[src*="pbs.twimg.com/amplify_video_thumb/"],
+.omx-tweet-popup .omx-tp-body .omx-multi-photo img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+.omx-tweet-popup .omx-tp-body .omx-multi-photo img[src*="pbs.twimg.com/tweet_video_thumb/"],
+.omx-tweet-popup .omx-tp-body .omx-cover-frame img[src*="pbs.twimg.com/amplify_video_thumb/"],
+.omx-tweet-popup .omx-tp-body .omx-cover-frame img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+.omx-tweet-popup .omx-tp-body .omx-cover-frame img[src*="pbs.twimg.com/tweet_video_thumb/"] {
+  object-fit: cover !important;
+}
+.omx-tp-body .omx-multi-photo [data-testid="tweetPhoto"]:has(video) div[style*="background-image"],
+.omx-tp-body .omx-cover-frame [data-testid="tweetPhoto"]:has(video) div[style*="background-image"] {
+  background-size: cover !important;
 }
 .omx-tp-comment[data-depth] { border-left: 2px solid rgba(128, 128, 128, .35); }
 .omx-tp-body [data-omx-quote-url],
@@ -2322,18 +2440,28 @@ ${handle}`.toLowerCase();
       min-height: 0 !important;
     }
 
-    /* Full-width media: photos fill the (possibly wide) post column. */
+    /* Full-width media: photos fill the (possibly wide) post column.
+       No-letterbox wins over full width (v0.9.40): the frame/shell
+       width is still capped at max-height * ratio, or a wide column
+       + short viewport distorts the frame to column x 50vh and the
+       media letterboxes inside it. Ratio unknown: 999 fallback
+       leaves full width standing. */
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
     html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
-    html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) { width: 100% !important; }
+    html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      margin-inline: auto !important;
+    }
     /* New DOM frames are tagged .omx-media-frame by mediaFrames.ts;
        outer aspect shells above the first overflow-hidden layer are
        .omx-media-shell (the outermost shell is the frame). */
     html[data-omx-full-media="1"] .omx-media-frame,
     html[data-omx-full-media="1"] .omx-media-shell {
-      width: 100% !important;
-      max-width: 100% !important;
+      width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      margin-inline: auto !important;
     }
 
     /* Media size: the photo block takes a share of the post column
@@ -2362,11 +2490,16 @@ ${handle}`.toLowerCase();
        (percentage width against an indefinite containing block) is
        covered by the min(...,100%) cap plus the max-width below:
        against an indefinite width the percentage resolves as auto
-       and X's natural sizing stands. */
+       and X's natural sizing stands.
+       Aspect-synced (v0.9.40): width is also capped at
+       max-height * ratio. Scaling width alone while height pinned
+       at the 50vh cap distorted the frame (16:9 at 455x427) and
+       the contain-fit video letterboxed; now width and the
+       aspect-ratio height below shrink together. */
     :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo),
     .omx-media-frame:not(.omx-multi-photo) {
-      width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%) !important;
-      max-width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%) !important;
+      width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      max-width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       margin-inline: auto !important;
     }
     /* Multi-photo frames stay full column width (narrowing breaks
@@ -2376,18 +2509,50 @@ ${handle}`.toLowerCase();
        column (live: second photo overflowed, shell 941x800). */
     /* Inline-px frames (narrow/portrait, shrink-to-fit wrapper):
        scale the definite inline width, never a column percentage
-       (indefinite containing block -> 0 width blank). Height from
-       the inline aspect ratio; max-height cap still applies. */
+       (indefinite containing block -> 0 width blank), still capped
+       at max-height * ratio so height stays synced. Height from
+       the ratio rule below. */
+    /* Quote-card media: X already sizes it as a thumbnail
+       column beside the quoted text, so imageScale must not
+       shrink it again (85px frame centred in a 169px thumb box,
+       blank either side — user screenshot 2026-12-16). Fill the
+       thumb box; the ratio cap still bounds height. */
+    .omx-media-frame.omx-quote-frame:not(.omx-multi-photo),
+    :is(div, a).omx-media-frame.omx-quote-frame:not(.omx-multi-photo):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      width: 100% !important;
+      max-width: 100% !important;
+      height: 100% !important;
+      max-height: 100% !important;
+      aspect-ratio: auto !important;
+      margin-inline: 0 !important;
+    }
+    /* Native condensed quote media cover-crops into the thumb
+       box; contain + ratio-synced height left blank either side
+       (85x85 in a 171x87 box). */
+    .omx-quote-frame img[src*="pbs.twimg.com/media/"],
+    .omx-quote-frame img[src*="pbs.twimg.com/card_img/"],
+    .omx-quote-frame .omx-video-poster,
+    .omx-quote-frame video {
+      object-fit: cover !important;
+    }
+    .omx-quote-frame [data-testid="tweetPhoto"] div[style*="background-image"] {
+      background-size: cover !important;
+    }
     .omx-media-frame.omx-inline-frame:not(.omx-multi-photo) {
-      width: min(calc(var(--omx-image-scale, 0.5) * var(--omx-frame-w)), var(--omx-frame-w)) !important;
+      width: min(calc(var(--omx-image-scale, 0.5) * var(--omx-frame-w)), var(--omx-frame-w), calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       max-width: none !important;
       height: auto !important;
-      aspect-ratio: var(--omx-frame-ratio, auto) !important;
     }
     .omx-media-frame.omx-multi-photo,
     .omx-media-shell.omx-multi-photo {
-      width: 100% !important;
-      max-width: 100% !important;
+      /* Full column, but capped at max-height * container ratio
+         and centred: shrinking the container preserves its native
+         aspect (and the snap track scrolls inside it) instead of
+         pinning height at the cap and letterboxing every slide
+         (16:9 carousel at 910x427). */
+      width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
+      margin-inline: auto !important;
       /* Never overflow:hidden on a potential scroll container.
          The old clip self-locked: classification read back the
          overflowX our own rule had forced to hidden, so a
@@ -2429,6 +2594,100 @@ ${handle}`.toLowerCase();
       width: 100% !important;
       max-width: 100% !important;
     }
+    /* Aspect-synced frame height (v0.9.40): only when classify
+       found a ratio (.omx-ratio-frame), so spacer frames without
+       a verdict keep their native spacer height. Height derives
+       from the synced width; the max-height cap below remains as
+       a safety bound. The inner chain fills the frame: a native
+       aspect shell shorter than the frame (quote container, slide
+       cell) must stretch to it or the video/controls sit in a
+       sub-box with blank below. Nested frames fill the outer
+       frame for the same reason instead of re-deriving a
+       mismatched box inside it. */
+    .omx-media-frame.omx-ratio-frame,
+    .omx-media-shell.omx-ratio-frame {
+      aspect-ratio: var(--omx-frame-ratio-num) / 1 !important;
+      height: auto !important;
+    }
+    .omx-ratio-frame .omx-media-cap,
+    .omx-ratio-frame .omx-media-shell {
+      height: 100% !important;
+      max-height: 100% !important;
+    }
+    /* Player layers fill the synced frame in both dimensions
+       (phaseAC round 2): videoComponent/videoPlayer/tweetPhoto/
+       placementTracking are the ancestors that reserved the
+       868x408 outer box and anchor the native controls; sized
+       to the frame, the controls' bottom/right land inside it
+       instead of at the outer box's corner. Width is only
+       forced on these single-medium layers, never on caps in
+       general (a carousel track cap must keep its >100% width). */
+    .omx-ratio-frame [data-testid="videoComponent"],
+    .omx-ratio-frame [data-testid="videoPlayer"],
+    .omx-ratio-frame [data-testid="tweetPhoto"],
+    .omx-ratio-frame [data-testid="placementTracking"] {
+      width: 100% !important;
+      height: 100% !important;
+      max-width: 100% !important;
+      max-height: 100% !important;
+    }
+    .omx-media-shell .omx-ratio-frame,
+    .omx-media-frame .omx-ratio-frame {
+      height: 100% !important;
+      max-height: 100% !important;
+      aspect-ratio: auto !important;
+    }
+    /* A spacer frame nested inside an outer frame/shell fills it:
+       the spacer selector above outranks the nested width rule
+       and would scale the frame a second time inside the already
+       synced outer box. */
+    .omx-media-shell :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    .omx-media-frame :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      width: 100% !important;
+      max-width: 100% !important;
+      margin-inline: 0 !important;
+    }
+    /* Shrink-to-content carousel (round 3, detail mixed media):
+       fixed-size slides (225 + 301px) in a full-column frame left
+       ~385px of white space with the native arrows dead at the
+       frame edges. Classify measures the slide extent into
+       --omx-frame-fit-w and tags the outermost multi frame
+       .omx-fit-frame; the frame hugs the slides, capped at the
+       column (a narrower column/resize makes it scrollable again
+       and classify restores the arrows), centred by the auto
+       margins. Only carousel-evidence frames with fixed-size
+       slides narrower than the column get the tag: photo grids
+       (cells % width, extent fills the frame) and scrollable
+       carousels (extent overflows) stay full width above. A
+       ratio fit frame keeps its measured height instead of
+       deriving a shorter aspect height from the narrower width,
+       which would scale every slide down with the white space. */
+    .omx-media-frame.omx-multi-photo.omx-fit-frame,
+    .omx-media-shell.omx-multi-photo.omx-fit-frame {
+      width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
+      max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
+      margin-inline: auto !important;
+    }
+    /* Pin the measured height on every fit frame, not just ratio
+       ones (phaseAF): the real frame's height is the max-height
+       cap over a width-derived spacer (padding-bottom %), so
+       narrowing the width dropped the height below the cap and
+       the aspect-sized slides shrank with it, re-triggering a
+       narrower fit every pass (515 -> 500px drift live). */
+    .omx-media-frame.omx-multi-photo.omx-fit-frame,
+    .omx-media-shell.omx-multi-photo.omx-fit-frame {
+      aspect-ratio: auto !important;
+      height: min(var(--omx-frame-fit-h, var(--omx-image-max-height, 50vh)), var(--omx-image-max-height, 50vh)) !important;
+    }
+    /* A fit spacer frame nested in a shell/frame: the nested
+       spacer fill rule above outranks the plain fit rule. */
+    .omx-media-shell :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    html[data-omx-full-media="1"] :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
+      max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
+      margin-inline: auto !important;
+    }
     /* The direct parent of the photo no longer sets the width (it used
        to, and that is what cropped the sides); it just fills the frame.
        Keep the absolute-centering pins so a single photo stays centred
@@ -2459,7 +2718,10 @@ ${handle}`.toLowerCase();
        sides/top being cropped. Avatars (/profile_images/) and
        card images (/card_img/) are not matched. */
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"],
-    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/card_img/"] {
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/card_img/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/amplify_video_thumb/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/tweet_video_thumb/"] {
       object-fit: contain !important;
     }
     /* The photo container must not paint its own background: with
@@ -2509,10 +2771,41 @@ ${handle}`.toLowerCase();
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/card_img/"],
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/amplify_video_thumb/"],
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+    :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/tweet_video_thumb/"],
     .omx-media-frame video,
     .omx-media-shell video {
       max-height: var(--omx-image-max-height, 50vh) !important;
       object-fit: contain !important;
+    }
+    /* Cover-fill where the cell/box aspect is imposed and differs
+       from the video's intrinsic aspect (phaseAC round 2): multi
+       grid/carousel cells (portrait video in a near-square cell
+       filled 0.59-0.89 with contain bars; native X uses cover
+       there) and .omx-cover-frame (quote-card-imposed aspect).
+       Crop like native, never distort, no bars. Contain stays
+       for single aspect-synced frames and for photos. */
+    /* Frame+multi/cover compound selectors: the article img
+       contain rule above outranks a bare .omx-multi-photo img. */
+    .omx-media-frame.omx-multi-photo video,
+    .omx-media-shell.omx-multi-photo video,
+    .omx-media-frame.omx-cover-frame video,
+    .omx-media-frame.omx-multi-photo .omx-video-poster,
+    .omx-media-shell.omx-multi-photo .omx-video-poster,
+    .omx-media-frame.omx-cover-frame .omx-video-poster,
+    .omx-media-frame.omx-multi-photo img[src*="pbs.twimg.com/amplify_video_thumb/"],
+    .omx-media-frame.omx-multi-photo img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+    .omx-media-frame.omx-multi-photo img[src*="pbs.twimg.com/tweet_video_thumb/"],
+    .omx-media-shell.omx-multi-photo img[src*="pbs.twimg.com/amplify_video_thumb/"],
+    .omx-media-shell.omx-multi-photo img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+    .omx-media-shell.omx-multi-photo img[src*="pbs.twimg.com/tweet_video_thumb/"],
+    .omx-media-frame.omx-cover-frame img[src*="pbs.twimg.com/amplify_video_thumb/"],
+    .omx-media-frame.omx-cover-frame img[src*="pbs.twimg.com/ext_tw_video_thumb/"],
+    .omx-media-frame.omx-cover-frame img[src*="pbs.twimg.com/tweet_video_thumb/"] {
+      object-fit: cover !important;
+    }
+    .omx-multi-photo [data-testid="tweetPhoto"]:has(video) div[style*="background-image"],
+    .omx-cover-frame [data-testid="tweetPhoto"]:has(video) div[style*="background-image"] {
+      background-size: cover !important;
     }
   `;
     const style = document.createElement("style");
@@ -3376,7 +3669,6 @@ ${handle}`.toLowerCase();
 
   // src/core/dom.ts
   var ARTICLE_SELECTOR = 'article[data-testid="tweet"], [role="article"]';
-  var POST_IMAGE_SELECTOR = '[data-testid="tweetPhoto"] img, :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/media/"]';
   var POST_TEXT_SELECTOR = '[data-testid="tweetText"], div[dir="auto"].text-body.font-normal, div[dir="auto"][class~="whitespace-pre-wrap"].font-normal';
   function postElements(root2 = document) {
     const all = Array.from(root2.querySelectorAll(ARTICLE_SELECTOR));
@@ -3389,10 +3681,41 @@ ${handle}`.toLowerCase();
       return true;
     });
   }
-  function isOwnPostNode(article, node) {
+  function isQuoteCard(article, card) {
+    if (card === article || !article.contains(card)) return false;
+    if (card.querySelector(".x-engagement-button")) return false;
+    const mainText = article.querySelector(POST_TEXT_SELECTOR);
+    if (mainText && card.contains(mainText)) return false;
+    if (card.querySelector(POST_TEXT_SELECTOR)) return true;
+    if (card.querySelector('a[href*="/status/"] time')) return true;
+    const hasMedia = !!card.querySelector("img, video");
+    const hasAuthorChrome = !!card.querySelector(
+      'a[href*="/status/"], a[href^="/"]:not([href*="/status/"]):not([href*="/photo/"]), time'
+    );
+    return hasMedia && hasAuthorChrome;
+  }
+  function quotedRegionsOf(article) {
+    const regions = [];
+    for (const el of article.querySelectorAll(ARTICLE_SELECTOR)) {
+      if (el !== article) regions.push(el);
+    }
+    for (const card of article.querySelectorAll('[role="link"]')) {
+      if (isQuoteCard(article, card)) regions.push(card);
+    }
+    return regions.filter(
+      (region, i2) => !regions.some((other, j) => j !== i2 && other.contains(region))
+    );
+  }
+  function mediaScopeOf(article, node) {
     const owner = node.closest(ARTICLE_SELECTOR);
-    if (!owner || owner === article) return true;
-    return !article.contains(owner);
+    if (owner && owner !== article && article.contains(owner)) return owner;
+    for (let card = node.closest('[role="link"]'); card && article.contains(card); card = card.parentElement?.closest('[role="link"]') ?? null) {
+      if (isQuoteCard(article, card)) return card;
+    }
+    return article;
+  }
+  function isOwnPostNode(article, node) {
+    return mediaScopeOf(article, node) === article;
   }
   function statusLinkOf(article) {
     const links = article.querySelectorAll('a[href*="/status/"]');
@@ -3476,17 +3799,21 @@ ${handle}`.toLowerCase();
     const groups = own.length > 0 ? own : all;
     return groups.find((g) => g.querySelector(".x-engagement-button")) || groups.find((g) => g.querySelectorAll("button").length >= 3) || groups[groups.length - 1];
   }
-  function postImagesOf(article) {
+  function allPostImagesOf(article) {
     const seen2 = /* @__PURE__ */ new Set();
     const out = [];
-    for (const img of article.querySelectorAll(POST_IMAGE_SELECTOR)) {
-      if (img.closest(ARTICLE_SELECTOR) !== article) continue;
+    for (const img of article.querySelectorAll(
+      '[data-testid="tweetPhoto"] img, img[src*="pbs.twimg.com/media/"]'
+    )) {
       const src = img.src || img.getAttribute("src") || "";
       if (!src || seen2.has(src)) continue;
       seen2.add(src);
       out.push(img);
     }
     return out;
+  }
+  function postImagesOf(article) {
+    return allPostImagesOf(article).filter((img) => isOwnPostNode(article, img));
   }
   var CAROUSEL_PREV_RE = /^(上一个|上一個|上一张|上一張|上一张幻灯片|previous|prev|前へ|이전|anterior|précédent|zurück|precedente|назад|السابق|önceki)/i;
   var CAROUSEL_NEXT_RE = /^(下一个|下一個|下一步|下一张|下一張|下一张幻灯片|next|次へ|다음|siguiente|próximo|suivant|weiter|successivo|далее|التالي|sonraki)/i;
@@ -3665,7 +3992,8 @@ ${handle}`.toLowerCase();
     return [];
   }
   function carouselDotAt(root2, clientX, clientY) {
-    for (const dot of carouselDotsOf(root2)) {
+    const scopes = [root2, ...quotedRegionsOf(root2)];
+    for (const dot of scopes.flatMap((scope) => carouselDotsOf(scope))) {
       const r = dot.el.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) continue;
       if (clientX >= r.left - 4 && clientX <= r.right + 4 && clientY >= r.top - 4 && clientY <= r.bottom + 4) {
@@ -4019,9 +4347,24 @@ ${handle}`.toLowerCase();
     }
     return false;
   }
+  var TRANSLATION_CHROME_RE = /^(显示原文|顯示原文|Show original|显示翻译|顯示翻譯|Show translation|翻译自|翻譯自|Translated from)/;
+  var COMMUNITY_NOTE_RE = /community notes?|社群附注|社区笔记|社區筆記|コミュニティノート|커뮤니ティ 노트|readers added context|读者添加|讀者添加/i;
   function hasQuote(article) {
-    if (article.querySelector(ARTICLE_SELECTOR)) return true;
-    return article.querySelectorAll(POST_TEXT_SELECTOR).length > 1;
+    if (quotedRegionsOf(article).length > 0) return true;
+    const texts = Array.from(article.querySelectorAll(POST_TEXT_SELECTOR));
+    if (texts.length < 2) return false;
+    for (const el of article.querySelectorAll("span, div, button, a")) {
+      if (el.children.length !== 0) continue;
+      if (TRANSLATION_CHROME_RE.test((el.textContent || "").trim())) return false;
+    }
+    return texts.slice(1).some((text) => {
+      for (let node = text; node && node !== article; node = node.parentElement) {
+        const marker = `${node.getAttribute("data-testid") || ""} ${node.className || ""}`;
+        if (/birdwatch|community.?note/i.test(marker)) return false;
+        if (node !== text && COMMUNITY_NOTE_RE.test(node.textContent || "")) return false;
+      }
+      return true;
+    });
   }
   function parseCount(text) {
     const m = text.trim().replace(/,/g, "").match(/^([\d.]+)\s*([KkMm万億亿]?)/);
@@ -4119,6 +4462,12 @@ ${handle}`.toLowerCase();
   }
   var HIDDEN_BARS = /* @__PURE__ */ new Map();
   var EXPANDED_CELLS = /* @__PURE__ */ new Map();
+  function expandedKey(cell, id, reason, detail = "") {
+    if (id) return id;
+    const article = cell.querySelector(ARTICLE_SELECTOR) || cell;
+    const text = (articleTextOf(article) || "").slice(0, 80);
+    return `noid|${reason}|${detail}|${handleOf2(article)}|${text}`;
+  }
   var GROUP_BARS = /* @__PURE__ */ new Map();
   var EXPANDED_GROUPS = /* @__PURE__ */ new Set();
   var REASON_LABEL_KEYS = {
@@ -4148,12 +4497,13 @@ ${handle}`.toLowerCase();
         event.stopPropagation();
         const cellId = HIDDEN_CELLS.get(cell) ?? id;
         const cellReason = HIDDEN_REASON.get(cell) || cell.getAttribute(HIDDEN_ATTR) || reason;
-        if (EXPANDED_CELLS.get(cell) === cellId && !cell.classList.contains("omx-cell-hidden")) {
+        const key = expandedKey(cell, cellId, cellReason, HIDDEN_DETAIL.get(cell) || "");
+        if (EXPANDED_CELLS.get(cell) === key && !cell.classList.contains("omx-cell-hidden")) {
           EXPANDED_CELLS.delete(cell);
           cell.classList.add("omx-cell-hidden");
           bar.textContent = barLabel(cellReason, false, HIDDEN_DETAIL.get(cell) || "");
         } else {
-          EXPANDED_CELLS.set(cell, cellId);
+          EXPANDED_CELLS.set(cell, key);
           cell.classList.remove("omx-cell-hidden");
           bar.textContent = barLabel(cellReason, true, HIDDEN_DETAIL.get(cell) || "");
         }
@@ -4163,7 +4513,7 @@ ${handle}`.toLowerCase();
     }
     if (detail) HIDDEN_DETAIL.set(cell, detail);
     else HIDDEN_DETAIL.delete(cell);
-    const expanded = EXPANDED_CELLS.get(cell) === id && id !== "";
+    const expanded = EXPANDED_CELLS.get(cell) === expandedKey(cell, id, reason, detail);
     const label = barLabel(reason, expanded, detail);
     if (bar.textContent !== label) bar.textContent = label;
     if (bar.parentNode !== cell) {
@@ -4189,7 +4539,14 @@ ${handle}`.toLowerCase();
   }
   function isExpandedCell(cell) {
     const id = HIDDEN_CELLS.get(cell);
-    return id !== void 0 && id !== "" && EXPANDED_CELLS.get(cell) === id && !cell.classList.contains("omx-cell-hidden");
+    if (id === void 0) return false;
+    const key = expandedKey(
+      cell,
+      id,
+      HIDDEN_REASON.get(cell) || "",
+      HIDDEN_DETAIL.get(cell) || ""
+    );
+    return EXPANDED_CELLS.get(cell) === key && !cell.classList.contains("omx-cell-hidden");
   }
   function areAdjacent(a, b) {
     if (a.parentElement !== b.parentElement || !a.parentElement) return false;
@@ -4308,7 +4665,7 @@ ${handle}`.toLowerCase();
   function hideCell(cell, reason, id = "", detail = "") {
     const prev = HIDDEN_CELLS.get(cell);
     const prevReason = HIDDEN_REASON.get(cell);
-    const expanded = id !== "" && EXPANDED_CELLS.get(cell) === id;
+    const expanded = EXPANDED_CELLS.get(cell) === expandedKey(cell, id, reason, detail);
     if (prev !== void 0 && prev === id && prevReason === reason && (HIDDEN_DETAIL.get(cell) || "") === detail && cell.getAttribute(HIDDEN_ATTR) === reason && (expanded || cell.classList.contains("omx-cell-hidden")) && HIDDEN_BARS.get(cell)?.parentNode === cell) return;
     HIDDEN_CELLS.set(cell, id);
     HIDDEN_REASON.set(cell, reason);
@@ -4382,15 +4739,7 @@ ${handle}`.toLowerCase();
     }
     const bodyTexts = Array.from(article.querySelectorAll(POST_TEXT_SELECTOR));
     const mainBody = bodyTexts[0] ?? null;
-    const quotedRegions = [];
-    const nested = article.querySelector(ARTICLE_SELECTOR);
-    if (nested && nested !== article) quotedRegions.push(nested);
-    if (bodyTexts.length > 1) {
-      const roleLink = bodyTexts[1].closest('[role="link"]');
-      if (roleLink && roleLink !== article && article.contains(roleLink)) {
-        quotedRegions.push(roleLink);
-      }
-    }
+    const quotedRegions = quotedRegionsOf(article);
     const inQuoted = (el) => quotedRegions.some((region) => region.contains(el));
     const actionBar = actionBarOf(article);
     const candidates = article.querySelectorAll("span, div, a");
@@ -6518,7 +6867,8 @@ ${handle}`.toLowerCase();
     );
     document.addEventListener("keydown", (event) => {
       if (!open || event.key !== "Escape") return;
-      if (document.querySelector(".omx-tweet-popup:not([hidden]), .omx-lightbox:not([hidden])")) return;
+      const inPanel = event.target instanceof Node && root?.contains(event.target);
+      if (!inPanel && document.querySelector(".omx-tweet-popup:not([hidden]), .omx-lightbox:not([hidden])")) return;
       togglePanel(false);
     });
     activeTab = loadTab();
@@ -6738,6 +7088,32 @@ ${handle}`.toLowerCase();
   var SHELL_CLASS = "omx-media-shell";
   var INLINE_CLASS = "omx-inline-frame";
   var SCROLL_X_CLASS = "omx-scroll-x";
+  var RATIO_CLASS = "omx-ratio-frame";
+  var COVER_CLASS = "omx-cover-frame";
+  var POSTER_CLASS = "omx-video-poster";
+  var FIT_CLASS = "omx-fit-frame";
+  var ARROW_HIDDEN_CLASS = "omx-arrow-hidden";
+  var QUOTE_CLASS = "omx-quote-frame";
+  var FIT_W_VAR = "--omx-frame-fit-w";
+  var FIT_H_VAR = "--omx-frame-fit-h";
+  var PLAYER_SELECTOR = '[data-testid="videoComponent"], [data-testid="videoPlayer"], [data-testid="tweetPhoto"], [data-testid="placementTracking"]';
+  var RATIO_VAR = "--omx-frame-ratio-num";
+  var LEGACY_RATIO_VAR = "--omx-frame-ratio";
+  function addClass(el, cls) {
+    if (!el.classList.contains(cls)) el.classList.add(cls);
+  }
+  function removeClass(el, cls) {
+    if (el.classList.contains(cls)) el.classList.remove(cls);
+  }
+  function toggleClass(el, cls, on) {
+    if (el.classList.contains(cls) !== on) el.classList.toggle(cls, on);
+  }
+  function setVar(el, name, value) {
+    if (el.style.getPropertyValue(name) !== value) el.style.setProperty(name, value);
+  }
+  function removeVar(el, name) {
+    if (el.style.getPropertyValue(name)) el.style.removeProperty(name);
+  }
   var CARD_IMAGE_SELECTOR = 'img[src*="pbs.twimg.com/card_img/"]';
   var ARTICLE_COVER_SELECTOR = [
     '[data-testid="article-cover-image"]',
@@ -6756,15 +7132,193 @@ ${handle}`.toLowerCase();
     '[aria-label="Makale kapak resmi"]',
     '[aria-label="लेख कवर छवि"]'
   ].join(", ");
+  function isPosterImage(img) {
+    if (isVideoPoster(img)) return true;
+    if (img.closest('a[href*="/photo/"]')) return false;
+    return isLikelyVideoPoster(img);
+  }
+  function mediaIdentityKey(url) {
+    if (!url) return null;
+    const m = url.match(
+      /(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb|media|card_img)\/([^/?#]+)/
+    );
+    return m ? m[1].replace(/\.[a-z0-9]+$/i, "") : null;
+  }
+  function distinctVideoCount(videos, posters) {
+    const videoKeys = new Set(
+      videos.map((v) => mediaIdentityKey(v.getAttribute("poster") || v.poster)).filter((k) => !!k)
+    );
+    const posterKeys = /* @__PURE__ */ new Set();
+    let unknownPosters = 0;
+    for (const img of posters) {
+      const key = mediaIdentityKey(img.src || img.getAttribute("src"));
+      if (key) posterKeys.add(key);
+      else unknownPosters++;
+    }
+    let count = videos.length;
+    let keylessVideos = videos.filter(
+      (v) => !mediaIdentityKey(v.getAttribute("poster") || v.poster)
+    ).length;
+    for (const key of posterKeys) {
+      if (videoKeys.has(key)) continue;
+      if (keylessVideos > 0) keylessVideos--;
+      else count++;
+    }
+    if (videos.length === 0) count += unknownPosters;
+    return count;
+  }
+  function saneRatio(ratio) {
+    return Number.isFinite(ratio) && ratio >= 0.1 && ratio <= 10 ? ratio : null;
+  }
+  function parseAspectRatioValue(value) {
+    const v = (value || "").trim();
+    if (!v || v === "auto") return null;
+    const parts = v.split("/").map((p) => parseFloat(p));
+    if (parts.length === 2 && parts[0] > 0 && parts[1] > 0) {
+      return saneRatio(parts[0] / parts[1]);
+    }
+    return parts.length === 1 ? saneRatio(parts[0]) : null;
+  }
+  function computedAspectOf(el) {
+    const hadRatioClass = el.classList.contains(RATIO_CLASS);
+    if (hadRatioClass) el.classList.remove(RATIO_CLASS);
+    try {
+      return parseAspectRatioValue(getComputedStyle(el).aspectRatio || "");
+    } catch {
+      return null;
+    } finally {
+      if (hadRatioClass) el.classList.add(RATIO_CLASS);
+    }
+  }
+  var FRAME_MEDIA_SELECTOR = 'video, img[src*="pbs.twimg.com/media/"], img[src*="pbs.twimg.com/card_img/"], img[src*="pbs.twimg.com/amplify_video_thumb/"], img[src*="pbs.twimg.com/ext_tw_video_thumb/"], img[src*="pbs.twimg.com/tweet_video_thumb/"]';
+  function containerRatioOf(frame, isMulti) {
+    const iw = parseFloat(frame.style.width);
+    const ih = parseFloat(frame.style.height);
+    if (frame.style.width.endsWith("px") && frame.style.height.endsWith("px") && iw > 0 && ih > 0) {
+      const ratio = saneRatio(iw / ih);
+      if (ratio) return ratio;
+    }
+    const spacerRatio = (el) => {
+      const pct = parseFloat(el.style?.paddingBottom || "");
+      return (el.style?.paddingBottom || "").endsWith("%") && pct > 0 ? saneRatio(100 / pct) : null;
+    };
+    for (const el of [frame, ...Array.from(frame.children)]) {
+      const ratio = spacerRatio(el);
+      if (ratio) return ratio;
+    }
+    const own = computedAspectOf(frame);
+    if (own) return own;
+    const media = Array.from(frame.querySelectorAll(FRAME_MEDIA_SELECTOR));
+    for (const shell of frame.querySelectorAll(
+      '.omx-media-shell, .omx-media-cap, [data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-testid="videoComponent"], div[style*="aspect-ratio"]'
+    )) {
+      if (isMulti && media.length > 0 && !media.every((m) => shell.contains(m))) continue;
+      const ratio = computedAspectOf(shell);
+      if (ratio) return ratio;
+      for (const child of Array.from(shell.children)) {
+        const spacer = spacerRatio(child);
+        if (spacer) return spacer;
+      }
+    }
+    return null;
+  }
+  function intrinsicRatioOf(frame) {
+    for (const video of frame.querySelectorAll("video")) {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        const ratio = saneRatio(video.videoWidth / video.videoHeight);
+        if (ratio) return ratio;
+      }
+    }
+    const imgs = Array.from(frame.querySelectorAll(FRAME_MEDIA_SELECTOR)).filter((el) => el.tagName === "IMG");
+    imgs.sort((a, b) => Number(isPosterImage(b)) - Number(isPosterImage(a)));
+    for (const img of imgs) {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        const ratio = saneRatio(img.naturalWidth / img.naturalHeight);
+        if (ratio) return ratio;
+      }
+    }
+    return null;
+  }
+  function frameHasVideo(frame) {
+    if (frame.querySelector("video")) return true;
+    return Array.from(frame.querySelectorAll("img")).some(
+      (img) => isPosterImage(img)
+    );
+  }
+  function imposedRatioAbove(frame) {
+    let el = frame.parentElement;
+    while (el && el !== document.body && !el.matches(ARTICLE_SELECTOR)) {
+      const iw = parseFloat(el.style.width);
+      const ih = parseFloat(el.style.height);
+      if (el.style.width.endsWith("px") && el.style.height.endsWith("px") && iw > 0 && ih > 0) {
+        const ratio2 = saneRatio(iw / ih);
+        if (ratio2) return ratio2;
+      }
+      for (const child of Array.from(el.children)) {
+        const pct = parseFloat(child.style?.paddingBottom || "");
+        if ((child.style?.paddingBottom || "").endsWith("%") && pct > 0) {
+          const ratio2 = saneRatio(100 / pct);
+          if (ratio2) return ratio2;
+        }
+      }
+      const ratio = computedAspectOf(el);
+      if (ratio) return ratio;
+      el = el.parentElement;
+    }
+    return null;
+  }
+  function frameRatioOf(frame, isMulti) {
+    const container = containerRatioOf(frame, isMulti);
+    if (isMulti) return { ratio: container, cover: false, intrinsicKnown: true };
+    const intrinsic = intrinsicRatioOf(frame);
+    if (!frameHasVideo(frame)) {
+      return { ratio: container ?? intrinsic, cover: false, intrinsicKnown: !!intrinsic };
+    }
+    if (!intrinsic) {
+      return { ratio: container, cover: false, intrinsicKnown: false };
+    }
+    const imposed = imposedRatioAbove(frame);
+    if (imposed && Math.abs(imposed - intrinsic) / intrinsic > 0.02) {
+      return { ratio: imposed, cover: true, intrinsicKnown: true };
+    }
+    return { ratio: intrinsic, cover: false, intrinsicKnown: true };
+  }
+  function watchMediaRatio(frame) {
+    for (const media of frame.querySelectorAll(
+      "video, img"
+    )) {
+      const pending2 = media.tagName === "VIDEO" ? !media.videoWidth : !media.naturalWidth && !media.complete;
+      if (!pending2 || media.dataset.omxRatioWatch) continue;
+      media.dataset.omxRatioWatch = "1";
+      const event = media.tagName === "VIDEO" ? "loadedmetadata" : "load";
+      media.addEventListener(
+        event,
+        () => {
+          delete media.dataset.omxRatioWatch;
+          const article = media.closest(ARTICLE_SELECTOR);
+          if (article && article.isConnected) {
+            classifyMediaFrames(/* @__PURE__ */ new Set([article]));
+          }
+        },
+        { once: true }
+      );
+    }
+  }
   function isOverflowHidden(el) {
     if (el.classList.contains("overflow-hidden")) return true;
     if (el.style.overflow === "hidden" || el.style.overflowY === "hidden") return true;
-    if (el.classList.contains(MULTI_CLASS) || el.classList.contains(SCROLL_X_CLASS)) return false;
+    const hadMulti = el.classList.contains(MULTI_CLASS);
+    const hadScrollX = el.classList.contains(SCROLL_X_CLASS);
+    if (hadMulti) el.classList.remove(MULTI_CLASS);
+    if (hadScrollX) el.classList.remove(SCROLL_X_CLASS);
     try {
       const cs = getComputedStyle(el);
       return cs.overflow === "hidden" || cs.overflowY === "hidden";
     } catch {
       return false;
+    } finally {
+      if (hadMulti) el.classList.add(MULTI_CLASS);
+      if (hadScrollX) el.classList.add(SCROLL_X_CLASS);
     }
   }
   function isScrollXElement(el) {
@@ -6785,13 +7339,38 @@ ${handle}`.toLowerCase();
   function isFlexCol(el) {
     return el.classList.contains("flex") && el.classList.contains("flex-col");
   }
+  function textOutsidePlayerLength(el) {
+    const total = (el.textContent || "").replace(/\s+/g, " ").trim().length;
+    if (total <= 60) return total;
+    if (!el.querySelector(PLAYER_SELECTOR) && !el.matches(PLAYER_SELECTOR)) {
+      return total;
+    }
+    let length = 0;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    while (node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent) continue;
+      if (parent.closest(PLAYER_SELECTOR)) continue;
+      length += (node.textContent || "").replace(/\s+/g, " ").trim().length;
+      if (length > 60) return length;
+    }
+    return length;
+  }
   function isMediaShell(el) {
     if (el.getAttribute("role") === "link") return false;
     if (el.querySelector(".x-engagement-button")) return false;
     if (el.querySelector(POST_TEXT_SELECTOR)) return false;
     if (el.querySelector('a[href*="/status/"] time')) return false;
-    const text = (el.textContent || "").replace(/\s+/g, " ").trim();
-    if (text.length > 60) return false;
+    if (textOutsidePlayerLength(el) > 60) return false;
+    if (el.matches(PLAYER_SELECTOR) || el.querySelector(PLAYER_SELECTOR)) {
+      return true;
+    }
+    for (const child of Array.from(el.children)) {
+      if ((child.style?.paddingBottom || "").endsWith("%") && el.querySelector("video, img")) {
+        return true;
+      }
+    }
     const cls = el.classList;
     const hasAspectClass = [...cls].some((c) => c.startsWith("aspect-"));
     let computedAspect = false;
@@ -6802,10 +7381,14 @@ ${handle}`.toLowerCase();
       computedPosition = cs.position || "";
     } catch {
     }
-    return isOverflowHidden(el) || hasAspectClass || computedAspect || cls.contains("absolute") || computedPosition === "absolute" || cls.contains("group") && cls.contains("relative") || cls.contains("relative") && cls.contains("w-full") || computedPosition === "relative" && cls.contains("w-full") || // Carousel track / slide row stretched to the shell box.
+    const inlineFull = el.style.width === "100%" || el.style.height === "100%";
+    return isOverflowHidden(el) || hasAspectClass || computedAspect || cls.contains("absolute") || computedPosition === "absolute" || cls.contains("group") && cls.contains("relative") || cls.contains("relative") && cls.contains("w-full") || computedPosition === "relative" && cls.contains("w-full") || // Inline 100% sizing + positioning: player/slide layers in
+    // both DOM generations (videoComponent is caught above, its
+    // new-DOM cousins have no testid).
+    inlineFull && (computedPosition === "relative" || computedPosition === "absolute") || // Carousel track / slide row stretched to the shell box.
     cls.contains("flex") && (cls.contains("h-full") || cls.contains("w-full"));
   }
-  function capChainOf(media, postRoot, extend) {
+  function capChainOf(media, postRoot) {
     const chain = [];
     const shells = [];
     if (media instanceof HTMLElement) chain.push(media);
@@ -6822,8 +7405,10 @@ ${handle}`.toLowerCase();
       frame = el;
       if (reachedBoundary) shells.push(el);
       if (el.matches(OLD_FRAME_SELECTOR) || isOverflowHidden(el)) {
-        if (!extend) break;
         reachedBoundary = true;
+      }
+      if (reachedBoundary && el.style.width.endsWith("px") && parseFloat(el.style.width) > 0) {
+        break;
       }
       el = el.parentElement;
     }
@@ -6835,22 +7420,180 @@ ${handle}`.toLowerCase();
     }
     return { chain, frame, shells };
   }
+  function slideIsRelativeSized(media, frame, mediaW, mediaH) {
+    let cell = null;
+    let el = media.parentElement;
+    while (el && el !== frame) {
+      const r = el.getBoundingClientRect();
+      if (Math.abs(r.width - mediaW) > 8 || Math.abs(r.height - mediaH) > 8) break;
+      cell = el;
+      el = el.parentElement;
+    }
+    if (!cell) return false;
+    const inline = [cell.style.width, cell.style.flexBasis, cell.style.maxWidth, cell.style.flex];
+    if (inline.some((v) => v && v.includes("%"))) return true;
+    for (const token of cell.classList) {
+      if (/^(?:[a-z-]+:)?(?:w|basis|max-w)-(?:\d+\/\d+|\[.*%\])$/.test(token)) return true;
+    }
+    try {
+      const cs = getComputedStyle(cell);
+      if ((cs.flexBasis || "").trim().endsWith("%")) return true;
+      if (parseFloat(cs.flexGrow || "0") > 0) return true;
+    } catch {
+    }
+    return false;
+  }
+  function availableWidthOf(frame, frameW) {
+    let el = frame.parentElement;
+    while (el && !el.matches(ARTICLE_SELECTOR)) {
+      const w = el.getBoundingClientRect().width;
+      if (w > frameW + 24) return w;
+      el = el.parentElement;
+    }
+    return frameW;
+  }
+  function fitVerdictOf(frame, isMulti) {
+    const none = { fitW: null, fitH: null, arrows: [], hideArrows: false };
+    try {
+      const frameRect = frame.getBoundingClientRect();
+      const scaleX = frame.offsetWidth > 0 ? frameRect.width / frame.offsetWidth : 1;
+      const scaleY = frame.offsetHeight > 0 ? frameRect.height / frame.offsetHeight : 1;
+      const frameW = frameRect.width / (scaleX || 1);
+      const frameH = frameRect.height / (scaleY || 1);
+      const article = frame.closest(ARTICLE_SELECTOR);
+      if (!isMulti && !article?.querySelector(`.${ARROW_HIDDEN_CLASS}`)) return none;
+      const arrows = carouselArrowsOf(article ?? frame).map((a) => a.el).filter((el) => {
+        if (frame.contains(el)) return true;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return false;
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        return cx >= frameRect.left - 8 && cx <= frameRect.right + 8 && cy >= frameRect.top - 8 && cy <= frameRect.bottom + 8;
+      });
+      none.arrows = arrows;
+      if (!isMulti) return none;
+      if (frame.parentElement?.closest(`.${FRAME_CLASS}.${MULTI_CLASS}`)) {
+        return { ...none, arrows: [] };
+      }
+      if (frameW <= 0 || frameH <= 0) return none;
+      const boxes = /* @__PURE__ */ new Map();
+      let relativeSized = false;
+      const mediaEls = Array.from(frame.querySelectorAll(FRAME_MEDIA_SELECTOR));
+      for (const media of mediaEls) {
+        const r = media.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        const key = `${Math.round(r.left * 2)}:${Math.round(r.top * 2)}:${Math.round(r.width * 2)}`;
+        if (boxes.has(key)) continue;
+        boxes.set(key, r);
+        if (!relativeSized && slideIsRelativeSized(media, frame, r.width, r.height)) {
+          relativeSized = true;
+        }
+      }
+      if (boxes.size < 2) return none;
+      const rects = [...boxes.values()];
+      if (rects.some((r) => r.width / (scaleX || 1) < 40 || r.height / (scaleY || 1) < 40)) return none;
+      const extent = (Math.max(...rects.map((r) => r.right)) - Math.min(...rects.map((r) => r.left))) / (scaleX || 1);
+      if (extent <= 0) return none;
+      const chain = [
+        frame,
+        ...Array.from(
+          frame.querySelectorAll(
+            `.${CAP_CLASS}, .${SHELL_CLASS}, .${SCROLL_X_CLASS}`
+          )
+        )
+      ];
+      const hasScrollEvidence = chain.some((el) => isPotentialScrollX(el));
+      if (arrows.length === 0 && !hasScrollEvidence) return none;
+      const available = availableWidthOf(frame, frameRect.width) / (scaleX || 1);
+      let scrollerOverflow = 0;
+      let scrollLeft = 0;
+      for (const el of chain) {
+        if (el.clientWidth <= 0) continue;
+        const holdsAll = mediaEls.every((m) => el === frame || el.contains(m));
+        if (!holdsAll) continue;
+        scrollerOverflow = Math.max(
+          scrollerOverflow,
+          el.scrollWidth - Math.max(available, el.clientWidth)
+        );
+        scrollLeft = Math.max(scrollLeft, el.scrollLeft || 0);
+      }
+      let dotsExceedSlides = false;
+      if (article && extent <= Math.max(frameW, available)) {
+        const dots = carouselDotsOf(article).filter(
+          (d) => frame.contains(d.el) || frame.parentElement?.contains(d.el)
+        );
+        dotsExceedSlides = dots.length > boxes.size;
+      }
+      const pageable = dotsExceedSlides || scrollLeft > 4 || scrollerOverflow > 24;
+      const alreadyFit = frame.classList.contains(FIT_CLASS);
+      const existingW = alreadyFit ? parseFloat(frame.style.getPropertyValue(FIT_W_VAR)) : NaN;
+      const existingH = alreadyFit ? parseFloat(frame.style.getPropertyValue(FIT_H_VAR)) : NaN;
+      if (!relativeSized && existingW > available) {
+        return {
+          fitW: Math.round(existingW),
+          fitH: existingH > 0 ? Math.round(existingH) : Math.round(frameH),
+          arrows,
+          hideArrows: !pageable && extent <= frameW + 8
+        };
+      }
+      const canFit = !relativeSized && !pageable && extent < available - 24;
+      const shouldFit = canFit && (extent < frameW - 24 || alreadyFit);
+      const hideArrows = !pageable && (extent <= frameW + 8 || shouldFit);
+      if (!shouldFit) return { ...none, hideArrows };
+      const topGap = (Math.min(...rects.map((r) => r.top)) - frameRect.top) / (scaleY || 1);
+      const bottomGap = (frameRect.bottom - Math.max(...rects.map((r) => r.bottom))) / (scaleY || 1);
+      const contentH = (Math.max(...rects.map((r) => r.bottom)) - Math.min(...rects.map((r) => r.top))) / (scaleY || 1);
+      const clampGap = (g) => Math.min(16, Math.max(0, g));
+      const fitH = Math.ceil(clampGap(topGap) + contentH + clampGap(bottomGap));
+      if (alreadyFit) {
+        if (existingW > 0 && extent <= existingW + 8) {
+          return {
+            fitW: Math.round(existingW),
+            fitH: existingH > 0 ? Math.round(existingH) : fitH,
+            arrows,
+            hideArrows
+          };
+        }
+      }
+      return { fitW: Math.ceil(extent), fitH, arrows, hideArrows };
+    } catch {
+      return none;
+    }
+  }
+  function isQuoteFrame(frame) {
+    const card = frame.closest('[role="link"]');
+    const inQuoteCard = card && card !== frame && (card.querySelector(POST_TEXT_SELECTOR) || card.querySelector('a[href*="/status/"] time'));
+    const article = frame.closest(ARTICLE_SELECTOR);
+    const outer = article?.parentElement?.closest(ARTICLE_SELECTOR);
+    if (!inQuoteCard && !outer) return false;
+    const cardEl = inQuoteCard ? card : outer;
+    const cardW = cardEl.getBoundingClientRect().width;
+    const parentW = frame.parentElement?.getBoundingClientRect().width ?? 0;
+    if (cardW <= 0 || parentW <= 0) return true;
+    return parentW < cardW * 0.45;
+  }
   function classifyMediaFrames(onlyArticles) {
     try {
       const frames = /* @__PURE__ */ new Map();
       const caps = /* @__PURE__ */ new Set();
       const shells = /* @__PURE__ */ new Set();
+      const posterImgs = /* @__PURE__ */ new Set();
       const mark = (frame, multi) => {
         if (!frame) return;
         frames.set(frame, (frames.get(frame) ?? false) || multi);
       };
-      const markChain = (media, postRoot, multi, extend = true) => {
-        const { chain, frame, shells: chainShells } = capChainOf(media, postRoot, extend);
+      const markChain = (media, postRoot, multi) => {
+        const { chain, frame, shells: chainShells } = capChainOf(media, postRoot);
         for (const el of chain) caps.add(el);
         for (const el of chainShells) shells.add(el);
-        const frameMediaCount = frame ? frame.querySelectorAll("video").length + Array.from(
+        const frameMediaCount = frame ? distinctVideoCount(
+          Array.from(frame.querySelectorAll("video")),
+          Array.from(frame.querySelectorAll("img")).filter(
+            (img) => isPosterImage(img)
+          )
+        ) + Array.from(
           frame.querySelectorAll('img[src*="pbs.twimg.com/media/"]')
-        ).filter((img) => !isVideoPoster(img)).length : 0;
+        ).filter((img) => !isPosterImage(img)).length : 0;
         const frameMulti = multi || frameMediaCount > 1;
         mark(frame, frameMulti);
       };
@@ -6865,31 +7608,42 @@ ${handle}`.toLowerCase();
           mark(frame, multi);
           caps.add(frame);
           caps.add(photo);
-          for (const img of photo.querySelectorAll("img")) caps.add(img);
+          for (const img of photo.querySelectorAll("img")) {
+            caps.add(img);
+            if (isPosterImage(img)) posterImgs.add(img);
+          }
         } catch {
         }
       }
       for (const article of onlyArticles ?? postElements()) {
         try {
-          const images = postImagesOf(article);
-          const ownVideos = Array.from(
-            article.querySelectorAll("video")
-          ).filter((v) => isOwnPostNode(article, v));
-          const ownPosters = Array.from(
+          const allImages = allPostImagesOf(article);
+          const images = allImages.filter((img) => !isPosterImage(img));
+          const posters = Array.from(
             article.querySelectorAll("img")
-          ).filter((img) => isVideoPoster(img) && isOwnPostNode(article, img));
-          const mediaCount = images.length + Math.max(ownVideos.length, ownPosters.length);
-          const multi = mediaCount > 1;
-          for (const img of images) {
-            markChain(img, article, multi, !img.closest(PHOTO_SELECTOR));
-          }
-          for (const video of article.querySelectorAll("video")) {
-            markChain(video, article, multi && isOwnPostNode(article, video));
-          }
-          for (const img of article.querySelectorAll("img")) {
-            if (isVideoPoster(img)) {
-              markChain(img, article, multi && isOwnPostNode(article, img));
+          ).filter((img) => isPosterImage(img));
+          const videos = Array.from(article.querySelectorAll("video"));
+          const scopeMulti = /* @__PURE__ */ new Map();
+          const multiFor = (node) => {
+            const scope = mediaScopeOf(article, node);
+            let verdict = scopeMulti.get(scope);
+            if (verdict === void 0) {
+              const inScope = (el) => mediaScopeOf(article, el) === scope;
+              const count = images.filter(inScope).length + distinctVideoCount(videos.filter(inScope), posters.filter(inScope));
+              verdict = count > 1;
+              scopeMulti.set(scope, verdict);
             }
+            return verdict;
+          };
+          for (const img of posters) posterImgs.add(img);
+          for (const img of images) {
+            markChain(img, article, multiFor(img));
+          }
+          for (const video of videos) {
+            markChain(video, article, multiFor(video));
+          }
+          for (const img of posters) {
+            markChain(img, article, multiFor(img));
           }
           for (const img of article.querySelectorAll(CARD_IMAGE_SELECTOR)) {
             markChain(img, article, false);
@@ -6902,17 +7656,23 @@ ${handle}`.toLowerCase();
       }
       for (const el of caps) {
         try {
-          if (!el.classList.contains(CAP_CLASS)) el.classList.add(CAP_CLASS);
+          addClass(el, CAP_CLASS);
         } catch {
         }
       }
       for (const el of shells) {
         try {
-          if (!el.classList.contains(SHELL_CLASS)) el.classList.add(SHELL_CLASS);
+          addClass(el, SHELL_CLASS);
         } catch {
         }
       }
-      const taggedSelector = `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}`;
+      for (const el of posterImgs) {
+        try {
+          addClass(el, POSTER_CLASS);
+        } catch {
+        }
+      }
+      const taggedSelector = `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}, .${RATIO_CLASS}, .${COVER_CLASS}, .${POSTER_CLASS}, .${FIT_CLASS}, .${QUOTE_CLASS}`;
       const tagged = onlyArticles ? Array.from(onlyArticles).flatMap(
         (a) => Array.from(a.querySelectorAll(taggedSelector))
       ) : Array.from(document.querySelectorAll(taggedSelector));
@@ -6920,45 +7680,88 @@ ${handle}`.toLowerCase();
         try {
           if (el.closest(".omx-tweet-popup")) continue;
           if (!frames.has(el)) {
-            el.classList.remove(FRAME_CLASS);
-            el.classList.remove(MULTI_CLASS);
+            removeClass(el, FRAME_CLASS);
+            removeClass(el, MULTI_CLASS);
+            removeClass(el, QUOTE_CLASS);
           }
-          if (!caps.has(el)) el.classList.remove(CAP_CLASS);
-          if (!shells.has(el)) el.classList.remove(SHELL_CLASS);
+          if (!caps.has(el)) removeClass(el, CAP_CLASS);
+          if (!shells.has(el)) removeClass(el, SHELL_CLASS);
+          if (!posterImgs.has(el)) removeClass(el, POSTER_CLASS);
           if (!frames.has(el)) {
-            el.classList.remove(INLINE_CLASS);
-            el.style.removeProperty("--omx-frame-w");
-            el.style.removeProperty("--omx-frame-ratio");
+            removeClass(el, INLINE_CLASS);
+            removeClass(el, RATIO_CLASS);
+            removeClass(el, COVER_CLASS);
+            removeClass(el, FIT_CLASS);
+            removeVar(el, "--omx-frame-w");
+            removeVar(el, RATIO_VAR);
+            removeVar(el, LEGACY_RATIO_VAR);
+            removeVar(el, FIT_W_VAR);
+            removeVar(el, FIT_H_VAR);
           }
           if (!frames.has(el) && !caps.has(el) && !shells.has(el)) {
-            el.classList.remove(SCROLL_X_CLASS);
+            removeClass(el, SCROLL_X_CLASS);
           }
         } catch {
         }
       }
+      const arrowsSeen = /* @__PURE__ */ new Set();
       for (const [frame, isMulti] of frames) {
         try {
-          if (!frame.classList.contains(FRAME_CLASS)) frame.classList.add(FRAME_CLASS);
+          addClass(frame, FRAME_CLASS);
           const iw = parseFloat(frame.style.width);
-          const ih = parseFloat(frame.style.height);
           if (!isMulti && frame.style.width.endsWith("px") && iw > 0) {
-            frame.classList.add(INLINE_CLASS);
-            if (frame.style.getPropertyValue("--omx-frame-w") !== `${iw}px`) frame.style.setProperty("--omx-frame-w", `${iw}px`);
-            if (frame.style.height.endsWith("px") && ih > 0) {
-              if (frame.style.getPropertyValue("--omx-frame-ratio") !== `${iw} / ${ih}`) frame.style.setProperty("--omx-frame-ratio", `${iw} / ${ih}`);
-            } else {
-              frame.style.removeProperty("--omx-frame-ratio");
-            }
+            addClass(frame, INLINE_CLASS);
+            setVar(frame, "--omx-frame-w", `${iw}px`);
           } else {
-            frame.classList.remove(INLINE_CLASS);
-            frame.style.removeProperty("--omx-frame-w");
-            frame.style.removeProperty("--omx-frame-ratio");
+            removeClass(frame, INLINE_CLASS);
+            removeVar(frame, "--omx-frame-w");
           }
-          frame.classList.toggle(SCROLL_X_CLASS, isMulti && isScrollXElement(frame));
-          if (isMulti && !frame.classList.contains(MULTI_CLASS)) {
-            frame.classList.add(MULTI_CLASS);
-          } else if (!isMulti && frame.classList.contains(MULTI_CLASS)) {
-            frame.classList.remove(MULTI_CLASS);
+          const inPopup = !!frame.closest(".omx-tweet-popup");
+          const verdict = frameRatioOf(frame, isMulti);
+          let ratio = verdict.ratio;
+          if (inPopup && !verdict.intrinsicKnown) {
+            try {
+              const existing = saneRatio(
+                parseFloat(getComputedStyle(frame).getPropertyValue(RATIO_VAR))
+              );
+              if (existing) ratio = existing;
+            } catch {
+            }
+          }
+          removeVar(frame, LEGACY_RATIO_VAR);
+          if (ratio) {
+            const existing = parseFloat(frame.style.getPropertyValue(RATIO_VAR));
+            if (!(existing > 0 && Math.abs(existing - ratio) / ratio < 0.015)) {
+              setVar(frame, RATIO_VAR, String(Math.round(ratio * 1e6) / 1e6));
+            }
+            addClass(frame, RATIO_CLASS);
+          } else {
+            removeClass(frame, RATIO_CLASS);
+            removeVar(frame, RATIO_VAR);
+          }
+          if (!inPopup && !verdict.intrinsicKnown) watchMediaRatio(frame);
+          toggleClass(
+            frame,
+            COVER_CLASS,
+            verdict.cover || inPopup && !verdict.intrinsicKnown && frame.classList.contains(COVER_CLASS)
+          );
+          toggleClass(frame, SCROLL_X_CLASS, isMulti && isScrollXElement(frame));
+          toggleClass(frame, MULTI_CLASS, isMulti);
+          toggleClass(frame, QUOTE_CLASS, isQuoteFrame(frame));
+          const fit = fitVerdictOf(frame, isMulti);
+          if (fit.fitW) {
+            setVar(frame, FIT_W_VAR, `${fit.fitW}px`);
+            setVar(frame, FIT_H_VAR, `${fit.fitH}px`);
+            addClass(frame, FIT_CLASS);
+          } else {
+            removeClass(frame, FIT_CLASS);
+            removeVar(frame, FIT_W_VAR);
+            removeVar(frame, FIT_H_VAR);
+          }
+          for (const arrow of fit.arrows) {
+            if (arrowsSeen.has(arrow)) continue;
+            arrowsSeen.add(arrow);
+            toggleClass(arrow, ARROW_HIDDEN_CLASS, fit.hideArrows);
           }
         } catch {
         }
@@ -6972,7 +7775,16 @@ ${handle}`.toLowerCase();
           const inMulti = Array.from(multiFrames).some(
             (f) => f.contains(el) || el.contains(f)
           );
-          el.classList.toggle(SCROLL_X_CLASS, inMulti && isScrollXElement(el));
+          toggleClass(el, SCROLL_X_CLASS, inMulti && isScrollXElement(el));
+        } catch {
+        }
+      }
+      const hiddenArrows = onlyArticles ? Array.from(onlyArticles).flatMap(
+        (a) => Array.from(a.querySelectorAll(`.${ARROW_HIDDEN_CLASS}`))
+      ) : Array.from(document.querySelectorAll(`.${ARROW_HIDDEN_CLASS}`));
+      for (const el of hiddenArrows) {
+        try {
+          if (!arrowsSeen.has(el)) removeClass(el, ARROW_HIDDEN_CLASS);
         } catch {
         }
       }
@@ -6980,11 +7792,14 @@ ${handle}`.toLowerCase();
     }
   }
   function clearMediaFrames() {
-    const taggedSelector = `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}`;
+    const taggedSelector = `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}, .${RATIO_CLASS}, .${COVER_CLASS}, .${POSTER_CLASS}, .${FIT_CLASS}, .${ARROW_HIDDEN_CLASS}, .${QUOTE_CLASS}`;
     for (const el of document.querySelectorAll(taggedSelector)) {
-      el.classList.remove(FRAME_CLASS, CAP_CLASS, SHELL_CLASS, MULTI_CLASS, INLINE_CLASS, SCROLL_X_CLASS);
+      el.classList.remove(FRAME_CLASS, CAP_CLASS, SHELL_CLASS, MULTI_CLASS, INLINE_CLASS, SCROLL_X_CLASS, RATIO_CLASS, COVER_CLASS, POSTER_CLASS, FIT_CLASS, ARROW_HIDDEN_CLASS, QUOTE_CLASS);
       el.style.removeProperty("--omx-frame-w");
-      el.style.removeProperty("--omx-frame-ratio");
+      el.style.removeProperty(RATIO_VAR);
+      el.style.removeProperty(LEGACY_RATIO_VAR);
+      el.style.removeProperty(FIT_W_VAR);
+      el.style.removeProperty(FIT_H_VAR);
     }
   }
 
@@ -7038,23 +7853,38 @@ ${handle}`.toLowerCase();
     }
     const dirty = /* @__PURE__ */ new Set();
     let shellDirty = true;
-    const refresh = throttle(() => {
-      if (shellDirty && (getSettings().layout.enabled || getSettings().reading.focusMode)) {
-        markLayoutRoot();
-      }
-      shellDirty = false;
-      if (dirty.size > 0) {
-        const batch = new Set(dirty);
-        dirty.clear();
-        classifyMediaFrames(batch);
-      }
-    }, 400);
+    let refreshQueued = false;
+    const refresh = () => {
+      if (refreshQueued) return;
+      refreshQueued = true;
+      requestAnimationFrame(() => {
+        refreshQueued = false;
+        if (!getSettings().enabled) {
+          dirty.clear();
+          shellDirty = false;
+          return;
+        }
+        if (shellDirty && (getSettings().layout.enabled || getSettings().reading.focusMode)) {
+          markLayoutRoot();
+        }
+        shellDirty = false;
+        if (dirty.size > 0) {
+          const batch = new Set(dirty);
+          dirty.clear();
+          classifyMediaFrames(batch);
+        }
+      });
+    };
     const observer2 = new MutationObserver((mutations) => {
       if (!getSettings().enabled) return;
       for (const m of mutations) {
         const target = m.target;
         if (m.type === "attributes") {
           if (!(target instanceof Element)) continue;
+          if (m.attributeName === "style" && m.oldValue !== null) {
+            const strip = (v) => v.replace(/--omx-[a-z0-9-]+\s*:[^;]*;?/gi, "").replace(/\s+/g, " ").trim();
+            if (strip(m.oldValue) === strip(target.getAttribute("style") || "")) continue;
+          }
           const tag = target.tagName;
           const isMediaEl = tag === "IMG" || tag === "VIDEO" || tag === "SOURCE";
           if (m.attributeName === "src" && !isMediaEl) continue;
@@ -7095,7 +7925,8 @@ ${handle}`.toLowerCase();
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ["style", "src"]
+          attributeFilter: ["style", "src"],
+          attributeOldValue: true
         });
         observing2 = true;
       } else if (!enabled && observing2) {
@@ -7105,17 +7936,35 @@ ${handle}`.toLowerCase();
       }
     };
     syncObserver();
+    let fitRefreshTimer = null;
+    const scheduleFitRefresh = () => {
+      if (fitRefreshTimer) clearTimeout(fitRefreshTimer);
+      fitRefreshTimer = setTimeout(() => {
+        fitRefreshTimer = null;
+        if (getSettings().enabled) classifyMediaFrames();
+      }, 300);
+    };
+    window.addEventListener("resize", scheduleFitRefresh);
     let wasEnabled = getSettings().enabled;
+    let prevMediaSize = "";
+    const mediaSizeKey = () => {
+      const l = getSettings().layout;
+      return `${l.enabled}|${l.imageScale}|${l.imageMaxHeight}|${l.fullWidthMedia}|${l.centerPct}|${l.fullWidth}|${l.hideLeft}|${l.hideSidebar}`;
+    };
+    prevMediaSize = mediaSizeKey();
     onSettingsChange((settings) => {
       applyLayout(settings.layout);
       syncObserver();
       if (!settings.enabled) {
         if (wasEnabled) clearMediaFrames();
         wasEnabled = false;
+        prevMediaSize = mediaSizeKey();
         return;
       }
       if (settings.layout.enabled || settings.reading.focusMode) markLayoutRoot();
       if (!wasEnabled) classifyMediaFrames();
+      else if (mediaSizeKey() !== prevMediaSize) scheduleFitRefresh();
+      prevMediaSize = mediaSizeKey();
       wasEnabled = true;
     });
   }
@@ -10646,7 +11495,7 @@ ${handle}`.toLowerCase();
   function imagesOf(article) {
     return [
       ...new Set(
-        postImagesOf(article).map((img) => withMediaName(img.src, "orig")).filter(Boolean)
+        postImagesOf(article).filter((img) => !isVideoPoster(img)).map((img) => withMediaName(img.src, "orig")).filter(Boolean)
       )
     ];
   }
@@ -10663,11 +11512,12 @@ ${handle}`.toLowerCase();
         const target = event.target;
         const arrowArticle = target.closest(ARTICLE_SELECTOR);
         if (arrowArticle && !target.closest(".omx-tweet-popup")) {
-          if (carouselSlidesOf(arrowArticle).length >= 2) {
+          {
             const dot = carouselDotAt(arrowArticle, event.clientX, event.clientY);
             const arrow = dot ? null : carouselArrowAt(arrowArticle, event.clientX, event.clientY);
             if (dot || arrow) {
-              const paged = dot ? scrollCarouselTo(arrowArticle, dot.index) : scrollCarousel(arrowArticle, arrow.dir);
+              const scope = mediaScopeOf(arrowArticle, (dot ?? arrow).el);
+              const paged = dot ? scrollCarouselTo(scope, dot.index) : scrollCarousel(scope, arrow.dir);
               const control = (dot ?? arrow).el;
               if (paged || !(target === control || control.contains(target))) {
                 event.preventDefault();
@@ -10684,9 +11534,18 @@ ${handle}`.toLowerCase();
           const frame = target.closest?.('.omx-media-frame, [data-testid="tweetPhoto"]');
           if (!frame || frame.querySelector(".x-engagement-button")) return;
           if (frame.querySelector("video")) return;
-          img = Array.from(frame.querySelectorAll("img")).find(
+          const candidates = Array.from(frame.querySelectorAll("img")).filter(
             (el) => isPostImage(el) && !isVideoPoster(el)
-          ) ?? null;
+          );
+          img = candidates.find((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom;
+          }) ?? candidates.map((el) => {
+            const r = el.getBoundingClientRect();
+            const dx = r.left + r.width / 2 - event.clientX;
+            const dy = r.top + r.height / 2 - event.clientY;
+            return { el, dist: dx * dx + dy * dy };
+          }).sort((a, b) => a.dist - b.dist)[0]?.el ?? null;
         }
         if (!img || !isPostImage(img) || isVideoPoster(img)) return;
         const anchor = img.closest("a[href]");
@@ -10696,7 +11555,7 @@ ${handle}`.toLowerCase();
         }
         const article = img.closest(ARTICLE_SELECTOR);
         if (!article) return;
-        const list = imagesOf(article);
+        const list = imagesOf(mediaScopeOf(article, img));
         if (list.length === 0) return;
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -11638,6 +12497,15 @@ ${handle}`.toLowerCase();
   function isCurrent(ctx) {
     return ctx.gen === openGen && currentCtx === ctx;
   }
+  function postSignature(article) {
+    const id = tweetIdOf(article);
+    if (id) return `${id}|${handleOf2(article)}`;
+    const text = article.querySelector(POST_TEXT_SELECTOR)?.textContent || "";
+    return `|${handleOf2(article)}|${text.slice(0, 80)}`;
+  }
+  function stillSamePost(article, signature) {
+    return article.isConnected && postSignature(article) === signature;
+  }
   function clearPendingTimer() {
     if (pendingTimer !== null) {
       window.clearTimeout(pendingTimer);
@@ -11668,14 +12536,22 @@ ${handle}`.toLowerCase();
     savedScrollLock = null;
   }
   function isTypingInPopup(target) {
-    if (!(target instanceof Element) || !tpModal?.contains(target)) return false;
+    if (!(target instanceof Element)) return false;
+    const surface = target.closest('.omx-tp-modal, #omx-root, [role="dialog"]');
+    if (!surface) return false;
     const el = target.closest(
       'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="textbox"], [role="combobox"], [role="searchbox"]'
     );
-    return !!el && tpModal.contains(el);
+    return !!el && surface.contains(el);
+  }
+  function isAbovePopupSurface(target) {
+    if (!(target instanceof Element)) return false;
+    if (tpModal?.contains(target)) return false;
+    return !!target.closest('#omx-root, [role="dialog"]');
   }
   function isNativeKeyTarget(target) {
-    if (!(target instanceof Element) || !tpModal?.contains(target)) return false;
+    if (!(target instanceof Element)) return false;
+    if (!tpModal?.contains(target) && !isAbovePopupSurface(target)) return false;
     return !!target.closest(
       'button, a[href], video, input, textarea, select, [contenteditable="true"], [role="button"], [role="link"], [role="radio"], [role="slider"], [role="spinbutton"], [role="tab"], [role="menuitem"], [role="option"]'
     );
@@ -11701,6 +12577,7 @@ ${handle}`.toLowerCase();
         if (!popupOpen && pendingTimer === null) return;
         if (document.querySelector(".omx-lightbox:not([hidden])")) return;
         if (document.querySelector(".omx-inline-menu")) return;
+        if (popupOpen && isAbovePopupSurface(event.target)) return;
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
@@ -11726,6 +12603,11 @@ ${handle}`.toLowerCase();
           event.stopPropagation();
           event.stopImmediatePropagation();
         }
+        return;
+      }
+      if (event.key === "Tab" && isAbovePopupSurface(event.target)) {
+        event.stopPropagation();
+        event.stopImmediatePropagation();
         return;
       }
       if (event.key === "Tab") {
@@ -11946,7 +12828,7 @@ ${handle}`.toLowerCase();
           event.stopPropagation();
           carouselPointerBtn = arrowBtn;
           carouselPointerUntil = Date.now() + 700;
-          scrollCarousel(root2, arrow.dir);
+          scrollCarousel(mediaScopeOf(root2, arrowBtn), arrow.dir);
           return;
         }
         if (!root2) return;
@@ -11961,7 +12843,7 @@ ${handle}`.toLowerCase();
         event.stopPropagation();
         carouselPointerBtn = dot.el;
         carouselPointerUntil = Date.now() + 700;
-        scrollCarouselTo(root2, dot.index);
+        scrollCarouselTo(mediaScopeOf(root2, dot.el), dot.index);
       },
       true
     );
@@ -12018,7 +12900,7 @@ ${handle}`.toLowerCase();
           if (root2 && arrow) {
             event.preventDefault();
             event.stopPropagation();
-            scrollCarousel(root2, arrow.dir);
+            scrollCarousel(mediaScopeOf(root2, arrowBtn), arrow.dir);
             return;
           }
         }
@@ -12029,7 +12911,7 @@ ${handle}`.toLowerCase();
             if (carouselPointerBtn === dot.el && Date.now() < carouselPointerUntil) {
               carouselPointerBtn = null;
             } else {
-              scrollCarouselTo(root2, dot.index);
+              scrollCarouselTo(mediaScopeOf(root2, dot.el), dot.index);
             }
             event.preventDefault();
             event.stopPropagation();
@@ -12113,9 +12995,11 @@ ${handle}`.toLowerCase();
     } catch {
     }
     tpBody.replaceChildren();
+    const signature = postSignature(article);
     const show2 = () => {
       pendingTimer = null;
       if (!tpBody || !tpOverlay || !isCurrent(ctx)) return;
+      if (!stillSamePost(article, signature)) return;
       const clone = cloneArticleIntoPopup(ctx, tpBody);
       ctx.clone = clone;
       attachComments(ctx, tpBody);
@@ -12325,6 +13209,7 @@ ${handle}`.toLowerCase();
     for (const m of el.querySelectorAll("video, img")) {
       if (branch.contains(m)) continue;
       if (m.tagName === "VIDEO") return true;
+      if (m.classList?.contains("omx-video-poster")) continue;
       if (/pbs\.twimg\.com\/(media|card_img)\//.test(m.src || "")) {
         return true;
       }
@@ -12392,17 +13277,149 @@ ${handle}`.toLowerCase();
       video.preload = "metadata";
     }
   }
-  function prepareCloneMedia(clone) {
-    clone.querySelectorAll("img").forEach((img) => {
-      if (!/pbs\.twimg\.com\/(media|card_img|amplify_video_thumb|ext_tw_video_thumb)\//.test(img.src)) return;
-      const natural = img.naturalWidth;
-      if (natural > 0) {
-        let node = img;
-        while (node && node !== clone) {
-          const prev = parseFloat(node.style.getPropertyValue("--omx-natural-w")) || 0;
-          if (natural > prev) node.style.setProperty("--omx-natural-w", `${natural}px`);
-          node = node.parentElement;
+  function tagCloneMediaSize(clone, media, naturalW, naturalH) {
+    if (!(naturalW > 0)) return;
+    const ratio = naturalH > 0 && naturalW / naturalH >= 0.1 && naturalW / naturalH <= 10 ? naturalW / naturalH : null;
+    let node = media;
+    while (node && node !== clone) {
+      const prev = parseFloat(node.style.getPropertyValue("--omx-natural-w")) || 0;
+      if (naturalW > prev) node.style.setProperty("--omx-natural-w", `${naturalW}px`);
+      if (node.classList.contains("omx-media-frame") || node.classList.contains("omx-media-shell")) {
+        if (node.classList.contains("omx-multi-photo")) {
+          if (!node.style.getPropertyValue("--omx-frame-ratio-num")) {
+            const containerRatio = cloneContainerRatio(node);
+            if (containerRatio) {
+              node.style.setProperty(
+                "--omx-frame-ratio-num",
+                String(Math.round(containerRatio * 1e6) / 1e6)
+              );
+              node.classList.add("omx-ratio-frame");
+            }
+          }
+        } else if (ratio) {
+          node.style.setProperty(
+            "--omx-frame-ratio-num",
+            String(Math.round(ratio * 1e6) / 1e6)
+          );
+          node.classList.add("omx-ratio-frame");
         }
+      }
+      node = node.parentElement;
+    }
+  }
+  function cloneContainerRatio(frame) {
+    const sane = (r) => Number.isFinite(r) && r >= 0.1 && r <= 10 ? r : null;
+    const iw = parseFloat(frame.style.width);
+    const ih = parseFloat(frame.style.height);
+    if (frame.style.width.endsWith("px") && frame.style.height.endsWith("px") && iw > 0 && ih > 0) {
+      const ratio = sane(iw / ih);
+      if (ratio) return ratio;
+    }
+    for (const el of [frame, ...Array.from(frame.children)]) {
+      const pct = parseFloat(el.style?.paddingBottom || "");
+      if ((el.style?.paddingBottom || "").endsWith("%") && pct > 0) {
+        const ratio = sane(100 / pct);
+        if (ratio) return ratio;
+      }
+    }
+    const media = Array.from(
+      frame.querySelectorAll('video, img[src*="pbs.twimg.com/media/"]')
+    );
+    for (const spacer of frame.querySelectorAll(
+      'div[style*="padding-bottom"]'
+    )) {
+      const pct = parseFloat(spacer.style.paddingBottom || "");
+      const parent = spacer.parentElement;
+      if (spacer.style.paddingBottom.endsWith("%") && pct > 0 && parent && media.length > 0 && media.every((m) => parent.contains(m))) {
+        const ratio = sane(100 / pct);
+        if (ratio) return ratio;
+      }
+    }
+    try {
+      const value = (getComputedStyle(frame).aspectRatio || "").trim();
+      const parts = value.split("/").map((p) => parseFloat(p));
+      if (parts.length === 2 && parts[0] > 0 && parts[1] > 0) {
+        return sane(parts[0] / parts[1]);
+      }
+      if (parts.length === 1) return sane(parts[0]);
+    } catch {
+    }
+    return null;
+  }
+  function syncCloneMediaAncestors(clone) {
+    clone.querySelectorAll(
+      '[data-testid="videoComponent"], [data-testid="videoPlayer"], [data-testid="tweetPhoto"], [data-testid="placementTracking"]'
+    ).forEach((el) => el.classList.add("omx-media-cap"));
+    clone.querySelectorAll(
+      'video, img[src*="pbs.twimg.com/amplify_video_thumb/"], img[src*="pbs.twimg.com/ext_tw_video_thumb/"], img[src*="pbs.twimg.com/tweet_video_thumb/"]'
+    ).forEach((media) => {
+      if (media.closest(".omx-media-frame, .omx-media-shell")) return;
+      let outermost = null;
+      let node = media.parentElement;
+      while (node && node !== clone) {
+        if (node.getAttribute("role") === "link" || !isMediaOnly(node) || hasOtherMedia(node, media)) {
+          break;
+        }
+        node.classList.add("omx-media-cap");
+        outermost = node;
+        node = node.parentElement;
+      }
+      outermost?.classList.add("omx-media-frame", "omx-media-shell");
+    });
+    const frames = Array.from(
+      clone.querySelectorAll(".omx-media-frame, .omx-media-shell")
+    ).filter(
+      (frame) => !frame.parentElement?.closest(".omx-media-frame, .omx-media-shell")
+    );
+    for (const frame of frames) {
+      let node = frame.parentElement;
+      while (node && node !== clone) {
+        if (node.getAttribute("role") === "link" || !isMediaOnly(node) || hasOtherMedia(node, frame)) {
+          break;
+        }
+        node.classList.add("omx-media-shell", "omx-media-cap");
+        if (frame.classList.contains("omx-multi-photo")) {
+          node.classList.add("omx-multi-photo");
+        }
+        const ratio = frame.style.getPropertyValue("--omx-frame-ratio-num");
+        if (ratio && !node.style.getPropertyValue("--omx-frame-ratio-num")) {
+          node.style.setProperty("--omx-frame-ratio-num", ratio);
+          node.classList.add("omx-ratio-frame");
+        }
+        if (frame.classList.contains("omx-cover-frame")) {
+          node.classList.add("omx-cover-frame");
+        }
+        const naturalW = frame.style.getPropertyValue("--omx-natural-w");
+        if (naturalW && !node.style.getPropertyValue("--omx-natural-w")) {
+          node.style.setProperty("--omx-natural-w", naturalW);
+        }
+        node = node.parentElement;
+      }
+    }
+  }
+  function prepareCloneMedia(clone) {
+    clone.querySelectorAll(".omx-fit-frame").forEach((el) => {
+      el.classList.remove("omx-fit-frame");
+      el.style.removeProperty("--omx-frame-fit-w");
+      el.style.removeProperty("--omx-frame-fit-h");
+    });
+    clone.querySelectorAll(".omx-arrow-hidden").forEach((el) => {
+      el.classList.remove("omx-arrow-hidden");
+    });
+    syncCloneMediaAncestors(clone);
+    clone.querySelectorAll("img").forEach((img) => {
+      if (!/pbs\.twimg\.com\/(media|card_img|amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(img.src)) return;
+      if (/pbs\.twimg\.com\/(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(img.src)) {
+        img.classList.add("omx-video-poster");
+      }
+      if (img.naturalWidth > 0) {
+        tagCloneMediaSize(clone, img, img.naturalWidth, img.naturalHeight);
+      } else if (!img.complete) {
+        img.addEventListener(
+          "load",
+          () => tagCloneMediaSize(clone, img, img.naturalWidth, img.naturalHeight),
+          { once: true }
+        );
       }
     });
     clone.querySelectorAll("video").forEach((video) => {
@@ -12416,6 +13433,23 @@ ${handle}`.toLowerCase();
       video.querySelectorAll("source").forEach((src) => {
         if ((src.src || "").startsWith("blob:")) src.remove();
       });
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        tagCloneMediaSize(clone, video, video.videoWidth, video.videoHeight);
+      } else {
+        const posterUrl = video.getAttribute("poster") || video.poster;
+        const frame = video.closest(".omx-media-frame, .omx-media-shell");
+        const frameHasRatio = !!frame?.style.getPropertyValue("--omx-frame-ratio-num");
+        if (posterUrl && !frameHasRatio) {
+          const posterImg = new Image();
+          posterImg.onload = () => tagCloneMediaSize(clone, video, posterImg.naturalWidth, posterImg.naturalHeight);
+          posterImg.src = posterUrl;
+        }
+      }
+      video.addEventListener(
+        "loadedmetadata",
+        () => tagCloneMediaSize(clone, video, video.videoWidth, video.videoHeight),
+        { once: true }
+      );
       if (gif && video.src) playCloneVideo(video);
       const branch = videoOverlayBranch(video, clone);
       if (branch) {
@@ -12850,7 +13884,7 @@ ${handle}`.toLowerCase();
     showMore?.remove();
   }
   var SHOW_MORE_HINT_RE = /more|plus|más|mais|mehr|altro|ещё|еще|المزيد|fazla|और|lebih|meer|więcej|більше|thêm|เพิ่มเติม|\bmer\b|mere|lisää|více|περισσότερ|עוד|بیشتر|مزید|আরও|lagi|mult|további|显示|顯示|もっと|더/i;
-  var COMMUNITY_NOTE_RE = /community notes?|社群附注|社区笔记|社區筆記|コミュニティノート|커뮤니티 노트|notas de la comunidad|notas da comunidade|notes de la communauté|community-notes|note della community|примечания сообщества|ملاحظات المجتمع|topluluk notları|readers added context|读者添加|讀者添加/i;
+  var COMMUNITY_NOTE_RE2 = /community notes?|社群附注|社区笔记|社區筆記|コミュニティノート|커뮤니티 노트|notas de la comunidad|notas da comunidade|notes de la communauté|community-notes|note della community|примечания сообщества|ملاحظات المجتمع|topluluk notları|readers added context|读者添加|讀者添加/i;
   function findShowMoreControl(root2) {
     const isLocal = scopeChecker(root2);
     const textEl = Array.from(root2.querySelectorAll(POST_TEXT_SELECTOR)).find(
@@ -13409,13 +14443,13 @@ ${handle}`.toLowerCase();
     if (GENERIC_SHOW_LABELS.includes(text) && (el.closest(".omx-media-frame, .omx-media-shell") || el.closest('[data-testid="tweetPhoto"]'))) {
       return "sensitive";
     }
-    if (/birdwatch|community.?note/i.test(testid) || COMMUNITY_NOTE_RE.test(combined)) {
+    if (/birdwatch|community.?note/i.test(testid) || COMMUNITY_NOTE_RE2.test(combined)) {
       return "community-note";
     }
     let ancestor = el.parentElement;
     for (let depth = 0; ancestor && depth < 5; depth++) {
       const ancestorTestid = ancestor.getAttribute("data-testid") || "";
-      if ((/birdwatch|community.?note/i.test(ancestorTestid) || COMMUNITY_NOTE_RE.test(ancestor.textContent || "")) && /helpful|not helpful|rate|有帮助|沒有幫助|没有帮助|评价|评分|útil|utile|hilfreich|utile|полезно|مفيد|yararlı|उपयोगी|membantu|behulpzaam|pomocne|корисно|hữu ích|มีประโยชน์|hjälpsam|nyttig|hyödyllinen|užitečné|χρήσιμο|מועיל|مفید|সহায়ক/i.test(
+      if ((/birdwatch|community.?note/i.test(ancestorTestid) || COMMUNITY_NOTE_RE2.test(ancestor.textContent || "")) && /helpful|not helpful|rate|有帮助|沒有幫助|没有帮助|评价|评分|útil|utile|hilfreich|utile|полезно|مفيد|yararlı|उपयोगी|membantu|behulpzaam|pomocne|корисно|hữu ích|มีประโยชน์|hjälpsam|nyttig|hyödyllinen|užitečné|χρήσιμο|מועיל|مفید|সহায়ক/i.test(
         combined
       )) {
         return "community-note";
@@ -13734,7 +14768,7 @@ ${handle}`.toLowerCase();
       el.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        scrollCarousel(clone, dir);
+        scrollCarousel(mediaScopeOf(clone, el), dir);
       });
     }
     for (const { el, index: index2 } of carouselDotsOf(clone)) {
@@ -13743,7 +14777,7 @@ ${handle}`.toLowerCase();
       el.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        scrollCarouselTo(clone, index2);
+        scrollCarouselTo(mediaScopeOf(clone, el), index2);
       });
     }
     for (const scope of cloneScopes(clone, ctx)) {
@@ -14128,9 +15162,11 @@ ${handle}`.toLowerCase();
   function startTweetPopup() {
     installPopupKeydown();
     let pendingArticle = null;
+    let pendingSignature = "";
     const cancelPendingOpen = () => {
       clearPendingTimer();
       pendingArticle = null;
+      pendingSignature = "";
     };
     onSettingsChange((settings) => {
       if (!settings.enabled || !settings.popup?.enabled) {
@@ -14241,11 +15277,16 @@ ${handle}`.toLowerCase();
         if (event.detail === 1) {
           cancelPendingOpen();
           pendingArticle = article;
+          pendingSignature = postSignature(article);
           pendingTimer = window.setTimeout(() => {
             pendingTimer = null;
             const pending2 = pendingArticle;
+            const signature = pendingSignature;
             pendingArticle = null;
-            if (pending2) openTweetPopup(pending2);
+            pendingSignature = "";
+            if (pending2 && stillSamePost(pending2, signature)) {
+              openTweetPopup(pending2);
+            }
           }, 250);
           return;
         }

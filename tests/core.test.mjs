@@ -51,22 +51,31 @@ test('debounce max-wait: continuous calls cannot starve the flush', async () => 
   let fired = 0;
   const fn = debounce(() => { fired += 1; }, 40, 90);
   const started = Date.now();
+  // Poll on a wall-clock deadline instead of a fixed sleep: on a slow
+  // CI runner timers stretch arbitrarily, while the property under
+  // test is only that the flush eventually fires during the burst.
+  const waitFor = async (cond) => {
+    const deadline = Date.now() + 15_000;
+    while (!cond() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    return cond();
+  };
   // Call every 20ms: a plain 40ms debounce would never fire.
   const iv = setInterval(fn, 20);
-  // Poll for the max-wait flush with a deadline: a fixed 200ms
-  // window flakes when the full suite starves timers, while the
-  // property under test is only that it fires during the burst.
-  for (let i = 0; i < 200 && fired < 1; i++) {
-    await new Promise((r) => setTimeout(r, 25));
+  try {
+    assert.ok(await waitFor(() => fired >= 1), 'flush fired despite continuous calls');
+    assert.ok(Date.now() - started >= 90);
+    // Guarantee at least one call lands after the max-wait flush
+    // before ending the burst. Without this, a slow runner can
+    // observe fired===1 and clear the interval before the next tick,
+    // leaving no pending trailing call at all — the old flake.
+    fn();
+  } finally {
+    clearInterval(iv);
   }
-  clearInterval(iv);
-  assert.ok(fired >= 1, 'flush fired despite continuous calls');
-  assert.ok(Date.now() - started >= 90);
   // Trailing call still fires once after the burst ends.
-  for (let i = 0; i < 200 && fired < 2; i++) {
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  assert.ok(fired >= 2, 'trailing flush after burst');
+  assert.ok(await waitFor(() => fired >= 2), 'trailing flush after burst');
 });
 
 test('shouldInspectUrl: tweet endpoints in, DM/settings/upload out', async () => {

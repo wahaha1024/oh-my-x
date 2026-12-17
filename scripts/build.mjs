@@ -1,8 +1,9 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 
-const root = resolve(import.meta.dirname, '..');
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const headerPath = resolve(root, 'scripts/userscript-header.txt');
 const entry = resolve(root, 'src/main.ts');
 const outfile = resolve(root, 'dist/oh-my-x.user.js');

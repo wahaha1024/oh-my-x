@@ -53,12 +53,19 @@ test('debounce max-wait: continuous calls cannot starve the flush', async () => 
   const started = Date.now();
   // Call every 20ms: a plain 40ms debounce would never fire.
   const iv = setInterval(fn, 20);
-  await new Promise((r) => setTimeout(r, 200));
+  // Poll for the max-wait flush with a deadline: a fixed 200ms
+  // window flakes when the full suite starves timers, while the
+  // property under test is only that it fires during the burst.
+  for (let i = 0; i < 200 && fired < 1; i++) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
   clearInterval(iv);
   assert.ok(fired >= 1, 'flush fired despite continuous calls');
   assert.ok(Date.now() - started >= 90);
   // Trailing call still fires once after the burst ends.
-  await new Promise((r) => setTimeout(r, 80));
+  for (let i = 0; i < 200 && fired < 2; i++) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
   assert.ok(fired >= 2, 'trailing flush after burst');
 });
 
@@ -991,4 +998,381 @@ test('audit0943 P1-2/P2-3: legacy quote scope excludes translation/community, ma
     </div>`);
   assert.deepEqual(m.quotedRegionsOf(articleCard.article), [],
     'article card title block is not a legacy quote');
+});
+
+// --- audit batch A: network walk / config migration / store /
+// update / header -------------------------------------------------
+import { readFile } from 'node:fs/promises';
+import { IDBFactory, IDBKeyRange as FakeIDBKeyRange } from 'fake-indexeddb';
+import { pathToFileURL } from 'node:url';
+
+const auditABundles = (async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'omx-audit-a-'));
+  await esbuild.build({
+    entryPoints: [
+      join(fileURLToPath(new URL('..', import.meta.url)), 'src/core/config.ts'),
+      join(fileURLToPath(new URL('..', import.meta.url)), 'src/core/store.ts'),
+      join(fileURLToPath(new URL('..', import.meta.url)), 'src/core/update.ts'),
+    ],
+    outdir: dir,
+    format: 'esm',
+    bundle: true,
+    platform: 'neutral',
+    target: 'node20',
+    outExtension: { '.js': '.mjs' },
+    logLevel: 'error',
+  });
+  return dir;
+})();
+let auditACase = 0;
+/** Fresh module instance (config/store caches are module state). */
+async function freshAuditAModule(name) {
+  const dir = await auditABundles;
+  auditACase += 1;
+  return import(`${pathToFileURL(join(dir, name)).href}?case=${auditACase}`);
+}
+function stubGmStore(seed) {
+  const store = new Map();
+  if (seed !== undefined) store.set('ohmyx.settings.v1', structuredClone(seed));
+  globalThis.GM_getValue = (k, f) => (store.has(k) ? structuredClone(store.get(k)) : f);
+  globalThis.GM_setValue = (k, v) => store.set(k, structuredClone(v));
+  delete globalThis.GM_addValueChangeListener;
+  globalThis.localStorage = {
+    getItem: () => null, setItem: () => {}, removeItem: () => {},
+    clear: () => {}, key: () => null, length: 0,
+  };
+  globalThis.window = { addEventListener: () => {} };
+  return store;
+}
+function clearAuditAGlobals() {
+  delete globalThis.GM_getValue;
+  delete globalThis.GM_setValue;
+  delete globalThis.GM_addValueChangeListener;
+  delete globalThis.GM_xmlhttpRequest;
+  delete globalThis.GM_info;
+  delete globalThis.unsafeWindow;
+  delete globalThis.window;
+}
+
+test('auditA walkTweets: retweet/quoted inners harvested, promoted ctx rules, cycles/dupes bounded', async () => {
+  const { walkTweets, harvestPayload, onTweet } = await import('./.build/network.mjs');
+  const tw = (id, extra = {}) => ({
+    __typename: 'Tweet', rest_id: id,
+    legacy: { id_str: id, full_text: `text ${id}` },
+    core: { user_results: { result: { legacy: { screen_name: `u${id}`, name: `U${id}` } } } },
+    ...extra,
+  });
+  // Retweet: outer + original both collected.
+  const rt = tw('1', { legacy: { id_str: '1', full_text: 'RT @u2', retweeted_status_result: { result: tw('2') } } });
+  const out1 = [];
+  walkTweets({ data: [rt] }, out1);
+  assert.deepEqual(out1.map((t) => t.rest_id), ['1', '2'], 'retweet original collected');
+  // Quote: outer + quoted both collected.
+  const qt = tw('3', { quoted_status_result: { result: tw('4') } });
+  const out2 = [];
+  walkTweets([qt], out2);
+  assert.deepEqual(out2.map((t) => t.rest_id), ['3', '4'], 'quoted post collected');
+  // Self-quote cycle + same object twice: terminates, once.
+  const cyc = tw('5');
+  cyc.quoted_status_result = { result: cyc };
+  const out3 = [];
+  walkTweets([cyc, cyc], out3);
+  assert.deepEqual(out3.map((t) => t.rest_id), ['5'], 'cycle/dup object collected once');
+
+  const got = [];
+  const off = onTweet((t) => got.push(t));
+  try {
+    // Promoted outer quoting an organic post: quoted is NOT an ad.
+    harvestPayload([{ entryId: 'promoted-9', content: tw('9', { quoted_status_result: { result: tw('10') } }) }]);
+    assert.equal(got.find((t) => t.id === '9').isPromoted, true, 'promoted outer marked');
+    assert.equal(got.find((t) => t.id === '10').isPromoted, false, 'quoted inner not promoted');
+    got.length = 0;
+    // Promoted retweet: the original is the ad content.
+    harvestPayload([{ entryId: 'promoted-11', content: tw('11', {
+      legacy: { id_str: '11', full_text: 'RT', retweeted_status_result: { result: tw('12') } },
+    }) }]);
+    assert.equal(got.find((t) => t.id === '12').isPromoted, true, 'retweet original inherits promoted');
+    got.length = 0;
+    // Same id organic + promoted in one payload: emitted once, promoted wins.
+    harvestPayload([tw('13'), { entryId: 'promoted-13', content: tw('13') }]);
+    assert.equal(got.filter((t) => t.id === '13').length, 1, 'id deduped per payload');
+    assert.equal(got[0].isPromoted, true, 'promoted occurrence not masked');
+  } finally {
+    off();
+  }
+});
+
+test('auditA installDirectHooks: fetch(Request-like) duck-typed, not instanceof', async () => {
+  const { installDirectHooks, onTweet } = await import('./.build/network.mjs');
+  const payload = JSON.stringify([{
+    __typename: 'Tweet', rest_id: '21',
+    legacy: { id_str: '21', full_text: 'hi' },
+    core: { user_results: { result: { legacy: { screen_name: 'u21', name: 'U21' } } } },
+  }]);
+  class FakeXHR { open() {} send() {} addEventListener() {} }
+  const win = {
+    fetch: async () => ({ clone: () => ({ text: async () => payload }) }),
+    XMLHttpRequest: FakeXHR,
+  };
+  globalThis.unsafeWindow = win;
+  const got = [];
+  const off = onTweet((t) => got.push(t));
+  try {
+    assert.equal(installDirectHooks('chan-audit-a'), true);
+    // Page-world Request: not an instance of this realm's Request.
+    await win.fetch({ url: 'https://x.com/i/api/graphql/abc/HomeTimeline' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(got.map((t) => t.id), ['21'], 'Request-like input harvested');
+    await win.fetch(new URL('https://x.com/i/api/graphql/abc/HomeTimeline'));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(got.length, 2, 'URL input harvested');
+    await win.fetch({ url: 'https://x.com/i/api/graphql/abc/DMInboxTimeline' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(got.length, 2, 'DM operation still skipped');
+  } finally {
+    off();
+    clearAuditAGlobals();
+  }
+});
+
+test('auditA config: opt-in migration persists, re-enable survives reload', async () => {
+  const store = stubGmStore({ posts: { enabled: true } });
+  try {
+    const cfg = await freshAuditAModule('config.mjs');
+    const s = cfg.getSettings();
+    assert.equal(s.posts.enabled, false, 'pre-opt-in stored true forced off once');
+    assert.equal(s.posts.optInMigrated, true);
+    assert.equal(store.get('ohmyx.settings.v1').posts.optInMigrated, true,
+      'marker persisted immediately, not on next save');
+    cfg.patchSection('posts', { enabled: true });
+    assert.equal(store.get('ohmyx.settings.v1').posts.enabled, true);
+    assert.equal(store.get('ohmyx.settings.v1').posts.optInMigrated, true,
+      're-enable save keeps marker (sync re-read must not revert it)');
+    const cfg2 = await freshAuditAModule('config.mjs');
+    assert.equal(cfg2.getSettings().posts.enabled, true, 're-enabled recording survives reload');
+  } finally {
+    clearAuditAGlobals();
+  }
+});
+
+test('auditA config: px->pct migration persists and survives unrelated patch', async () => {
+  const store = stubGmStore({
+    layout: { leftWidth: 200, centerWidth: 800, rightWidth: 200 },
+    reading: { contentWidth: 700 },
+  });
+  try {
+    const cfg = await freshAuditAModule('config.mjs');
+    const s = cfg.getSettings();
+    assert.deepEqual(
+      [s.layout.leftPct, s.layout.centerPct, s.layout.rightPct], [17, 67, 16],
+      'px widths converted by proportion');
+    const persisted = store.get('ohmyx.settings.v1');
+    assert.equal(persisted.layout.leftPct, 17, 'converted pct persisted immediately');
+    assert.equal(persisted.layout.leftWidth, undefined, 'px fields dropped');
+    cfg.updateSettings({ hotkeys: true });
+    const after = store.get('ohmyx.settings.v1');
+    assert.deepEqual(
+      [after.layout.leftPct, after.layout.centerPct, after.layout.rightPct], [17, 67, 16],
+      'unrelated patch does not resurrect default 16/68/16');
+    assert.equal(after.hotkeys, true);
+  } finally {
+    clearAuditAGlobals();
+  }
+});
+
+test('auditA config: theme vs reading.theme enums are path-split', async () => {
+  stubGmStore({ theme: 'paper', reading: { theme: 'dark' } });
+  try {
+    const cfg = await freshAuditAModule('config.mjs');
+    const s = cfg.getSettings();
+    assert.equal(s.theme, 'auto', "reading vocabulary rejected for top-level theme");
+    assert.equal(s.reading.theme, 'follow', "top-level vocabulary rejected for reading.theme (not 'auto')");
+    cfg.updateSettings({ theme: 'oled' });
+    assert.equal(cfg.getSettings().theme, 'auto');
+    cfg.patchSection('reading', { theme: 'light' });
+    assert.equal(cfg.getSettings().reading.theme, 'follow');
+    cfg.updateSettings({ theme: 'dark' });
+    cfg.patchSection('reading', { theme: 'paper' });
+    assert.equal(cfg.getSettings().theme, 'dark', 'valid top-level theme kept');
+    assert.equal(cfg.getSettings().reading.theme, 'paper', 'valid reading theme kept');
+  } finally {
+    clearAuditAGlobals();
+  }
+});
+
+test('auditA config: localStorage plant ignored with GM present; storage sync only without GM listener', async () => {
+  const store = stubGmStore(undefined);
+  const planted = JSON.stringify({ customJs: { enabled: true, code: 'evil()' } });
+  globalThis.localStorage = {
+    getItem: () => planted, setItem: () => {}, removeItem: () => {},
+    clear: () => {}, key: () => null, length: 1,
+  };
+  const listeners = [];
+  globalThis.window = { addEventListener: (kind) => listeners.push(kind) };
+  try {
+    const cfg = await freshAuditAModule('config.mjs');
+    assert.equal(cfg.getSettings().customJs.enabled, false,
+      'page-planted localStorage settings not adopted when GM storage exists');
+    assert.ok(listeners.includes('storage'), 'storage sync registered without GM listener');
+    // With the GM listener available, the forgeable storage
+    // event route must not be registered at all.
+    globalThis.GM_addValueChangeListener = () => 1;
+    listeners.length = 0;
+    const cfg2 = await freshAuditAModule('config.mjs');
+    cfg2.getSettings();
+    assert.ok(!listeners.includes('storage'), 'no storage listener when GM listener exists');
+    void store;
+  } finally {
+    clearAuditAGlobals();
+  }
+});
+
+test('auditA config: import guards, customJs forced off, markers set; stale tab sync', async () => {
+  const store = stubGmStore({ layout: { imageScale: 0.9 }, customJs: { enabled: true } });
+  try {
+    const cfg = await freshAuditAModule('config.mjs');
+    cfg.getSettings();
+    assert.throws(() => cfg.importSettings(JSON.stringify({ version: 1, posts: [] })));
+    assert.equal(cfg.getSettings().layout.imageScale, 0.9, 'wrong file must not wipe');
+    cfg.importSettings(JSON.stringify({
+      version: 1,
+      settings: {
+        theme: 'dark',
+        posts: { enabled: true, optInMigrated: false },
+        customJs: { enabled: true, url: 'https://raw.githubusercontent.com/x/y.js', code: 'evil()' },
+      },
+    }));
+    const s = cfg.getSettings();
+    assert.equal(s.theme, 'dark');
+    assert.equal(s.layout.imageScale, 0.9, 'partial import keeps current');
+    assert.equal(s.customJs.enabled, false, 'import never leaves customJs enabled');
+    assert.equal(s.customJs.url, 'https://raw.githubusercontent.com/x/y.js', 'url kept for review');
+    assert.equal(s.posts.optInMigrated, true, 'import does not re-arm opt-in force-off');
+    assert.equal(s.posts.enabled, true);
+    // Stale tab: B saves, A's patch must not resurrect A's cache.
+    const a = await freshAuditAModule('config.mjs');
+    const b = await freshAuditAModule('config.mjs');
+    a.getSettings(); b.getSettings();
+    b.patchSection('filter', { ads: false });
+    a.updateSettings({ hotkeys: true });
+    const saved = store.get('ohmyx.settings.v1');
+    assert.equal(saved.filter.ads, false, 'ads-off survives stale tab save');
+    assert.equal(saved.hotkeys, true);
+  } finally {
+    clearAuditAGlobals();
+  }
+});
+
+test('auditA store: trim/autoClean single-cursor semantics keep marked posts', async () => {
+  globalThis.indexedDB = new IDBFactory();
+  globalThis.IDBKeyRange = FakeIDBKeyRange;
+  const store = await freshAuditAModule('store.mjs');
+  const now = Date.now();
+  const rec = (id, capturedAt, extra = {}) => ({
+    id, author: 'a', handle: 'a', text: id, createdAt: capturedAt, capturedAt,
+    source: 'test', url: `https://x.com/i/status/${id}`, media: [],
+    favorite: false, pinned: false, note: '', quickGone: false, readLater: false, ...extra,
+  });
+  for (let i = 1; i <= 10; i += 1) {
+    await store.putPost(rec(String(i), now - (11 - i) * 1000, i === 1 ? { pinned: true } : i === 2 ? { favorite: true } : {}));
+  }
+  await store.trimPosts(6);
+  let ids = (await store.getAllPosts()).map((p) => p.id).sort((x, y) => x - y);
+  assert.deepEqual(ids, ['1', '2', '7', '8', '9', '10'],
+    'trim deletes oldest removable, keeps pinned/favorite, reaches cap');
+  // autoClean: old removable goes, old marked stays, recent stays.
+  await store.putPost(rec('old-note', now - 90 * 86_400_000, { note: 'keep' }));
+  await store.putPost(rec('old-later', now - 90 * 86_400_000, { readLater: true }));
+  await store.putPost(rec('old-plain', now - 90 * 86_400_000));
+  await store.autoClean(30);
+  ids = (await store.getAllPosts()).map((p) => p.id);
+  assert.ok(!ids.includes('old-plain'), 'old removable cleaned');
+  assert.ok(ids.includes('old-note') && ids.includes('old-later'), 'old marked kept');
+  assert.ok(ids.includes('10'), 'recent kept');
+  await store.autoClean(0);
+  assert.ok((await store.getAllPosts()).length > 0, 'autoClean(0) is a no-op');
+});
+
+test('auditA store: downloads ledger capped with batch trim', async () => {
+  globalThis.indexedDB = new IDBFactory();
+  globalThis.IDBKeyRange = FakeIDBKeyRange;
+  const store = await freshAuditAModule('store.mjs');
+  await store.recordDownload('https://pbs.twimg.com/media/seed.jpg', '1', 'seed.jpg');
+  // Seed to the cap directly in one raw transaction.
+  const db = await new Promise((resolve, reject) => {
+    const req = globalThis.indexedDB.open('oh-my-x', 2);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  await new Promise((resolve, reject) => {
+    const t = db.transaction('downloads', 'readwrite');
+    const os = t.objectStore('downloads');
+    for (let i = 0; i < store.DOWNLOADS_CAP; i += 1) {
+      os.put({ url: `https://pbs.twimg.com/media/${i}.jpg`, postId: '1', name: `${i}.jpg`, at: i });
+    }
+    t.oncomplete = resolve;
+    t.onerror = () => reject(t.error);
+  });
+  db.close();
+  await store.recordDownload('https://pbs.twimg.com/media/newest.jpg', '2', 'newest.jpg');
+  assert.equal(await store.isDownloaded('https://pbs.twimg.com/media/newest.jpg'), true);
+  assert.equal(await store.isDownloaded('https://pbs.twimg.com/media/0.jpg'), false,
+    'oldest rows trimmed past the cap');
+  const count = await new Promise((resolve, reject) => {
+    const req = globalThis.indexedDB.open('oh-my-x', 2);
+    req.onsuccess = () => {
+      const c = req.result.transaction('downloads').objectStore('downloads').count();
+      c.onsuccess = () => { req.result.close(); resolve(c.result); };
+      c.onerror = () => reject(c.error);
+    };
+    req.onerror = () => reject(req.error);
+  });
+  assert.ok(count <= store.DOWNLOADS_CAP, `ledger capped (${count} <= ${store.DOWNLOADS_CAP})`);
+  assert.equal(await store.isDownloaded('https://pbs.twimg.com/media/nope.jpg'), false);
+});
+
+test('auditA update: prerelease compare + onabort unlocks checking', async () => {
+  const upd = await freshAuditAModule('update.mjs');
+  const cmp = upd.compareVersions;
+  assert.ok(cmp('0.9.44', '0.9.44-beta') > 0, 'release outranks its prerelease');
+  assert.ok(cmp('0.9.44-beta', '0.9.44') < 0);
+  assert.ok(cmp('0.9.44-beta', '0.9.43') > 0, 'prerelease of next still newer');
+  assert.ok(cmp('1.0.0-alpha', '1.0.0-alpha.1') < 0, 'shorter prerelease is older');
+  assert.ok(cmp('1.0.0-alpha.1', '1.0.0-alpha.beta') < 0, 'numeric < alphanumeric');
+  assert.ok(cmp('1.0.0-beta.2', '1.0.0-beta.11') < 0, 'numeric identifiers numerically');
+  assert.equal(cmp('1.0.0+build5', '1.0.0'), 0, 'build metadata ignored');
+  assert.equal(cmp('0.9.43', '0.9.43'), 0);
+  assert.ok(cmp('0.10.0', '0.9.9') > 0);
+
+  let calls = 0;
+  let details = null;
+  globalThis.GM_info = { script: { version: '0.9.43' } };
+  globalThis.GM_xmlhttpRequest = (d) => { calls += 1; details = d; return { abort() {} }; };
+  const opened = [];
+  globalThis.window = { open: (u) => opened.push(u) };
+  const notes = [];
+  try {
+    upd.checkForUpdate((m) => notes.push(m));
+    upd.checkForUpdate((m) => notes.push(m));
+    assert.equal(calls, 1, 'reentry blocked while checking');
+    assert.equal(typeof details.onabort, 'function', 'onabort handler registered');
+    details.onabort();
+    assert.match(notes.at(-1), /取消/, 'abort reported');
+    assert.equal(opened.length, 0, 'abort does not open update page');
+    upd.checkForUpdate((m) => notes.push(m));
+    assert.equal(calls, 2, 'checking unlocked after abort');
+    details.onload({ status: 200, responseText: '// @version      0.9.44-beta\n' });
+    assert.match(notes.at(-1), /发现新版本 v0\.9\.44-beta/, 'prerelease newer than current release');
+    assert.equal(opened.length, 1);
+  } finally {
+    clearAuditAGlobals();
+  }
+});
+
+test('auditA header: connect hosts cover download/update, unused GM_deleteValue grant removed', async () => {
+  const header = await readFile(new URL('../scripts/userscript-header.txt', import.meta.url), 'utf8');
+  for (const host of ['twimg.com', 'video.twimg.com', 'pbs.twimg.com', 'x.com', 'twitter.com', 'ton.twitter.com', 'raw.githubusercontent.com']) {
+    assert.ok(header.includes(`// @connect      ${host}\n`), `@connect ${host}`);
+  }
+  assert.ok(!header.includes('GM_deleteValue'), 'unused grant removed');
 });

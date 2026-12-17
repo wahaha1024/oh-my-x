@@ -24,7 +24,207 @@ function blobToSave(blob: Blob, filename: string): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  // 60s, not 4s: revoking before the browser has actually
+  // started reading a multi-MB blob (slow disk / download
+  // prompt) cancels the save silently.
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// data: URL -> Blob without fetch(): X's CSP connect-src can
+// refuse fetch(data:...) even though the bytes are already in
+// hand, which failed every JPEG capture in that environment.
+function dataUrlToBlob(dataUrl: string): Blob {
+  const comma = dataUrl.indexOf(',');
+  const meta = comma >= 0 ? dataUrl.slice(0, comma) : '';
+  const payload = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+  const mime = /^data:([^;,]+)/i.exec(meta)?.[1] || 'application/octet-stream';
+  if (/;base64(?:;|$)/i.test(meta)) {
+    const binary = atob(payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  }
+  return new Blob([decodeURIComponent(payload)], { type: mime });
+}
+
+// GM_xmlhttpRequest path for @connect media hosts.
+//
+// dom-to-image-more has no fetch/XHR hook option: corsImg only
+// prefixes a proxy URL onto its own XMLHttpRequest, so a GM
+// fallback cannot be injected through options, and onclone runs
+// after images are already inlined (too late to swap srcs).
+// What the lib does expose is impl.urlCache — getAndEncode()
+// returns a pre-seeded entry's promise instead of issuing its
+// XHR. Seeding that cache with GM fetches (not subject to page
+// CSP/CORS) for the article's twimg images therefore routes
+// exactly those resources through GM, while everything else
+// (fonts, stylesheet backgrounds) keeps the vendor XHR path.
+// A GM failure falls back to a plain fetch, then to the
+// placeholder, so seeding can never make capture worse than
+// the vendor-only path. Video posters and @font-face URLs are
+// not collected (the vendor never inlines posters; font rules
+// live in stylesheets), so those remain vendor-XHR only.
+function isGmMediaUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url, location.href);
+    return (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'twimg.com' || parsed.hostname.endsWith('.twimg.com'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function mimeOf(url: string, headers: unknown): string {
+  const text =
+    typeof headers === 'string'
+      ? headers
+      : headers && typeof headers === 'object'
+        ? Object.entries(headers as Record<string, unknown>)
+            .map(([k, v]) => `${k}: ${String(v)}`)
+            .join('\n')
+        : '';
+  const fromHeader = /content-type:\s*([^;\r\n]+)/i.exec(text)?.[1]?.trim();
+  if (fromHeader) return fromHeader;
+  const ext = /\.([a-z0-9]+)(?:[?#]|$)/i.exec(url)?.[1]?.toLowerCase();
+  const byExt: Record<string, string> = {
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    gif: 'image/gif',
+    webp: 'image/webp',
+    svg: 'image/svg+xml',
+    avif: 'image/avif',
+  };
+  return (ext && byExt[ext]) || 'application/octet-stream';
+}
+
+function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
+function gmFetchDataUrl(
+  url: string,
+  timeoutMs: number,
+  placeholder: string,
+): Promise<string> {
+  const viaFetch = async (): Promise<string> => {
+    // Vendor-XHR equivalent fallback (CORS/CSP may still refuse;
+    // then the placeholder degrades that one image).
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        // cache:'reload' mirrors cacheBust: a cached non-CORS
+        // timeline response would fail this CORS fetch too.
+        const res = await fetch(url, { signal: ctrl.signal, cache: 'reload' });
+        if (!res.ok) return placeholder;
+        const buf = new Uint8Array(await res.arrayBuffer());
+        if (buf.length === 0) return placeholder;
+        return bytesToDataUrl(
+          buf,
+          res.headers.get('content-type')?.split(';')[0] || mimeOf(url, ''),
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      return placeholder;
+    }
+  };
+  if (typeof GM_xmlhttpRequest !== 'function') return viaFetch();
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (v: string) => {
+      if (!settled) {
+        settled = true;
+        resolve(v);
+      }
+    };
+    const fallback = () => {
+      void viaFetch().then(settle);
+    };
+    let handle: { abort?: () => void } | undefined;
+    const timer = setTimeout(() => {
+      try {
+        handle?.abort?.();
+      } catch {
+        /* ignore */
+      }
+      fallback();
+    }, timeoutMs);
+    try {
+      handle = GM_xmlhttpRequest({
+        method: 'GET',
+        url,
+        responseType: 'arraybuffer',
+        timeout: timeoutMs,
+        onload: (res) => {
+          clearTimeout(timer);
+          try {
+            if (res.status < 200 || res.status >= 300) return fallback();
+            const bytes = new Uint8Array(res.response as ArrayBuffer);
+            if (bytes.length === 0) return fallback();
+            settle(bytesToDataUrl(bytes, mimeOf(url, res.responseHeaders)));
+          } catch {
+            fallback();
+          }
+        },
+        onerror: () => {
+          clearTimeout(timer);
+          fallback();
+        },
+        ontimeout: () => {
+          clearTimeout(timer);
+          fallback();
+        },
+      });
+    } catch {
+      clearTimeout(timer);
+      fallback();
+    }
+  });
+}
+
+/** Pre-seed the vendor urlCache with GM fetches for the
+ *  article's twimg <img> and inline-background URLs — the exact
+ *  strings getAndEncode() will look up (resolved img.src, raw
+ *  inline-style url()). No-op without GM_xmlhttpRequest. */
+function seedGmUrlCache(
+  article: Element,
+  timeoutMs: number,
+  placeholder: string,
+): void {
+  if (typeof GM_xmlhttpRequest !== 'function') return;
+  const urls = new Set<string>();
+  const imgs =
+    article instanceof HTMLImageElement
+      ? [article]
+      : Array.from(article.querySelectorAll<HTMLImageElement>('img'));
+  for (const img of imgs) {
+    if (img.src && isGmMediaUrl(img.src)) urls.add(img.src);
+  }
+  for (const el of article.querySelectorAll<HTMLElement>('[style*="url("]')) {
+    for (const m of (el.getAttribute('style') || '').matchAll(
+      /url\(['"]?([^'")]+)['"]?\)/g,
+    )) {
+      if (isGmMediaUrl(m[1])) urls.add(m[1]);
+    }
+  }
+  const cache = domtoimage.impl.urlCache as Array<{
+    url: string;
+    promise: Promise<string> | null;
+  }>;
+  for (const url of urls) {
+    if (cache.some((entry) => entry.url === url)) continue;
+    cache.push({ url, promise: gmFetchDataUrl(url, timeoutMs, placeholder) });
+  }
 }
 
 // Anti-reentry: repeated clicks used to stack concurrent vendor
@@ -76,16 +276,25 @@ async function captureArticleInner(
   const imagePlaceholder =
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
 
+  const httpTimeout = timeoutOverride('__OMX_HTTP_TIMEOUT_MS__', 8000);
   const baseOptions = {
     width: width * scale,
     height: (article as HTMLElement).offsetHeight * scale,
     bgcolor: opaqueBackground(),
     imagePlaceholder,
+    // Cache-bust vendor XHRs: the timeline <img> load is
+    // non-CORS, and reusing that cached response for the
+    // vendor's CORS XHR fails the CORS check, degrading the
+    // image to the placeholder. A fresh request gets the
+    // Access-Control-Allow-Origin response instead. (GM-seeded
+    // twimg images bypass the vendor XHR entirely; this covers
+    // fonts and any non-seeded resource.)
+    cacheBust: true,
     // Per-resource fetch budget (vendor default is 30s, and font
     // rules inline their URLs sequentially, so a few hanging
     // resources behind a proxy could block capture for minutes).
     // 8s per resource degrades to the placeholder instead.
-    httpTimeout: timeoutOverride('__OMX_HTTP_TIMEOUT_MS__', 8000),
+    httpTimeout,
     style: {
       transform: `scale(${scale})`,
       transformOrigin: 'top left',
@@ -103,36 +312,53 @@ async function captureArticleInner(
   // promise may keep running in the background; its result is
   // discarded once we time out.
   const overallMs = timeoutOverride('__OMX_SCREENSHOT_TIMEOUT_MS__', 25000);
-  const capture =
-    options.format === 'jpeg'
-      ? domtoimage.toJpeg(article, { ...baseOptions, quality: options.quality })
-      : domtoimage.toBlob(article, baseOptions);
-  // Normalize inside the timed race so the JPEG data-URL -> Blob
-  // conversion is also covered by the overall budget (and by the
-  // prompt slot release on timeout). toJpeg resolves a data URL
-  // string, toBlob a Blob (vendor dom-to-image-more);
-  // createObjectURL(string) throws, which made every JPEG capture
-  // fail before this normalization existed.
-  const normalized = (async (): Promise<Blob> => {
-    const result = (await capture) as Blob | string;
-    if (!result) throw new Error('截图生成失败（空结果）');
-    return typeof result === 'string' ? await (await fetch(result)).blob() : result;
-  })();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const out = await Promise.race([
-    normalized,
-    new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(
-        () =>
-          reject(
-            new Error(
-              `截图超时（${Math.round(overallMs / 1000)} 秒未完成，可能是图片/字体抓取被网络拖住）`,
+  // Route twimg images through GM_xmlhttpRequest (see
+  // seedGmUrlCache); the cache is cleared in the finally below
+  // on EVERY outcome — the vendor only clears it on its success
+  // path, so a failed/timed-out capture used to retain every
+  // inlined data URL (multi-MB) in impl.urlCache indefinitely
+  // and serve stale entries to the next capture.
+  seedGmUrlCache(article, httpTimeout, imagePlaceholder);
+  let out: Blob;
+  try {
+    const capture =
+      options.format === 'jpeg'
+        ? domtoimage.toJpeg(article, { ...baseOptions, quality: options.quality })
+        : domtoimage.toBlob(article, baseOptions);
+    // Normalize inside the timed race so the JPEG data-URL -> Blob
+    // conversion is also covered by the overall budget (and by the
+    // prompt slot release on timeout). toJpeg resolves a data URL
+    // string, toBlob a Blob (vendor dom-to-image-more);
+    // createObjectURL(string) throws, which made every JPEG capture
+    // fail before this normalization existed. atob, not
+    // fetch(data:): page CSP connect-src can refuse the latter.
+    const normalized = (async (): Promise<Blob> => {
+      const result = (await capture) as Blob | string;
+      if (!result) throw new Error('截图生成失败（空结果）');
+      return typeof result === 'string' ? dataUrlToBlob(result) : result;
+    })();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    out = await Promise.race([
+      normalized,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `截图超时（${Math.round(overallMs / 1000)} 秒未完成，可能是图片/字体抓取被网络拖住）`,
+              ),
             ),
-          ),
-        overallMs,
-      );
-    }),
-  ]).finally(() => clearTimeout(timer));
+          overallMs,
+        );
+      }),
+    ]).finally(() => clearTimeout(timer));
+  } finally {
+    // On timeout the vendor job may still be running in the
+    // background; clearing under it only makes its remaining
+    // getAndEncode calls re-fetch via XHR (result discarded),
+    // while a retry capture starts from a clean cache.
+    (domtoimage.impl.urlCache as unknown[]).length = 0;
+  }
   // Reaching here means we beat the timeout; a late vendor result
   // after a timeout never gets here (race already rejected), so
   // nothing is saved for a capture the user was told failed.

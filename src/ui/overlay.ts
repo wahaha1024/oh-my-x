@@ -1,4 +1,4 @@
-import { ROOT_ID, detectXTheme, resolveTheme } from '../core/styles';
+import { ROOT_ID, TOP_ID, detectXTheme, ensureTopLayer, resolveTheme } from '../core/styles';
 import { checkForUpdate } from '../core/update';
 import { getSettings, onSettingsChange, patchSection } from '../core/config';
 import { t } from '../core/i18n';
@@ -43,6 +43,9 @@ function saveTab(tab: Tab): void {
 function setTheme(): void {
   if (!root) return;
   root.dataset.theme = resolveTheme(getSettings().theme);
+  // Toast/menu layer mirrors the panel theme.
+  const top = document.getElementById(TOP_ID);
+  if (top) top.dataset.theme = root.dataset.theme;
   // Publish X's own theme/background so page-level CSS (sticky tab
   // bar) can paint a solid bar in X's colour instead of letting
   // post text show through a transparent one.
@@ -81,6 +84,23 @@ function renderTabs(): void {
 
 let renderToken = 0;
 
+/** Unmount the panel body, releasing view subscriptions first
+ *  (settings listeners, intervals, document captures) so a
+ *  closed/switched-away view does not retain its detached DOM
+ *  through listener closures. Views opt in via omxDispose. */
+function disposeBody(): void {
+  if (!body) return;
+  for (const child of [...body.children]) {
+    const dispose = (child as HTMLElement & { omxDispose?: () => void }).omxDispose;
+    try {
+      dispose?.();
+    } catch {
+      /* disposal must never block closing the panel */
+    }
+  }
+  body.innerHTML = '';
+}
+
 async function renderBody(): Promise<void> {
   if (!body) return;
   // Guard against overlapping renders: switching tabs while the async posts
@@ -98,7 +118,7 @@ async function renderBody(): Promise<void> {
     content = renderAboutView();
   }
   if (token !== renderToken || !body) return;
-  body.innerHTML = '';
+  disposeBody();
   body.appendChild(content);
 }
 
@@ -125,12 +145,17 @@ export function toast(message: string, ms = 2200): void {
   const el = document.createElement('div');
   el.className = 'omx-toast';
   el.textContent = message;
+  // Body-level #omx-top layer (z …3006), NOT #omx-root: root's
+  // stacking context (…3000) kept toasts under the tweet popup
+  // (…3003) and lightbox (…3004), so e.g. a download toast fired
+  // from inside the popup was invisible. #omx-top carries the
+  // same theme variables, so the glass look is unchanged.
+  const host = ensureTopLayer() || root || document.body;
+  if (!host) return;
   // Stack above existing toasts instead of covering them.
-  const existing = (root || document.body).querySelectorAll('.omx-toast').length;
+  const existing = host.querySelectorAll('.omx-toast').length;
   if (existing > 0) el.style.bottom = `${282 + existing * 52}px`;
-  // Inside #omx-root so the glass/theme CSS variables resolve
-  // (position:fixed keeps it viewport-anchored regardless).
-  (root || document.body).appendChild(el);
+  host.appendChild(el);
   setTimeout(() => el.remove(), ms);
 }
 
@@ -185,7 +210,7 @@ export function togglePanel(force?: boolean): void {
     // thousands of nodes, and keeping them in the hidden panel
     // made every page carry that DOM until SPA navigation.
     renderToken += 1;
-    body.innerHTML = '';
+    disposeBody();
   }
 }
 
@@ -373,6 +398,11 @@ export function mountOverlay(): void {
       if (!open || !root) return;
       const target = event.target;
       if (target instanceof Node && root.contains(target)) return;
+      // Toast/menu layer is script UI too, just body-level for
+      // stacking; interacting with the overflow menu must not
+      // count as an outside click that closes the panel.
+      const top = document.getElementById(TOP_ID);
+      if (target instanceof Node && top?.contains(target)) return;
       togglePanel(false);
     },
     true,

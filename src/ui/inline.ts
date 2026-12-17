@@ -5,6 +5,7 @@ import { deletePost, getPost, putPost } from '../core/store';
 import { ARTICLE_SELECTOR, actionBarOf, articleTextOf, handleOf, isPostImage, isVideoPoster, isVideoTarget, statusLinkOf, tweetIdOf } from '../core/dom';
 import { downloadArticleMedia, mediaFromArticle } from '../features/download';
 import { captureArticle } from '../features/screenshot';
+import { ensureTopLayer } from '../core/styles';
 import { toast } from './overlay';
 
 const DOWNLOAD_ATTR = 'data-omx-download';
@@ -152,7 +153,7 @@ function closeOverflowMenu(): void {
 }
 
 function openOverflowMenu(article: HTMLElement, anchor: HTMLButtonElement): void {
-  if (overflowAnchor === anchor) {
+  if (overflowAnchor === anchor && overflowMenu?.isConnected) {
     closeOverflowMenu();
     return;
   }
@@ -209,10 +210,14 @@ function openOverflowMenu(article: HTMLElement, anchor: HTMLButtonElement): void
     });
   }
 
-  // Inside #omx-root so theme/glass variables resolve; fixed
-  // positioning keeps it anchored to the button in the viewport.
-  const root = document.getElementById('omx-root') || document.body;
-  root.appendChild(menu);
+  // Body-level #omx-top layer (z …3005, above popup …3003 /
+  // lightbox …3004), not #omx-root: root's stacking context
+  // (…3000) trapped the menu under the popup when the ···
+  // button was used on a popup clone. #omx-top carries the same
+  // theme variables; fixed positioning anchors to the button.
+  const host = ensureTopLayer() || document.getElementById('omx-root') || document.body;
+  if (!host) return;
+  host.appendChild(menu);
   const rect = anchor.getBoundingClientRect();
   const menuWidth = 176;
   menu.style.left = `${Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8))}px`;

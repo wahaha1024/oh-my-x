@@ -52,6 +52,16 @@ function absolute(url: string): string {
   }
 }
 
+/** Only http(s) media may reach GM_download / GM_xmlhttpRequest
+ *  / the fallback anchor+window.open. A DOM-supplied
+ *  javascript:/data:text/html/blob: src must never be handed to
+ *  those sinks (window.open of a javascript: URL executes in
+ *  page context); blob:/data: media has no downloadable stream
+ *  behind it anyway. */
+function isHttpUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url.trim());
+}
+
 function extOf(url: string, fallback: string): string {
   try {
     const parsed = new URL(url, location.href);
@@ -151,8 +161,16 @@ function buildJobs(
   const allowed = items.filter((m) =>
     m.kind === 'image' ? settings.images : m.kind === 'video' ? settings.videos : settings.gifs,
   );
-  const undownloadable = allowed.filter((m) => m.undownloadable || !m.url);
-  const downloadable = allowed.filter((m) => !m.undownloadable && m.url);
+  const undownloadable = allowed
+    .filter((m) => m.undownloadable || !m.url || !isHttpUrl(m.url))
+    .map((m) =>
+      m.undownloadable || !m.url
+        ? m
+        : { ...m, undownloadable: '媒体链接不是 http(s)，已跳过下载' },
+    );
+  const downloadable = allowed.filter(
+    (m) => !m.undownloadable && m.url && isHttpUrl(m.url),
+  );
   const usedNames = new Set<string>();
   const jobs = downloadable.map((item, index) => {
     const base = renderFilename(settings.filenameTemplate, {
@@ -189,6 +207,7 @@ interface SaveOutcome {
 }
 
 function openOriginal(job: DownloadJob): boolean {
+  if (!isHttpUrl(job.url)) return false;
   try {
     return !!window.open(job.url, '_blank', 'noopener');
   } catch {
@@ -197,6 +216,9 @@ function openOriginal(job: DownloadJob): boolean {
 }
 
 function saveUrl(job: DownloadJob): Promise<SaveOutcome> {
+  if (!isHttpUrl(job.url)) {
+    return Promise.resolve({ ok: false, reason: '媒体链接不是 http(s)，已跳过下载' });
+  }
   return new Promise((resolve) => {
     if (typeof GM_download === 'function') {
       let settled = false;
@@ -270,6 +292,7 @@ function responseHeadersText(raw: unknown): string {
  *  Content-Length beyond the budget aborts before the body is
  *  buffered whole. */
 function fetchArrayBuffer(url: string, maxBytes: number): Promise<FetchOutcome> {
+  if (!isHttpUrl(url)) return Promise.resolve({ data: null });
   return new Promise((resolve) => {
     if (typeof GM_xmlhttpRequest !== 'function') {
       resolve({ data: null });
@@ -348,7 +371,10 @@ function saveBlob(blob: Blob, name: string): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  // 60s: a large zip blob revoked after 4s can cancel the save
+  // before the browser starts reading it (download prompt /
+  // slow disk).
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 function fallbackDownload(job: DownloadJob): void {
@@ -438,7 +464,10 @@ async function downloadArticleMediaInner(article: Element): Promise<DownloadResu
       }
     }
     if (fetched.length > 0) {
-      const zipped = zipSync(files);
+      // level 0 (store): media files are already compressed;
+      // deflating them again burns CPU/time for ~no size win
+      // and delays the save on many-media posts.
+      const zipped = zipSync(files, { level: 0 });
       saveBlob(
         new Blob([zipped as unknown as BlobPart], { type: 'application/zip' }),
         safeFilename(`${postId}.zip`),

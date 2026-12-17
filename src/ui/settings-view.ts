@@ -160,8 +160,15 @@ function selectRow<T extends string>(
   return row;
 }
 
-function textAreaRow(label: string, value: string, onChange: (value: string[]) => void): HTMLElement {
+function textAreaRow(
+  label: string,
+  value: string,
+  onChange: (value: string[]) => void,
+  keywords?: string,
+): HTMLElement {
   const wrap = document.createElement('div');
+  wrap.className = 'omx-textarea-row';
+  if (keywords) wrap.dataset.keywords = keywords;
   const labelEl = document.createElement('div');
   labelEl.className = 'omx-row-hint';
   labelEl.textContent = label;
@@ -181,8 +188,15 @@ function textAreaRow(label: string, value: string, onChange: (value: string[]) =
   return wrap;
 }
 
-function rawTextAreaRow(label: string, value: string, onChange: (value: string) => void): HTMLElement {
+function rawTextAreaRow(
+  label: string,
+  value: string,
+  onChange: (value: string) => void,
+  keywords?: string,
+): HTMLElement {
   const wrap = document.createElement('div');
+  wrap.className = 'omx-textarea-row';
+  if (keywords) wrap.dataset.keywords = keywords;
   const labelEl = document.createElement('div');
   labelEl.className = 'omx-row-hint';
   labelEl.textContent = label;
@@ -241,8 +255,11 @@ function buildCustomJsSection(onRun?: (res: CustomJsResult) => void): HTMLElemen
   customJsUrlLabel.className = 'omx-row-label';
   customJsUrlLabel.textContent = t('settings.customJs.url');
   customJsUrlRow.append(customJsUrlLabel, customJsUrl);
-  const customJsCode = rawTextAreaRow(t('settings.customJs.code'), s.customJs.code || '', (v) =>
-    patchSection('customJs', { code: v }),
+  const customJsCode = rawTextAreaRow(
+    t('settings.customJs.code'),
+    s.customJs.code || '',
+    (v) => patchSection('customJs', { code: v }),
+    '自定义 JS 代码 custom js code 脚本',
   );
   const customJsRun = document.createElement('button');
   customJsRun.type = 'button';
@@ -294,6 +311,14 @@ export function renderCustomJsView(): HTMLElement {
 export function renderSettingsView(): HTMLElement {
   const s = getSettings();
   const wrap = document.createElement('div');
+  // Every long-lived subscription this view registers (settings
+  // listeners, the hook-status interval, the layout editor's
+  // document capture) is collected here and released by
+  // omxDispose, which the overlay calls when the panel body is
+  // unmounted (close / tab switch). Without it each panel open
+  // left listeners retaining the whole detached settings DOM
+  // until some later settings change happened to self-unbind.
+  const cleanups: Array<() => void> = [];
 
   const btn = (label: string, fn: () => void): HTMLButtonElement => {
     const b = document.createElement('button');
@@ -319,15 +344,18 @@ export function renderSettingsView(): HTMLElement {
     wrap.querySelectorAll<HTMLElement>('.omx-section').forEach((sec) => {
       if (sec === tools) return;
       let any = false;
-      sec.querySelectorAll<HTMLElement>('.omx-row, .omx-textarea, .omx-layout-editor').forEach((row) => {
-        const haystack = `${row.textContent || ''} ${row.dataset.keywords || ''}`.toLowerCase();
+      sec.querySelectorAll<HTMLElement>('.omx-row, .omx-textarea-row, .omx-layout-editor').forEach((row) => {
+        const aria = [...row.querySelectorAll('[aria-label]')]
+          .map((el) => el.getAttribute('aria-label') || '')
+          .join(' ');
+        const haystack = `${row.textContent || ''} ${row.dataset.keywords || ''} ${aria}`.toLowerCase();
         const match = !q || haystack.includes(q);
         row.style.display = match ? '' : 'none';
         if (match) any = true;
       });
       const title = sec.querySelector('.omx-section-title')?.textContent?.toLowerCase() || '';
       if (q && title.includes(q)) {
-        sec.querySelectorAll<HTMLElement>('.omx-row, .omx-textarea, .omx-layout-editor').forEach((row) => {
+        sec.querySelectorAll<HTMLElement>('.omx-row, .omx-textarea-row, .omx-layout-editor').forEach((row) => {
           row.style.display = '';
         });
         any = true;
@@ -441,6 +469,7 @@ export function renderSettingsView(): HTMLElement {
     }
     eyeOpacityRow.syncValue(settings.eyeCare.opacities?.[settings.eyeCare.mode] ?? 0.3);
   });
+  cleanups.push(offEye);
   const eyeHint = document.createElement('div');
   eyeHint.className = 'omx-row-hint';
   eyeHint.textContent = t('settings.eyeCare.hint');
@@ -468,7 +497,12 @@ export function renderSettingsView(): HTMLElement {
       ['rounded', t('settings.appearance.avatar.rounded')],
     ], (v) => patchSection('appearance', { avatar: v })),
     colorRow(t('settings.appearance.accent'), s.appearance.accent, (v) => patchSection('appearance', { accent: v })),
-    rawTextAreaRow(t('settings.appearance.customCss'), s.appearance.customCss, (v) => patchSection('appearance', { customCss: v })),
+    rawTextAreaRow(
+      t('settings.appearance.customCss'),
+      s.appearance.customCss,
+      (v) => patchSection('appearance', { customCss: v }),
+      '自定义 CSS custom css 样式 style',
+    ),
   );
 
   const general = section(t('settings.section.general'));
@@ -501,9 +535,14 @@ export function renderSettingsView(): HTMLElement {
       ['standard', t('settings.filter.level.standard')],
       ['aggressive', t('settings.filter.level.aggressive')],
     ], (v) => patchSection('filter', { adultSpamLevel: v })),
-    textAreaRow(t('settings.filter.whitelist'), s.filter.whitelist.join('\n'), (v) => patchSection('filter', { whitelist: v })),
-    textAreaRow(t('settings.filter.blockWords'), s.filter.customBlockWords.join('\n'), (v) => patchSection('filter', { customBlockWords: v })),
-    textAreaRow(t('settings.filter.excludeWords'), s.filter.excludeWords.join('\n'), (v) => patchSection('filter', { excludeWords: v })),
+    textAreaRow(t('settings.filter.whitelist'), s.filter.whitelist.join('\n'), (v) => patchSection('filter', { whitelist: v }), '白名单 whitelist 账号'),
+    textAreaRow(
+      t('settings.filter.blockWords'),
+      s.filter.customBlockWords.join('\n'),
+      (v) => patchSection('filter', { customBlockWords: v }),
+      '屏蔽词 关键词 黑名单 block words blocked keywords',
+    ),
+    textAreaRow(t('settings.filter.excludeWords'), s.filter.excludeWords.join('\n'), (v) => patchSection('filter', { excludeWords: v }), '排除词 exclude words'),
     selectRow<'show' | 'hide'>(
       t('settings.filter.retweets'),
       s.filter.retweets,
@@ -525,7 +564,7 @@ export function renderSettingsView(): HTMLElement {
       (v) => patchSection('filter', { quoteTweets: v }),
       '隐藏 弱化 引用 hide dim quote',
     ),
-    textAreaRow(t('settings.filter.highlight'), s.filter.highlightWords.join('\n'), (v) => patchSection('filter', { highlightWords: v })),
+    textAreaRow(t('settings.filter.highlight'), s.filter.highlightWords.join('\n'), (v) => patchSection('filter', { highlightWords: v }), '高亮词 highlight words'),
     selectRow<'0' | '5' | '20' | '100'>(t('settings.filter.minEngagement'), String(s.filter.minEngagement) as '0' | '5' | '20' | '100', [
       ['0', t('settings.mode.off')],
       ['5', '5+'],
@@ -563,6 +602,10 @@ export function renderSettingsView(): HTMLElement {
       window.clearInterval(hookCleanup);
     }
   }, 5000);
+  cleanups.push(() => {
+    offHook();
+    window.clearInterval(hookCleanup);
+  });
   hookRow.append(hookLabel, hookValue);
   filter.append(hookRow);
 
@@ -609,6 +652,9 @@ export function renderSettingsView(): HTMLElement {
   const editor = createLayoutEditor((l) => {
     gapRow.style.display = l.hideSidebar ? '' : 'none';
   });
+  cleanups.push(
+    () => (editor as HTMLElement & { omxDispose?: () => void }).omxDispose?.(),
+  );
   // Keep the three width sliders in sync when the same values change
   // elsewhere (layout editor drag / typed numbers / reset): the rows
   // are built once, so without this they keep showing their initial
@@ -733,6 +779,7 @@ export function renderSettingsView(): HTMLElement {
     maxHeightRow.syncValue(settings.layout.imageMaxHeight);
     readingContentRow.syncValue(effectiveContentWidth());
   });
+  cleanups.push(offLayout);
   layout.append(
     switchRow(t('settings.layout.enabled'), s.layout.enabled, (v) => patchSection('layout', { enabled: v })),
     editor,
@@ -781,5 +828,17 @@ export function renderSettingsView(): HTMLElement {
   });
 
   wrap.append(tools, general, reading, eyeCare, appearance, filter, download, popup, screenshot, posts, layout, customJs, reset);
+  let disposed = false;
+  (wrap as HTMLElement & { omxDispose?: () => void }).omxDispose = () => {
+    if (disposed) return;
+    disposed = true;
+    for (const cleanup of cleanups.splice(0)) {
+      try {
+        cleanup();
+      } catch {
+        /* one bad cleanup must not block the rest */
+      }
+    }
+  };
   return wrap;
 }

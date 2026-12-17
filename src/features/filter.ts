@@ -34,6 +34,19 @@ const PROMOTED_ATTRIBUTION_RE =
 const normLabel = (s: string): string =>
   s.replace(/[​-‍﻿]/g, '').replace(/\s+/g, ' ')
     .replace(/^[·•|]\s*|\s*[·•|]$/g, '').trim();
+const PROMOTED_LABELS_LOWER = PROMOTED_LABELS.map((l) => l.toLowerCase());
+/** Cheap textContent pre-check: could this string contain a
+ *  promoted label/attribution at all? innerText forces layout,
+ *  so it is only read when the pre-check passes (rare); the
+ *  common case (repost context, ordinary leaves) never pays
+ *  for it. Substring (not exact) matching keeps hidden extra
+ *  text from vetoing the visible-text confirmation. */
+function mightContainPromoted(text: string): boolean {
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  if (PROMOTED_LABELS_LOWER.some((label) => lower.includes(label))) return true;
+  return /(promoted|sponsored)\s+by\s+\S|由\s*.{1,40}?\s*(推广|推廣|赞助|贊助)/i.test(text);
+}
 const FILTERED_IDS = new Map<string, string>();
 const FILTERED_IDS_CAP = 2000;
 
@@ -232,17 +245,27 @@ export function getHiddenStats(): Record<string, number> {
 
 function isRetweet(article: Element): boolean {
   const ctx = article.querySelector<HTMLElement>('[data-testid="socialContext"]');
-  if (/retweeted|转推了|轉推了|转发|リポスト|리트윗/i.test(ctx?.textContent || '')) return true;
+  // Dedicated context line, so a substring match is safe. Current
+  // zh wording is "X 已转帖" (older: 转推了/转发); en is
+  // "X reposted" / "Reposted by X" — reposted was missing here.
+  if (/reposted|retweeted|已转帖|转帖了|已轉帖|轉帖了|已转推|转推了|已轉推|轉推了|转发|轉發|リポスト|리트윗|리포스트/i.test(ctx?.textContent || '')) return true;
   // New DOM: the social-context line is a small header leaf such as
-  // "X 转推了" / "X reposted". Only look at short leaves in the
-  // first child block so body text mentioning reposts cannot match.
+  // "X 已转帖" / "X reposted" / "Reposted by X". Only look at
+  // short leaves in the first child block, anchored to the leaf's
+  // end (or the "… by" prefix form), so body text mentioning
+  // reposts and nicknames merely ending in 转帖 cannot match.
   const inner = article.querySelector(':scope > article') || article;
   const head = inner.firstElementChild;
   if (!head) return false;
   for (const el of head.querySelectorAll<HTMLElement>('*')) {
     if (el.children.length !== 0) continue;
     const text = (el.textContent || '').trim();
-    if (text.length > 0 && text.length < 40 && /(转推了|轉推了|reposted|retweeted|リポスト|리트윗)$/i.test(text)) {
+    if (
+      text.length > 0 &&
+      text.length < 40 &&
+      (/^(?:reposted|retweeted) by\b/i.test(text) ||
+        /(?:已转帖|转帖了|已轉帖|轉帖了|已转推|转推了|已轉推|轉推了|reposted|retweeted|リポスト(?:しました)?|(?:리트윗|리포스트)(?:했습니다)?)$/i.test(text))
+    ) {
       return true;
     }
   }
@@ -2097,9 +2120,17 @@ function isPromotedCell(article: Element): boolean {
   // element, so it stays visible (covered by test).
   const social = article.querySelector<HTMLElement>('[data-testid="socialContext"]');
   if (social) {
-    const socialText = (social.innerText || social.textContent || '').trim();
-    if (PROMOTED_LABELS.includes(normLabel(socialText)) || PROMOTED_ATTRIBUTION_RE.test(socialText)) {
-      return true;
+    // textContent pre-check first; innerText (layout-forcing,
+    // but excludes hidden descendants — the semantics that
+    // matter for this container) only when a label could be
+    // present. Empty innerText keeps the old textContent
+    // fallback, so a fully hidden label behaves as before.
+    const socialRaw = social.textContent || '';
+    if (mightContainPromoted(socialRaw)) {
+      const socialText = (social.innerText || socialRaw).trim();
+      if (PROMOTED_LABELS.includes(normLabel(socialText)) || PROMOTED_ATTRIBUTION_RE.test(socialText)) {
+        return true;
+      }
     }
   }
   const videoRegion = videoRegionAncestors(article);
@@ -2153,7 +2184,13 @@ function isPromotedCell(article: Element): boolean {
       }
       if (href.includes('/i/article/')) continue;
     }
-    const text = (el.innerText || el.textContent || '').trim();
+    // textContent, not innerText: candidates are leaves (no
+    // element children but svg), so there is no hidden
+    // descendant text for innerText to exclude, and the old
+    // `innerText || textContent` already fell back to
+    // textContent for a fully hidden leaf. innerText here
+    // forced a layout per candidate leaf per scan.
+    const text = (el.textContent || '').trim();
     if (!text || text.length > 40) continue;
     if (PROMOTED_LABELS.includes(normLabel(text))) return true;
     if (PROMOTED_ATTRIBUTION_RE.test(text)) return true;
@@ -2416,6 +2453,17 @@ export function startFiltering(): void {
   // (placeholder bars, inline buttons) never queue work.
   const dirty = new Set<HTMLElement>();
   const flush = debounce(() => {
+    // Hidden-cell maintenance (prune + wiped-mark repair) runs
+    // here, debounced with the scan, not in the observer
+    // callback: pruneDisconnectedCells copies eight maps into a
+    // Set and the recheck querySelectors every hidden cell, and
+    // doing that on EVERY mutation batch (scroll, video
+    // playback, our own bar churn) was constant work
+    // proportional to hidden count x batch rate. Debounced
+    // (120ms, maxWait-capped) it is at most a few runs/sec,
+    // and a repair landing <=480ms later matches the scan's
+    // existing latency for newly rendered posts.
+    if (observing) maintenance();
     const batch = Array.from(dirty);
     dirty.clear();
     scanArticles(batch);
@@ -2436,15 +2484,16 @@ export function startFiltering(): void {
       // an excluded context; never queue scans for it.
       node.closest('.omx-tweet-popup, .omx-lightbox, #omx-root') !== null);
 
-  if (observer) observer.disconnect();
-  observer = new MutationObserver((mutations) => {
-    // Release disconnected cells (stash/bars/marks) on every
-    // batch: scroll-driven virtual-list removal may produce no
+  // Prune + hidden-cell repair, run from the debounced flush
+  // (see flush above), never per mutation batch.
+  function maintenance(): void {
+    // Release disconnected cells (stash/bars/marks):
+    // scroll-driven virtual-list removal may produce no
     // dirty article to scan, and the old prune-in-scanArticles
     // alone left stashes leaking until the next scan.
     if (pruneDisconnectedCells() > 0) scheduleRegroup();
     // React can wipe our hidden class/attr on a hidden cell
-    // without a mutation inside that cell; on any batch, recheck
+    // without a mutation inside that cell; recheck
     // ONLY the cells whose omx-cell-hidden class, hidden attr or
     // placeholder bar actually went missing (user-expanded cells
     // legitimately lack the class). The old code re-judged every
@@ -2495,7 +2544,6 @@ export function startFiltering(): void {
             // that post must be judged, not repaired as the
             // expanded one.
             dirty.add(real);
-            flush();
           } else {
             hideCell(
               cell,
@@ -2515,7 +2563,6 @@ export function startFiltering(): void {
       // mutation batch, so this recheck sees the new pathname.
       if (article && isFilterExcludedContext(article)) {
         dirty.add(article);
-        flush();
         continue;
       }
       if (
@@ -2534,11 +2581,12 @@ export function startFiltering(): void {
         );
         continue;
       }
-      if (article) {
-        dirty.add(article);
-        flush();
-      }
+      if (article) dirty.add(article);
     }
+  }
+
+  if (observer) observer.disconnect();
+  observer = new MutationObserver((mutations) => {
     for (const m of mutations) {
       if (m.type === 'childList' && m.target instanceof Element) {
         // In-place virtual-list recycle: React rewrites the
@@ -2569,8 +2617,11 @@ export function startFiltering(): void {
         // label, late text) re-judges that post.
         queueArticle(node);
       }
-      if (dirty.size > 0) flush();
     }
+    // Always schedule: even a batch with no dirty article can
+    // mean a disconnected cell to prune or a wiped hidden mark
+    // to repair (maintenance, in the debounced flush).
+    flush();
   });
 
   // Cached network verdicts must not outlive the settings that

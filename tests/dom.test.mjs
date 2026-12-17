@@ -47,6 +47,43 @@ function makeDom(bodyHtml, seedSettings, url) {
 }
 
 
+
+// window.__omx is read-only (no updateSettings/patchSection/
+// importSettings — page scripts must not persist settings or
+// custom-JS code through it). Tests flip settings through the
+// cross-tab sync route instead: write the GM store and dispatch
+// the `storage` event the sandbox adopts external settings from
+// (registered when no GM_addValueChangeListener exists, as in
+// this harness). Patches accumulate per window on top of the
+// seed, mirroring a second tab saving whole-object settings.
+const externalSettingsByWindow = new WeakMap();
+function deepMergeSettings(base, patch) {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    out[k] =
+      v && typeof v === 'object' && !Array.isArray(v) &&
+      out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])
+        ? deepMergeSettings(out[k], v)
+        : v;
+  }
+  return out;
+}
+function applyExternalSettings(window, patch) {
+  const prev =
+    externalSettingsByWindow.get(window) ??
+    structuredClone(window.__gmStore.get('ohmyx.settings.v1') ?? {});
+  const next = deepMergeSettings(prev, patch);
+  externalSettingsByWindow.set(window, next);
+  window.__gmStore.set('ohmyx.settings.v1', structuredClone(next));
+  const ev = new window.Event('storage');
+  Object.assign(ev, { key: 'ohmyx.settings.v1', newValue: JSON.stringify(next) });
+  window.dispatchEvent(ev);
+  return next;
+}
+const patchSectionVia = (window, section, patch) =>
+  applyExternalSettings(window, { [section]: patch });
+const updateSettingsVia = (window, patch) => applyExternalSettings(window, patch);
+
 // v0.9.33: read-later/copy-link/screenshot live in the action-bar
 // overflow menu; open it and click the item with the given label.
 function clickOverflowItem(window, label) {
@@ -961,9 +998,18 @@ test('download: card image collected, failure opens original with terminal toast
   // opening the original and end with a failure toast, not silence.
   window.GM_download = ({ onerror }) => { setTimeout(() => onerror(new Error('boom')), 0); };
   window.eval(bundle);
-  await new Promise((r) => setTimeout(r, 60));
   const doc = window.document;
-  doc.querySelector('[data-omx-download]')
+  // Inline buttons are injected via a requestAnimationFrame
+  // queue (inline.ts); under full-suite load that frame can land
+  // after a fixed 60ms sleep, leaving a null dispatch. Poll for
+  // the button with a deadline instead of sleeping longer.
+  let downloadBtn = null;
+  for (let i = 0; i < 200 && !downloadBtn; i++) {
+    downloadBtn = doc.querySelector('[data-omx-download]');
+    if (!downloadBtn) await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.ok(downloadBtn, 'download button injected for card image post');
+  downloadBtn
     .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(opened.length, 1, 'card image original should open as fallback');
@@ -1464,8 +1510,12 @@ test('malformed stored settings cannot brick the script', async () => {
   });
   const { window } = dom;
   window.eval(bundle);
-  await wait(60);
   const doc = window.document;
+  // Inline injection is rAF-queued; poll with a deadline rather
+  // than a fixed 60ms sleep that flakes under full-suite load.
+  for (let i = 0; i < 200 && !doc.querySelector('[data-omx-copytext]'); i++) {
+    await wait(25);
+  }
   assert.ok(doc.getElementById('omx-root'), 'panel mounts despite malformed settings');
   assert.ok(doc.querySelector('[data-omx-copytext]'), 'inline buttons injected');
   const stored = window.__gmStore.get('ohmyx.settings.v1');
@@ -1669,38 +1719,59 @@ test('minEngagement excludes views and leaves unparseable posts visible', async 
   assert.ok(!items[2].classList.contains('omx-cell-hidden'), 'high engagement stays visible');
 });
 
-test('big5: settings import rejects wrong file, partial import keeps current', async () => {
-  // window.__omx is exposed only while custom JS is enabled (v0.9.32).
-  const dom = makeDom(undefined, { layout: { imageScale: 0.9 }, customJs: { enabled: true } });
+test('auditA: __omx is read-only, settings copy redacts custom-JS code/url', async () => {
+  // Import itself is unit-tested against core/config in
+  // core.test.mjs; here: the page-visible handle must offer no
+  // route to persist settings/code (updateSettings/patchSection/
+  // importSettings were callable by any page script while
+  // custom JS was enabled).
+  const dom = makeDom(undefined, {
+    layout: { imageScale: 0.9 },
+    customJs: { enabled: true, url: 'https://raw.githubusercontent.com/x/y.js', code: 'secret()' },
+  });
   const { window } = dom;
   window.eval(bundle);
   await new Promise((r) => setTimeout(r, 100));
-  assert.throws(() => window.__omx.importSettings(JSON.stringify({ version: 1, posts: [] })));
-  assert.equal(window.__omx.getSettings().layout.imageScale, 0.9, 'wrong file must not wipe');
-  // Import forces customJs off, which retracts window.__omx;
-  // capture the handle first to inspect the result.
   const omx = window.__omx;
-  omx.importSettings(JSON.stringify({ version: 1, settings: { theme: 'dark' } }));
-  assert.equal(omx.getSettings().theme, 'dark');
-  assert.equal(omx.getSettings().layout.imageScale, 0.9, 'partial import keeps current');
-  assert.equal(omx.getSettings().customJs.enabled, false, 'import never leaves customJs enabled');
+  assert.ok(omx, '__omx exposed while custom JS enabled');
+  for (const m of ['updateSettings', 'patchSection', 'importSettings', 'exportSettings', 'toast']) {
+    assert.equal(omx[m], undefined, `__omx.${m} must not exist`);
+  }
+  assert.ok(Object.isFrozen(omx), 'handle frozen');
+  const copy = omx.getSettings();
+  assert.equal(copy.layout.imageScale, 0.9);
+  assert.equal(copy.customJs.enabled, true);
+  assert.equal(copy.customJs.code, '', 'snippet code redacted from page-visible copy');
+  assert.equal(copy.customJs.url, '', 'snippet url redacted from page-visible copy');
+  // Mutating the copy must not reach the live settings.
+  copy.layout.imageScale = 0.1;
+  copy.customJs.enabled = false;
+  assert.equal(omx.getSettings().layout.imageScale, 0.9, 'copy is detached');
+  assert.equal(omx.getSettings().customJs.enabled, true);
 });
 
-test('big5: stale tab patch does not resurrect other tab settings', async () => {
+test('big5: cross-tab external settings are adopted (stale-cache guard unit-tested in core)', async () => {
   const shared = new Map([['ohmyx.settings.v1', { customJs: { enabled: true } }]]);
   const mk = () => {
     const dom = makeDom();
     dom.window.GM_getValue = (k, f) => (shared.has(k) ? structuredClone(shared.get(k)) : f);
     dom.window.GM_setValue = (k, v) => shared.set(k, structuredClone(v));
+    dom.window.__gmStore = shared;
     dom.window.eval(bundle);
     return dom.window;
   };
   const a = mk(); const b = mk();
   await new Promise((r) => setTimeout(r, 100));
-  b.__omx.patchSection('filter', { ads: false });
-  a.__omx.updateSettings({ hotkeys: true });
-  assert.equal(shared.get('ohmyx.settings.v1').filter.ads, false, 'ads-off survives stale tab save');
-  assert.equal(shared.get('ohmyx.settings.v1').hotkeys, true);
+  // Tab B saves ads-off; tab A adopts it via the sync route
+  // instead of keeping its stale cache.
+  patchSectionVia(b, 'filter', { ads: false });
+  const ev = new a.Event('storage');
+  Object.assign(ev, {
+    key: 'ohmyx.settings.v1',
+    newValue: JSON.stringify(shared.get('ohmyx.settings.v1')),
+  });
+  a.dispatchEvent(ev);
+  assert.equal(a.__omx.getSettings().filter.ads, false, 'tab A adopted tab B save');
 });
 
 test('big5: filter re-hides after React wipes hidden class', async () => {
@@ -2021,7 +2092,7 @@ test('regression: removing block word / lowering adult level unhides without ref
   await new Promise((r) => setTimeout(r, 400));
   assert.ok(window.document.getElementById('cell8201').classList.contains('omx-cell-hidden'), 'block word hides');
   assert.ok(window.document.getElementById('cell8202').classList.contains('omx-cell-hidden'), 'aggressive hides single strong + link');
-  window.__omx.patchSection('filter', { customBlockWords: [], adultSpamLevel: 'conservative' });
+  patchSectionVia(window, 'filter', { customBlockWords: [], adultSpamLevel: 'conservative' });
   await new Promise((r) => setTimeout(r, 400));
   assert.ok(!window.document.getElementById('cell8201').classList.contains('omx-cell-hidden'),
     'post recovers after block word removed');
@@ -2136,10 +2207,10 @@ test('0.9.37 filter: network verdict hides nested detail focal post, not the thr
   assert.ok(!doc.getElementById('reply8302').classList.contains('omx-cell-hidden'),
     'sibling reply stays visible');
   // Settings round trip re-judges the nested post too.
-  window.__omx.patchSection('filter', { adultSpam: false });
+  patchSectionVia(window, 'filter', { adultSpam: false });
   await wait(250);
   assert.ok(!focal.classList.contains('omx-cell-hidden'), 'toggle off unhides nested focal');
-  window.__omx.patchSection('filter', { adultSpam: true });
+  patchSectionVia(window, 'filter', { adultSpam: true });
   await wait(250);
   assert.ok(focal.classList.contains('omx-cell-hidden'),
     'toggle back on re-hides nested focal without a new payload');
@@ -2161,7 +2232,7 @@ test('0.9.37 filter: hideCell refreshes reason/detail/attr when re-judged', asyn
   assert.match(cell.querySelector('.omx-hidden-bar').textContent, /blockmeword/);
   // Removing the block word re-judges the same post as adult-spam:
   // attr, bar label and detail must follow, not stay custom-word.
-  window.__omx.patchSection('filter', { customBlockWords: [] });
+  patchSectionVia(window, 'filter', { customBlockWords: [] });
   await wait(400);
   assert.ok(cell.classList.contains('omx-cell-hidden'), 'still hidden under the new reason');
   assert.equal(cell.getAttribute('data-omx-hidden'), 'adult-spam',
@@ -2201,32 +2272,32 @@ test('0.9.37 filter: cache invalidation preserves network-scored hide', async ()
   assert.match(cell.querySelector('.omx-hidden-bar').textContent, /低粉/);
   // Level round trip: standard unhides, aggressive re-hides from
   // preserved inputs — no new payload is delivered.
-  window.__omx.patchSection('filter', { adultSpamLevel: 'standard' });
+  patchSectionVia(window, 'filter', { adultSpamLevel: 'standard' });
   await wait(250);
   assert.ok(!cell.classList.contains('omx-cell-hidden'), 'standard level unhides (score 3 < 4)');
-  window.__omx.patchSection('filter', { adultSpamLevel: 'aggressive' });
+  patchSectionVia(window, 'filter', { adultSpamLevel: 'aggressive' });
   await wait(250);
   assert.ok(cell.classList.contains('omx-cell-hidden'),
     'aggressive re-hides without a new payload');
   // Whitelist round trip.
-  window.__omx.patchSection('filter', { whitelist: ['spambot'] });
+  patchSectionVia(window, 'filter', { whitelist: ['spambot'] });
   await wait(250);
   assert.ok(!cell.classList.contains('omx-cell-hidden'), 'whitelist unhides');
-  window.__omx.patchSection('filter', { whitelist: [] });
+  patchSectionVia(window, 'filter', { whitelist: [] });
   await wait(250);
   assert.ok(cell.classList.contains('omx-cell-hidden'),
     'whitelist removal re-hides without a new payload');
   // Toggle round trip.
-  window.__omx.patchSection('filter', { adultSpam: false });
+  patchSectionVia(window, 'filter', { adultSpam: false });
   await wait(250);
   assert.ok(!cell.classList.contains('omx-cell-hidden'), 'adult-spam off unhides');
-  window.__omx.patchSection('filter', { adultSpam: true });
+  patchSectionVia(window, 'filter', { adultSpam: true });
   await wait(250);
   assert.ok(cell.classList.contains('omx-cell-hidden'),
     'adult-spam back on re-hides without a new payload');
 });
 
-test('regression: import never enables customJs, __omx not page-writable', async () => {
+test('regression: __omx not page-writable and carries no write methods (import unit-tested in core)', async () => {
   const dom = makeDom(undefined, { customJs: { enabled: true } });
   const { window } = dom;
   window.eval(bundle);
@@ -2241,12 +2312,12 @@ test('regression: import never enables customJs, __omx not page-writable', async
   assert.ok(Object.isFrozen(omx), '__omx handle is frozen');
   assert.throws(() => { window.__omx = {}; }, 'page assignment to __omx throws in strict mode');
   assert.equal(window.__omx, omx, '__omx unchanged after overwrite attempt');
-  omx.importSettings(JSON.stringify({
-    version: 1,
-    settings: { customJs: { enabled: true, url: 'https://raw.githubusercontent.com/x/y.js', code: 'evil()' } },
-  }));
-  assert.equal(omx.getSettings().customJs.enabled, false, 'import forces customJs off');
-  assert.equal(omx.getSettings().customJs.url, 'https://raw.githubusercontent.com/x/y.js', 'url kept for review');
+  // No write route at all: a page script cannot persist
+  // customJs code (or any setting) through the handle.
+  assert.equal(omx.updateSettings, undefined);
+  assert.equal(omx.patchSection, undefined);
+  assert.equal(omx.importSettings, undefined);
+  patchSectionVia(window, 'customJs', { enabled: false });
   assert.equal(window.__omx, undefined, '__omx retracted once custom JS is off');
 });
 
@@ -2267,10 +2338,38 @@ test('regression: manual custom-JS Run retracts __omx afterwards', async () => {
   runBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   await new Promise((r) => setTimeout(r, 300));
   assert.ok(window.__omx, 'handle exposed during manual run');
+  assert.equal(window.__omx.updateSettings, undefined, 'read-only even during manual run');
   // Injected code cannot execute under jsdom, so the run resolves
   // via its 5s no-result timeout; the handle must then be gone.
   await new Promise((r) => setTimeout(r, 5200));
   assert.equal(window.__omx, undefined, 'handle retracted after manual run');
+});
+
+test('auditA: custom-JS result event name is per-run random, not forgeable fixed name', async () => {
+  const dom = makeDom(undefined, { customJs: { enabled: true, code: 'window.__ran = 1;' } });
+  const { window } = dom;
+  const injected = [];
+  const observer = new window.MutationObserver((records) => {
+    for (const r of records) {
+      for (const node of r.addedNodes) {
+        if (node.tagName === 'SCRIPT' && node.textContent.includes('omx-customjs-result')) {
+          injected.push(node.textContent);
+        }
+      }
+    }
+  });
+  observer.observe(window.document.documentElement, { childList: true, subtree: true });
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 400));
+  observer.disconnect();
+  assert.ok(injected.length >= 1, 'custom JS script injected');
+  const text = injected.join('\n');
+  assert.match(text, /omx-customjs-result-[0-9a-f]{24}/, 'random per-run event name');
+  assert.ok(!text.includes("'omx-customjs-result'") && !text.includes('"omx-customjs-result"'),
+    'fixed forgeable event name not used');
+  // The handle the snippet receives is the read-only one.
+  assert.equal(window.__omx.updateSettings, undefined);
+  assert.equal(window.__omx.getSettings().customJs.code, '', 'code redacted in snippet-visible copy');
 });
 
 // --- Popup problems 1/3/6/7 (0.9.36 follow-up) -------------------
@@ -3109,17 +3208,17 @@ test('v0.9.37 popup: master switch gates open and closes open popup', async () =
   assert.ok(popup && !popup.hidden, 'popup opens while enabled');
 
   // Master switch off: open popup closes, body clicks no longer open it.
-  omx.updateSettings({ enabled: false });
+  updateSettingsVia(window, { enabled: false });
   assert.equal(popup.hidden, true, 'master switch off closes open popup');
   clickBody();
   await new Promise((r) => setTimeout(r, 350));
   assert.equal(popup.hidden, true, 'body click does not open popup while disabled');
 
   // Re-enable: popup works again; popup switch off closes it too.
-  omx.updateSettings({ enabled: true });
+  updateSettingsVia(window, { enabled: true });
   clickBody();
   assert.equal(popup.hidden, false, 'popup opens again after re-enable');
-  omx.patchSection('popup', { enabled: false });
+  patchSectionVia(window, 'popup', { enabled: false });
   assert.equal(popup.hidden, true, 'popup switch off closes open popup');
   clickBody();
   await new Promise((r) => setTimeout(r, 350));
@@ -3132,11 +3231,11 @@ test('v0.9.37 layout: centerFill-off centerPct survives sanitize, capped at resi
   window.eval(bundle);
   await new Promise((r) => setTimeout(r, 50));
   const omx = window.__omx;
-  omx.patchSection('layout', { centerFill: false, leftPct: 16, centerPct: 40, rightPct: 16 });
+  patchSectionVia(window, 'layout', { centerFill: false, leftPct: 16, centerPct: 40, rightPct: 16 });
   assert.equal(omx.getSettings().layout.centerPct, 40, 'explicit centre width kept');
-  omx.patchSection('layout', { centerPct: 95 });
+  patchSectionVia(window, 'layout', { centerPct: 95 });
   assert.equal(omx.getSettings().layout.centerPct, 68, 'centre capped at residual, no overflow');
-  omx.patchSection('layout', { centerFill: true, leftPct: 20, rightPct: 20 });
+  patchSectionVia(window, 'layout', { centerFill: true, leftPct: 20, rightPct: 20 });
   assert.equal(omx.getSettings().layout.centerPct, 60, 'centerFill on: centre is residual');
 });
 
@@ -3222,14 +3321,14 @@ test('__omx is a non-configurable accessor; master off unexposes the value', asy
 
   // Master off: value retracts even though the non-configurable
   // accessor itself necessarily remains (documented residual).
-  omx.updateSettings({ enabled: false });
+  updateSettingsVia(window, { enabled: false });
   assert.equal(window.__omx, undefined, 'master off unexposes __omx value');
   assert.ok(Object.getOwnPropertyDescriptor(window, '__omx'), 'accessor descriptor remains');
   // Master back on re-exposes the same handle through the getter.
-  omx.updateSettings({ enabled: true });
+  updateSettingsVia(window, { enabled: true });
   assert.equal(window.__omx, omx, 'master on re-exposes __omx');
   // CustomJs toggle off also retracts.
-  omx.patchSection('customJs', { enabled: false });
+  patchSectionVia(window, 'customJs', { enabled: false });
   assert.equal(window.__omx, undefined, 'customJs off unexposes __omx value');
 });
 
@@ -3252,13 +3351,13 @@ test('network direct hook: master off => no response clone, master on => clone',
   await sleepMs(3200);
   const url = 'https://x.com/i/api/graphql/abc/HomeTimeline';
 
-  omx.updateSettings({ enabled: false });
+  updateSettingsVia(window, { enabled: false });
   assert.equal(window.__omxHarvestEnabled, false, 'gate flag synced off');
   await window.fetch(url);
   await sleepMs(30);
   assert.equal(clones, 0, 'response not cloned while master off');
 
-  omx.updateSettings({ enabled: true });
+  updateSettingsVia(window, { enabled: true });
   assert.equal(window.__omxHarvestEnabled, true, 'gate flag synced on');
   await window.fetch(url);
   await sleepMs(30);
@@ -5126,7 +5225,7 @@ test('audit0942 P2-1: spacer/tracking beside thread-nested clone does not discar
   // Filter off: the clone is now watched in unhidden mode with
   // no filter observer to rescue it. A spacer must not stop
   // the watch, and deleting the clone must reinsert it.
-  window.__omx.patchSection('filter', { customBlockWords: [] });
+  patchSectionVia(window, 'filter', { customBlockWords: [] });
   await wait(400);
   assert.ok(!cell.classList.contains('omx-cell-hidden'), 'filter off unhides');
   assert.match(cell.textContent, /blockmeword nested post/, 'clone still showing');
@@ -5369,5 +5468,728 @@ test('audit0943 P2-1: stash cap eviction releases bar/hidden state, no dead expa
   const bar = kept.querySelector(':scope > .omx-hidden-bar:not(.omx-hidden-group-bar)')
     || kept.querySelector('.omx-hidden-bar');
   assert.ok(bar, 'kept cell still has its placeholder bar');
+  window.close();
+});
+
+// ---- audit0943 batch B (UI) regressions ----
+
+async function openSettingsPanel(window) {
+  const doc = window.document;
+  const root = doc.getElementById('omx-root');
+  if (root.querySelector('.omx-panel').hidden) {
+    root.querySelector('.omx-badge')
+      .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await wait(60);
+  }
+  [...root.querySelectorAll('.omx-tab')].find((b) => b.textContent === '设置')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(80);
+  return root;
+}
+
+test('audit0943 B: layout drag uses drag-start snapshot, Escape cancels drag only', async () => {
+  const dom = makeDom(postFixture(), {
+    layout: { enabled: true, centerFill: false, leftPct: 20, centerPct: 60, rightPct: 20 },
+  });
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await wait(80);
+  const root = await openSettingsPanel(window);
+  const stage = root.querySelector('.omx-stage');
+  const divider = root.querySelectorAll('.omx-divider')[0];
+  assert.ok(stage && divider, 'layout editor rendered');
+  stage.setPointerCapture = () => {};
+  const storedLeft = () => window.__gmStore.get('ohmyx.settings.v1').layout.leftPct;
+  const pointer = (type, x) => new window.MouseEvent(type, {
+    bubbles: true, cancelable: true, clientX: x, clientY: 10,
+  });
+
+  // Stage width falls back to 344 in jsdom: scale 3.44px per %.
+  // +34px from start = +9.88% -> left snaps to 30. A second move
+  // at the SAME position must keep 30 (the cumulative bug
+  // re-applied the total offset and ran to the 40 clamp).
+  divider.dispatchEvent(pointer('pointerdown', 100));
+  stage.dispatchEvent(pointer('pointermove', 134));
+  await wait(50);
+  stage.dispatchEvent(pointer('pointermove', 134));
+  await wait(50);
+  stage.dispatchEvent(pointer('pointerup', 134));
+  await wait(150);
+  assert.equal(storedLeft(), 30, 'same-position moves do not accumulate');
+
+  // Escape mid-drag restores the drag-start value and must NOT
+  // close the panel (focus is on the badge, outside the stage).
+  divider.dispatchEvent(pointer('pointerdown', 200));
+  stage.dispatchEvent(pointer('pointermove', 234));
+  await wait(50);
+  doc.body.dispatchEvent(new window.KeyboardEvent('keydown', {
+    key: 'Escape', bubbles: true, cancelable: true,
+  }));
+  await wait(200);
+  assert.equal(root.querySelector('.omx-panel').hidden, false,
+    'Escape during drag cancels drag only, panel stays open');
+  assert.equal(storedLeft(), 30, 'Escape restores drag-start layout');
+  stage.dispatchEvent(pointer('pointerup', 234));
+  // No window.close(): health-check timers from this boot read
+  // location after close and surface as async test errors.
+});
+
+test('audit0943 B: toast and inline menu live in #omx-top above popup/lightbox', async () => {
+  const dom = makeDom(postFixture());
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await wait(120);
+  const more = doc.querySelector('[data-omx-more]');
+  assert.ok(more, 'overflow button exists');
+  more.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const menu = doc.querySelector('.omx-inline-menu');
+  assert.ok(menu, 'overflow menu opens');
+  assert.equal(menu.parentElement.id, 'omx-top', 'menu in body-level top layer');
+  assert.equal(doc.getElementById('omx-root').contains(menu), false,
+    'menu not trapped in #omx-root stacking context');
+  // Read-later from the menu fires a toast into the same layer.
+  [...doc.querySelectorAll('.omx-inline-menu-item')]
+    .find((el) => el.textContent.includes('稍后读'))
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await wait(120);
+  const toast = doc.querySelector('.omx-toast');
+  assert.ok(toast, 'toast fired');
+  assert.equal(toast.parentElement.id, 'omx-top', 'toast in body-level top layer');
+  // The layer itself must be in <body>, not <head>: a head-mounted
+  // layer never renders (0x0 toast rect on real X, phaseAQ),
+  // however correct its z-index is.
+  assert.equal(doc.getElementById('omx-top').parentElement, doc.body,
+    '#omx-top mounted in body, not head');
+  // Stacking contract: root 3000 < popup 3003 < lightbox 3004
+  // < menu 3005 < toast/top 3006.
+  assert.match(bundle, /#(?:omx-top|\$\{TOP_ID\}) \{[^}]*z-index: 2147483006/);
+  assert.match(bundle, /\.omx-inline-menu \{[^}]*z-index: 2147483005/);
+  assert.match(bundle, /\.omx-toast \{[^}]*z-index: 2147483006/);
+  window.close();
+});
+
+test('audit0943 B: lightbox yields keys when focus is inside #omx-root', async () => {
+  const dom = makeDom(postFixture(
+    '<img src="https://pbs.twimg.com/media/b1.jpg"><img src="https://pbs.twimg.com/media/b2.jpg">',
+  ));
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await wait(120);
+  doc.querySelector('main img').dispatchEvent(
+    new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const lb = doc.querySelector('.omx-lightbox');
+  assert.ok(lb && !lb.hidden, 'lightbox opens');
+  assert.equal(lb.querySelector('.omx-lb-counter').textContent, '1 / 2');
+
+  // Open the panel over it and focus the settings search box:
+  // ArrowRight/Escape belong to the panel, not the lightbox.
+  const root = await openSettingsPanel(window);
+  const search = root.querySelector('.omx-tools input[type="search"]');
+  search.focus();
+  const arrow = new window.KeyboardEvent('keydown', {
+    key: 'ArrowRight', bubbles: true, cancelable: true,
+  });
+  search.dispatchEvent(arrow);
+  assert.equal(arrow.defaultPrevented, false, 'ArrowRight in panel not intercepted');
+  assert.equal(lb.querySelector('.omx-lb-counter').textContent, '1 / 2',
+    'lightbox did not page');
+  search.dispatchEvent(new window.KeyboardEvent('keydown', {
+    key: 'Escape', bubbles: true, cancelable: true,
+  }));
+  await wait(30);
+  assert.equal(lb.hidden, false, 'Escape in panel field does not close lightbox');
+  assert.equal(root.querySelector('.omx-panel').hidden, false,
+    'Escape in field reverts/blurs, panel stays');
+
+  // Escape with focus on a panel button closes the panel first.
+  const settingsTab = [...root.querySelectorAll('.omx-tab')]
+    .find((b) => b.textContent === '设置');
+  settingsTab.focus();
+  settingsTab.dispatchEvent(new window.KeyboardEvent('keydown', {
+    key: 'Escape', bubbles: true, cancelable: true,
+  }));
+  await wait(30);
+  assert.equal(root.querySelector('.omx-panel').hidden, true, 'panel closes first');
+  assert.equal(lb.hidden, false, 'lightbox survives panel Escape');
+
+  // Focus back on the page: Escape closes the lightbox again.
+  doc.body.dispatchEvent(new window.KeyboardEvent('keydown', {
+    key: 'Escape', bubbles: true, cancelable: true,
+  }));
+  assert.equal(lb.hidden, true, 'Escape outside panel closes lightbox');
+  window.close();
+});
+
+test('audit0943 B: settings search matches textarea labels, dispose on close', async () => {
+  const dom = makeDom(postFixture());
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await wait(80);
+  const root = await openSettingsPanel(window);
+  const view = root.querySelector('.omx-body').firstElementChild;
+  assert.equal(typeof view.omxDispose, 'function', 'settings view exposes dispose');
+  const search = root.querySelector('.omx-tools input[type="search"]');
+  const rowOf = (label) => doc.querySelector(`textarea[aria-label^="${label}"]`)
+    ?.closest('.omx-textarea-row');
+  const blockRow = rowOf('屏蔽词');
+  const cssRow = rowOf('自定义 CSS');
+  assert.ok(blockRow && cssRow, 'textarea rows exist');
+
+  search.value = '屏蔽词';
+  search.dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.notEqual(blockRow.style.display, 'none', 'search 屏蔽词 surfaces block-words row');
+  assert.equal(cssRow.style.display, 'none', 'non-matching textarea row hidden');
+
+  search.value = '自定义 CSS';
+  search.dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.notEqual(cssRow.style.display, 'none', 'search 自定义 CSS surfaces custom-CSS row');
+  assert.equal(blockRow.style.display, 'none');
+
+  search.value = 'block words';
+  search.dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.notEqual(blockRow.style.display, 'none', 'English keyword finds block words');
+
+  // Close: body unmounts (dispose runs); reopening renders a
+  // fresh, working settings view.
+  root.querySelector('.omx-badge')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(30);
+  assert.equal(root.querySelector('.omx-body').innerHTML, '', 'body unmounted on close');
+  assert.doesNotThrow(() => view.omxDispose(), 'dispose is idempotent');
+  await openSettingsPanel(window);
+  assert.ok(root.querySelector('.omx-tools input[type="search"]'),
+    'settings view re-renders after dispose');
+  window.close();
+});
+
+test('audit0943 B: pushState/replaceState navigation closes popup and lightbox', async () => {
+  const dom = makeDom(postFixture('<img src="https://pbs.twimg.com/media/b1.jpg">'));
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await wait(120);
+
+  // Lightbox: same-URL push is not a navigation; route push is.
+  doc.querySelector('main img').dispatchEvent(
+    new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const lb = doc.querySelector('.omx-lightbox');
+  assert.ok(lb && !lb.hidden, 'lightbox opens');
+  window.history.pushState({}, '', window.location.pathname);
+  assert.equal(lb.hidden, false, 'same-URL pushState keeps lightbox');
+  window.history.pushState({}, '', '/alice/status/222');
+  assert.equal(lb.hidden, true, 'route pushState closes lightbox');
+  assert.equal(window.location.pathname, '/alice/status/222');
+
+  // Popup: query-only replaceState stays; pathname replace closes.
+  doc.querySelector('.text-body').dispatchEvent(
+    new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await wait(500);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  assert.throws(() => window.history.pushState({}, '', 'https://example.com/x'));
+  assert.equal(popup.hidden, false, 'rejected pushState closes nothing');
+  window.history.replaceState({}, '', '/alice/status/222?s=20');
+  assert.equal(popup.hidden, false, 'query-only replaceState keeps popup');
+  window.history.replaceState({}, '', '/home');
+  assert.equal(popup.hidden, true, 'pathname replaceState closes popup');
+  window.close();
+});
+
+test('0.9.44: pushState navigation cancels pending popup open before DOM exists', async () => {
+  const dom = makeDom(postFixture());
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await wait(120);
+  const body = doc.querySelector('.text-body');
+  assert.ok(body, 'fixture body present');
+  assert.equal(doc.querySelector('.omx-tweet-popup'), null,
+    'popup DOM does not exist before the first open');
+
+  // First real click: pending open in the 250ms double-click
+  // window, still no popup DOM / close button. A route pushState
+  // in that window must cancel it (previously the history wrapper
+  // could only click a close button that did not exist yet).
+  body.dispatchEvent(new window.MouseEvent('click',
+    { bubbles: true, cancelable: true, detail: 1 }));
+  window.history.pushState({}, '', '/alice/status/222');
+  await wait(500);
+  assert.ok(!doc.querySelector('.omx-tweet-popup:not([hidden])'),
+    'pending open cancelled by pushState navigation');
+
+  // Control: a same-URL pushState is not a navigation and must
+  // not cancel a pending open.
+  window.history.replaceState({}, '', '/home');
+  body.dispatchEvent(new window.MouseEvent('click',
+    { bubbles: true, cancelable: true, detail: 1 }));
+  window.history.pushState({}, '', window.location.pathname);
+  await wait(500);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden,
+    'same-URL pushState keeps the pending open');
+  window.close();
+});
+
+test('audit0943 B: document-start with no documentElement does not throw', async () => {
+  const dom = makeDom(postFixture());
+  const { window } = dom;
+  const doc = window.document;
+  // Force the non-GM style path, then remove <html> entirely to
+  // simulate an engine injecting before it is parsed.
+  window.GM_addStyle = undefined;
+  const html = doc.documentElement;
+  doc.removeChild(html);
+  assert.equal(doc.documentElement, null);
+  assert.doesNotThrow(() => window.eval(bundle), 'bundle survives document-start');
+  doc.appendChild(html);
+  doc.dispatchEvent(new window.Event('DOMContentLoaded'));
+  await wait(200);
+  assert.ok(doc.getElementById('omx-style'), 'base styles installed once root exists');
+  assert.ok(doc.getElementById('omx-root'), 'overlay mounts after root returns');
+  window.close();
+});
+
+// --- audit 0.9.43 batch C: screenshot GM/cache, replies origin
+// + cursor priority, download protocol/zip, popup URL protocol,
+// filter innerText + debounced observer maintenance.
+
+test('audit0943 C: jpeg screenshot via GM seed, no fetch(data:), cache reseeded', async () => {
+  const dom = makeDom(
+    shotFixture('<img src="https://pbs.twimg.com/media/shot.jpg">'),
+    { screenshot: { format: 'jpeg' } },
+  );
+  const { window } = dom;
+  const downloads = [];
+  setupCaptureMocks(window, downloads);
+  const gmUrls = [];
+  window.GM_xmlhttpRequest = (d) => {
+    gmUrls.push(String(d.url));
+    if (String(d.url).includes('placeholder.json')) {
+      d.onload?.({ status: 200, responseText: JSON.stringify({ TweetDetail: { queryId: 'qid12345' } }) });
+    } else {
+      d.onload?.({
+        status: 200,
+        response: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]).buffer,
+        responseHeaders: 'content-type: image/jpeg',
+      });
+    }
+    return { abort() {} };
+  };
+  let fetchCalls = 0;
+  window.fetch = () => { fetchCalls++; throw new Error('fetch must not be used'); };
+  const xhrUrls = [];
+  window.XMLHttpRequest = class {
+    open(_m, url) { xhrUrls.push(String(url)); }
+    send() { setTimeout(() => this.ontimeout && this.ontimeout(), this.timeout || 0); }
+  };
+  window.__OMX_HTTP_TIMEOUT_MS__ = 500;
+  const delays = [];
+  const realSetTimeout = window.setTimeout.bind(window);
+  window.setTimeout = (fn, ms, ...args) => { delays.push(ms); return realSetTimeout(fn, ms, ...args); };
+  window.eval(bundle);
+  await wait(60);
+  clickShot(window);
+  await waitForToastOrDownload(window, downloads, 5000);
+  assert.deepEqual(downloads, ['x_alice_111.jpg'], 'jpeg saved');
+  assert.equal(fetchCalls, 0, 'data URL converted via atob, not fetch(data:)');
+  assert.ok(gmUrls.some((u) => u.includes('pbs.twimg.com/media/shot.jpg')),
+    'twimg image fetched via GM_xmlhttpRequest: ' + gmUrls.join(','));
+  assert.ok(!xhrUrls.some((u) => u.includes('pbs.twimg.com/media/shot.jpg')),
+    'seeded image bypasses vendor XHR');
+  assert.ok(delays.includes(60000), 'blob URL revoke delayed 60s');
+  // Second capture re-seeds (urlCache cleared after the first).
+  const gmBefore = gmUrls.filter((u) => u.includes('shot.jpg')).length;
+  clickShot(window);
+  const deadline = Date.now() + 5000;
+  while (downloads.length < 2 && Date.now() < deadline) await wait(50);
+  assert.equal(downloads.length, 2, 'second capture saved');
+  assert.ok(gmUrls.filter((u) => u.includes('shot.jpg')).length > gmBefore,
+    'GM seed repeated after urlCache clear');
+  window.close();
+});
+
+test('audit0943 C: screenshot timeout still clears urlCache (retry reseeds GM)', async () => {
+  const dom = makeDom(shotFixture('<img src="https://pbs.twimg.com/media/shot2.jpg">'));
+  const { window } = dom;
+  const downloads = [];
+  setupCaptureMocks(window, downloads);
+  let imageLoads = false;
+  window.Image = class {
+    set src(_v) { if (imageLoads) setTimeout(() => this.onload && this.onload(), 0); }
+  };
+  let gmCount = 0;
+  window.GM_xmlhttpRequest = (d) => {
+    if (String(d.url).includes('shot2.jpg')) gmCount++;
+    d.onload?.({
+      status: 200,
+      response: new Uint8Array([1, 2, 3]).buffer,
+      responseHeaders: 'content-type: image/jpeg',
+    });
+    return { abort() {} };
+  };
+  window.__OMX_SCREENSHOT_TIMEOUT_MS__ = 600;
+  window.eval(bundle);
+  await wait(60);
+  clickShot(window);
+  await wait(1000);
+  assert.deepEqual(downloads, [], 'first capture timed out');
+  assert.equal(gmCount, 1);
+  imageLoads = true;
+  clickShot(window);
+  const deadline = Date.now() + 5000;
+  while (downloads.length === 0 && Date.now() < deadline) await wait(50);
+  assert.deepEqual(downloads, ['x_alice_111.png'], 'retry saved');
+  assert.equal(gmCount, 2, 'urlCache cleared in finally, GM reseeded on retry');
+  window.close();
+});
+
+test('audit0943 C: replies use location.origin; Bottom cursor outranks ShowMore, itemContent cursor found', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">focal text</div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { popup: { enabled: true } }, 'https://twitter.com/home');
+  const { window } = dom;
+  const doc = window.document;
+  doc.cookie = 'ct0=testct0';
+  const tweet = (id, name, text) => ({
+    rest_id: id,
+    core: { user_results: { result: { core: { screen_name: name, name } } } },
+    legacy: { full_text: text, reply_count: 9, in_reply_to_status_id_str: id === '111' ? undefined : '111' },
+  });
+  const entry = (entryId, result) => ({
+    entryId,
+    content: { entryType: 'TimelineTimelineItem', itemContent: { tweet_results: { result } } },
+  });
+  const showMoreModule = (value) => ({
+    entryId: 'conversationthread-900',
+    content: { entryType: 'TimelineTimelineModule', items: [
+      { entryId: 'sm-1', item: { itemContent: { cursorType: 'ShowMore', value } } },
+    ] },
+  });
+  const page = (entries) => ({ data: { threaded_conversation_with_injections_v2: {
+    instructions: [{ type: 'TimelineAddEntries', entries }],
+  } } });
+  const pages = {
+    '': page([
+      entry('tweet-111', tweet('111', 'alice', 'focal text')),
+      entry('conversationthread-222', tweet('222', 'bob', 'reply one')),
+      { entryId: 'cursor-bottom-1', content: { cursorType: 'Bottom', value: 'BOTTOM1' } },
+      // ShowMore AFTER Bottom: last-wins would pick this; Bottom must win.
+      showMoreModule('SHOWMORE1'),
+    ]),
+    BOTTOM1: page([
+      entry('conversationthread-333', tweet('333', 'carol', 'reply two')),
+      // Only an itemContent-nested ShowMore cursor on this page.
+      showMoreModule('SHOWMORE2'),
+    ]),
+    SHOWMORE2: page([
+      entry('conversationthread-444', tweet('444', 'dan', 'reply three')),
+    ]),
+  };
+  const fetched = [];
+  window.fetch = async (url) => {
+    const u = String(url);
+    fetched.push(u);
+    if (u.includes('/i/web/status/')) {
+      return { ok: true, status: 200, text: async () =>
+        'key:"qid12345{\\"focalTweetId\\":\\"111\\"}",name:"TweetDetail"' };
+    }
+    if (u.includes('/i/api/graphql/')) {
+      const vars = JSON.parse(new URL(u).searchParams.get('variables'));
+      return { ok: true, status: 200, json: async () => pages[vars.cursor || ''] };
+    }
+    throw new Error('unexpected fetch ' + u);
+  };
+  window.eval(bundle);
+  await wait(60);
+  doc.querySelector('main div[dir="auto"]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await wait(400);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens on twitter.com');
+  assert.match(popup.textContent, /reply one/);
+  assert.ok(fetched.length >= 2 && fetched.every((u) => u.startsWith('https://twitter.com/')),
+    'SSR + GraphQL same-origin: ' + fetched.join(' | '));
+  const cursorsUsed = () => fetched
+    .filter((u) => u.includes('/i/api/graphql/'))
+    .map((u) => JSON.parse(new URL(u).searchParams.get('variables')).cursor || '');
+  let more = popup.querySelector('.omx-tp-comments-more');
+  assert.ok(more, 'load-more present');
+  more.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(300);
+  assert.deepEqual(cursorsUsed(), ['', 'BOTTOM1'], 'Bottom cursor used, not later ShowMore');
+  assert.match(popup.textContent, /reply two/);
+  more = popup.querySelector('.omx-tp-comments-more');
+  assert.ok(more, 'load-more survives on itemContent ShowMore cursor');
+  more.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(300);
+  assert.deepEqual(cursorsUsed(), ['', 'BOTTOM1', 'SHOWMORE2'],
+    'itemContent-nested ShowMore cursor used when no Bottom');
+  assert.match(popup.textContent, /reply three/);
+  window.close();
+});
+
+test('audit0943 C: download rejects non-http(s) media URLs', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">media post</div>
+      <img src="https://pbs.twimg.com/card_img/123.jpg">
+      <video src="javascript:alert(1)"></video>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  const gmJobs = [];
+  const opened = [];
+  window.open = (url) => { opened.push(String(url)); return {}; };
+  window.GM_download = ({ url, name, onload }) => {
+    gmJobs.push(url);
+    setTimeout(onload, 0);
+    return { abort() {} };
+  };
+  window.eval(bundle);
+  await wait(80);
+  doc.querySelector('[data-omx-download]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await wait(300);
+  assert.ok(gmJobs.length >= 1 && gmJobs.every((u) => /^https:\/\//.test(u)),
+    'only https jobs reach GM_download: ' + gmJobs.join(','));
+  assert.deepEqual(opened, [], 'javascript: URL never opened as fallback');
+  const toasts = [...doc.querySelectorAll('.omx-toast')].map((el) => el.textContent).join(' | ');
+  assert.match(toasts, /不是 http\(s\)/, 'terminal toast explains the skipped media: ' + toasts);
+  window.close();
+});
+
+test('audit0943 C: zip stored at level 0, blob revoke after 60s', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">two images</div>
+      <img src="https://pbs.twimg.com/media/one.jpg">
+      <img src="https://pbs.twimg.com/media/two.jpg">
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { download: { enabled: true, images: true, zip: true } });
+  const { window } = dom;
+  const doc = window.document;
+  window.GM_xmlhttpRequest = (d) => {
+    if (String(d.url).includes('placeholder.json')) {
+      d.onload?.({ status: 200, responseText: JSON.stringify({ TweetDetail: { queryId: 'qid12345' } }) });
+    } else {
+      // Highly compressible payload: deflate would shrink it and
+      // set method 8; level 0 must store (method 0).
+      d.onload?.({ status: 200, response: new ArrayBuffer(4096),
+        responseHeaders: 'content-type: image/jpeg' });
+    }
+    return { abort() {} };
+  };
+  let zipBlob = null;
+  window.URL.createObjectURL = (blob) => { zipBlob = blob; return 'blob:mock'; };
+  window.URL.revokeObjectURL = () => {};
+  const delays = [];
+  const realSetTimeout = window.setTimeout.bind(window);
+  window.setTimeout = (fn, ms, ...args) => { delays.push(ms); return realSetTimeout(fn, ms, ...args); };
+  const downloads = [];
+  window.HTMLAnchorElement.prototype.click = function () {
+    if (this.download) downloads.push(this.download);
+  };
+  window.eval(bundle);
+  await wait(80);
+  doc.querySelector('[data-omx-download]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await wait(300);
+  assert.ok(downloads.some((n) => n.endsWith('.zip')), 'zip saved: ' + downloads.join(','));
+  assert.ok(zipBlob, 'zip blob captured');
+  const bytes = new Uint8Array(await zipBlob.arrayBuffer());
+  assert.equal(String.fromCharCode(...bytes.slice(0, 4)), 'PK\x03\x04');
+  assert.equal(bytes[8] | (bytes[9] << 8), 0, 'first entry stored (level 0), not deflated');
+  assert.ok(delays.includes(60000), 'zip blob revoke delayed 60s');
+  window.close();
+});
+
+test('audit0943 C: popup entity/media javascript: URLs never become live', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">click <a href="javascript:alert(1)">evil</a></div>
+      <div class="omx-media-frame"><video src="blob:https://x.com/abc" poster="https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg"></video></div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { popup: { enabled: true, autoExpandShowMore: false } });
+  const { window } = dom;
+  const doc = window.document;
+  doc.cookie = 'ct0=testct0';
+  const payload = { data: { threaded_conversation_with_injections_v2: { instructions: [
+    { type: 'TimelineAddEntries', entries: [
+      { entryId: 'tweet-111', content: { itemContent: { tweet_results: { result: {
+        rest_id: '111',
+        core: { user_results: { result: { core: { screen_name: 'alice', name: 'Alice' } } } },
+        legacy: {
+          full_text: 'click evil now',
+          reply_count: 1,
+          entities: { urls: [{
+            url: 'https://t.co/x', expanded_url: 'javascript:alert(1)',
+            display_url: 'evil', indices: [6, 10],
+          }] },
+          extended_entities: { media: [{ type: 'video', video_info: { variants: [
+            { content_type: 'video/mp4', bitrate: 100, url: 'javascript:alert(1)' },
+          ] } }] },
+        },
+      } } } } },
+      { entryId: 'conversationthread-222', content: { itemContent: { tweet_results: { result: {
+        rest_id: '222',
+        core: { user_results: { result: { core: { screen_name: 'bob', name: 'Bob',
+          }, legacy: { profile_image_url_https: 'data:image/svg+xml,<svg onload=alert(1)>' } } } },
+        legacy: { full_text: 'reply', in_reply_to_status_id_str: '111' },
+      } } } } },
+    ] },
+  ] } } };
+  window.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/i/web/status/')) {
+      return { ok: true, status: 200, text: async () =>
+        'key:"qid12345{\\"focalTweetId\\":\\"111\\"}",name:"TweetDetail"' };
+    }
+    if (u.includes('/i/api/graphql/')) {
+      return { ok: true, status: 200, json: async () => payload };
+    }
+    throw new Error('unexpected fetch ' + u);
+  };
+  window.eval(bundle);
+  await wait(60);
+  doc.querySelector('main div[dir="auto"]')
+    .dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await wait(400);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const badAnchors = [...popup.querySelectorAll('a[href]')]
+    .filter((a) => !/^https?:\/\//i.test(a.getAttribute('href') || ''));
+  // The cloned original anchor is X DOM; rendered rich-text and
+  // comment anchors are ours and must be http(s) or href-less.
+  const renderedBad = badAnchors.filter((a) =>
+    a.closest('.omx-tp-comments') || a.textContent.trim() === 'evil' &&
+    !a.closest('main'));
+  assert.ok(renderedBad.every((a) => !(a.getAttribute('href') || '').startsWith('javascript:')),
+    'no javascript: href rendered: ' + badAnchors.map((a) => a.getAttribute('href')).join(','));
+  const evil = [...popup.querySelectorAll('a')].find((a) => a.textContent.trim() === 'evil');
+  assert.ok(evil, 'entity text still rendered');
+  assert.ok(!(evil.getAttribute('href') || '').startsWith('javascript:'),
+    'entity anchor inert, href=' + evil.getAttribute('href'));
+  const video = popup.querySelector('video');
+  assert.ok(!video || !(video.getAttribute('src') || '').startsWith('javascript:'),
+    'media javascript: URL not assigned to video');
+  const avatar = popup.querySelector('.omx-tp-comment-avatar');
+  assert.ok(!avatar || /^https:\/\//.test(avatar.getAttribute('src') || ''),
+    'non-http avatar omitted');
+  window.close();
+});
+
+test('audit0943 C: promoted scan avoids innerText; observer repair is debounced', async () => {
+  const dom = makeDom(`<main><ul>
+    <li id="normalC"><div role="article"><article role="none">
+      <div data-testid="socialContext"><span>Carol LEAFMARK reposted</span></div>
+      <div><span>Author</span><a href="/a/status/7101"><time>1h</time></a><span>LEAFMARK one</span><span>LEAFMARK two</span></div>
+      <div dir="auto" class="text-body font-normal">normal body</div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li>
+    <li id="adC"><div role="article"><article role="none">
+      <div><span>Author</span><a href="/a/status/7102"><time>1h</time></a><span>广告</span></div>
+      <div dir="auto" class="text-body font-normal">buy stuff</div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li>
+  </ul></main>`, { filter: { ads: true } });
+  const { window } = dom;
+  const doc = window.document;
+  let leafInnerTextReads = 0;
+  Object.defineProperty(window.HTMLElement.prototype, 'innerText', {
+    configurable: true,
+    get() {
+      if ((this.textContent || '').includes('LEAFMARK')) leafInnerTextReads++;
+      return this.textContent;
+    },
+    set(v) { this.textContent = v; },
+  });
+  window.eval(bundle);
+  await wait(500);
+  assert.ok(!doc.getElementById('normalC').classList.contains('omx-cell-hidden'),
+    'normal post visible');
+  const adCell = doc.getElementById('adC');
+  assert.ok(adCell.classList.contains('omx-cell-hidden'), 'promoted leaf still detected');
+  assert.equal(leafInnerTextReads, 0,
+    'candidate leaves + non-promoted socialContext never read innerText');
+  // Observer maintenance is debounced with the scan flush:
+  // a wiped hidden class is repaired after the debounce, not
+  // synchronously per mutation batch.
+  adCell.classList.remove('omx-cell-hidden');
+  doc.body.appendChild(doc.createElement('div'));
+  await wait(40);
+  assert.ok(!adCell.classList.contains('omx-cell-hidden'),
+    'repair not done per-batch (debounced)');
+  await wait(600);
+  assert.ok(adCell.classList.contains('omx-cell-hidden'),
+    'repair lands in debounced flush');
+  window.close();
+});
+
+test('filter retweets=hide: 已转帖/转帖了/reposted header variants hide, mentions stay', async () => {
+  const post = (id, head, body = 'normal body') => `
+    <li><div role="article"><article role="none">
+      <div>${head}<a href="/author${id}"><span>Author${id}</span></a><a href="/author${id}/status/${id}"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">${body}</div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div></li>`;
+  const dom = makeDom(`<main><ul>
+    ${post(8101, '<span>Carol 已转帖</span>')}
+    ${post(8102, '<span>Dan 转帖了</span>')}
+    ${post(8103, '<span>Eve 已轉帖</span>')}
+    ${post(8104, '<span>Frank reposted</span>')}
+    ${post(8105, '<span>Reposted by Grace</span>')}
+    ${post(8106, '<span>Heidi 已转推</span>')}
+    <li><div role="article"><article role="none">
+      <div data-testid="socialContext"><span>Ivan 已转帖</span></div>
+      <div><a href="/author8107"><span>Author8107</span></a><a href="/author8107/status/8107"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">normal body</div>
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div></li>
+    ${post(8108, '<span>每日转帖</span>')}
+    ${post(8109, '', '聊聊已转帖和 reposted 这件事')}
+  </ul></main>`, { filter: { retweets: 'hide', ads: false, adultSpam: false } });
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(400);
+  const items = [...window.document.querySelectorAll('li')];
+  const labels = [
+    'X 已转帖 header leaf hides',
+    'X 转帖了 header leaf hides',
+    'X 已轉帖 header leaf hides',
+    'X reposted header leaf hides',
+    'Reposted by X header leaf hides',
+    'X 已转推 header leaf hides',
+    'socialContext 已转帖 hides',
+  ];
+  labels.forEach((label, i) => {
+    assert.ok(items[i].classList.contains('omx-cell-hidden'), label);
+  });
+  assert.ok(!items[7].classList.contains('omx-cell-hidden'),
+    'nickname merely ending in 转帖 stays visible');
+  assert.ok(!items[8].classList.contains('omx-cell-hidden'),
+    'body mention of 已转帖/reposted stays visible');
   window.close();
 });

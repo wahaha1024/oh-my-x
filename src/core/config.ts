@@ -152,8 +152,14 @@ function cloneDefaults(): Settings {
   return JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as Settings;
 }
 
+// NOTE: 'theme' is deliberately absent here. Two settings share
+// that key name with disjoint value sets — top-level theme
+// (auto/dark/light) and reading.theme (follow/paper/oled) — and
+// the key-name walk below cannot tell them apart: the old union
+// enum let theme:'paper' and reading.theme:'dark' through, and
+// its 'auto' fallback was itself invalid for reading.theme.
+// Both are validated path-explicitly in sanitize() instead.
 const ENUMS: Record<string, string[]> = {
-  theme: ['auto', 'dark', 'light', 'follow', 'paper', 'oled'],
   language: ['zh-CN', 'en'],
   adultSpamLevel: ['conservative', 'standard', 'aggressive'],
   retweets: ['show', 'hide'],
@@ -175,7 +181,7 @@ function sanitize(s: Settings): Settings {
     for (const [key, value] of Object.entries(obj)) {
       if (isObject(value)) walk(value);
       else if (typeof value === 'string' && ENUMS[key] && !ENUMS[key].includes(value)) {
-        obj[key] = ENUMS[key][0] === 'auto' || key === 'theme' ? 'auto' : ENUMS[key][0];
+        obj[key] = ENUMS[key][0];
         if (key === 'language') obj[key] = 'zh-CN';
         if (key === 'adultSpamLevel') obj[key] = 'standard';
         if (key === 'fontFamily') obj[key] = 'system';
@@ -185,6 +191,10 @@ function sanitize(s: Settings): Settings {
     }
   };
   walk(s as unknown as Record<string, unknown>);
+  // Path-explicit theme enums (see ENUMS note): each falls back
+  // to its own default, never to the other setting's vocabulary.
+  if (!['auto', 'dark', 'light'].includes(s.theme)) s.theme = 'auto';
+  if (!['follow', 'paper', 'oled'].includes(s.reading.theme)) s.reading.theme = 'follow';
   s.reading.fontSize = clamp(s.reading.fontSize, 10, 32, 15);
   s.reading.lineHeight = clamp(s.reading.lineHeight, 1, 2.5, 1.6);
   s.reading.contentWidth = clamp(s.reading.contentWidth, 320, 2000, 655);
@@ -235,26 +245,54 @@ function sanitize(s: Settings): Settings {
   return s;
 }
 
-export function getSettings(): Settings {
-  registerSettingsSync();
-  if (cache) return cache;
-  let stored: unknown;
+/**
+ * Read the persisted settings object. When GM storage exists it
+ * is the ONLY source: localStorage is page-writable, so falling
+ * back to it whenever GM returns undefined (first install, or a
+ * cleared value) let any page script plant
+ * ohmyx.settings.v1 with customJs.enabled + code and have it
+ * executed on load. The localStorage path remains only for
+ * environments with no GM storage at all, where there is no
+ * safer store to prefer.
+ */
+function readStoredSettings(): unknown {
   try {
-    stored = typeof GM_getValue === 'function' ? GM_getValue(STORAGE_KEY, undefined) : undefined;
-    if (stored === undefined) {
-      // saveSettings falls back to localStorage without GM; read
-      // it back too or settings never persist in that environment.
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) stored = JSON.parse(raw);
-    }
+    if (typeof GM_getValue === 'function') return GM_getValue(STORAGE_KEY, undefined);
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : undefined;
   } catch {
-    stored = undefined;
+    return undefined;
   }
-  cache = sanitize(merge(cloneDefaults(), stored));
-  // v0.9.16: column widths are viewport percentages summing to 100,
-  // not px. Stored px widths convert by proportion; the old px fields
-  // are dropped by merge (they are no longer in the defaults). This
-  // only runs in memory (cache); the next save persists it.
+}
+
+/** Persist without notifying listeners. Mirror of the read rule:
+ *  with GM storage present, never write the page-writable
+ *  localStorage copy (it would never be read back, and planting
+ *  settings-shaped data there only helps a page script). */
+function persistSettings(next: Settings): void {
+  if (typeof GM_setValue === 'function') {
+    GM_setValue(STORAGE_KEY, next);
+  } else {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  }
+}
+
+/**
+ * One-time migrations, applied to EVERY settings object entering
+ * the cache — initial load, cross-tab adopt, and the re-read
+ * before patching. Previously they ran only in getSettings'
+ * first load, and only the defaultsMigrated marker was
+ * persisted: the opt-in force-off and the px->pct conversion
+ * lived in cache alone, so syncCacheFromStorage() re-reading the
+ * unmigrated stored object silently reverted them (turning post
+ * recording back on saved optInMigrated:false again and the
+ * next load forced it off; an unrelated toggle saved the
+ * default 16/68/16 over converted custom px widths).
+ */
+function migrateSettings(stored: unknown, s: Settings): Settings {
+  // v0.9.16: column widths are viewport percentages summing to
+  // 100, not px. Stored px widths convert by proportion; the old
+  // px fields are dropped by merge (no longer in the defaults).
   const storedLayout = isObject(stored) && isObject(stored.layout) ? stored.layout : null;
   if (
     storedLayout &&
@@ -270,66 +308,73 @@ export function getSettings(): Settings {
     if (total > 0) {
       const leftPct = Math.round(((storedLayout.leftWidth as number) / total) * 100);
       const centerPct = Math.round(((storedLayout.centerWidth as number) / total) * 100);
-      cache.layout = { ...cache.layout, leftPct, centerPct, rightPct: 100 - leftPct - centerPct };
+      s.layout = { ...s.layout, leftPct, centerPct, rightPct: 100 - leftPct - centerPct };
     }
   }
-  // One-time migration for untouched installs: if every width is still
-  // exactly the old default (now expressed as the percentages those px
-  // values convert to), move to the new default ratio. Customised
-  // widths are never touched. The text width lives in reading (see
-  // applyReading), so it migrates too.
-  const l = cache.layout;
+  // One-time migration for untouched installs: if every width is
+  // still exactly the old default (now expressed as the
+  // percentages those px values convert to), move to the new
+  // default ratio. Customised widths are never touched. The text
+  // width lives in reading (see applyReading), so it migrates too.
+  const l = s.layout;
   if (
     !l.defaultsMigrated &&
     l.leftPct === OLD_LAYOUT_PCTS.leftPct &&
     l.centerPct === OLD_LAYOUT_PCTS.centerPct &&
     l.rightPct === OLD_LAYOUT_PCTS.rightPct &&
-    cache.reading.contentWidth === 600
+    s.reading.contentWidth === 600
   ) {
-    cache.layout = { ...l, ...DEFAULT_LAYOUT_PCTS };
-    cache.reading = { ...cache.reading, contentWidth: 655 };
+    s.layout = { ...l, ...DEFAULT_LAYOUT_PCTS };
+    s.reading = { ...s.reading, contentWidth: 655 };
   }
-  // v0.9.1 made photos a bit smaller (imageScale 1 -> 0.85, so
-  // multi-photo grids read better); v0.9.5 goes further to 0.7 after
-  // a live preview confirmed 70% is exact on multi- and single-photo
-  // posts; v0.9.7 halves it to 0.5 because 70% still felt too big.
-  // Untouched installs that still hold a Muse-set default (1, 0.85
-  // or 0.7) get the new one. Anyone who moved the "图片缩放" slider
-  // keeps their value.
+  // v0.9.1 made photos a bit smaller (imageScale 1 -> 0.85);
+  // v0.9.5 goes to 0.7, v0.9.7 halves it to 0.5. Untouched
+  // installs still holding a Muse-set default (1, 0.85 or 0.7)
+  // get the new one; anyone who moved the slider keeps theirs.
   if (
-    !cache.layout.defaultsMigrated &&
+    !s.layout.defaultsMigrated &&
     (l.imageScale === 1 || l.imageScale === 0.85 || l.imageScale === 0.7)
   ) {
-    cache.layout = { ...cache.layout, imageScale: 0.5 };
+    s.layout = { ...s.layout, imageScale: 0.5 };
   }
-  if (!cache.layout.defaultsMigrated) {
-    cache.layout = { ...cache.layout, defaultsMigrated: true };
-    // Persist the marker now, or a user who later sets imageScale
-    // back to 0.7 (or the old ratio) gets re-migrated every load.
-    try {
-      if (typeof GM_setValue === 'function') GM_setValue(STORAGE_KEY, cache);
-    } catch {
-      /* marker persists on next save instead */
-    }
+  if (!s.layout.defaultsMigrated) {
+    s.layout = { ...s.layout, defaultsMigrated: true };
   }
-  // v0.8.6 briefly made fullWidth (both side columns hidden) the
-  // default. v0.8.7 restores the three-column view by default: if the
-  // stored settings never recorded a fullWidth choice, the "on" came
-  // from that default, so turn it off. Anyone who toggled the switch
-  // themselves keeps their choice (their stored value wins).
+  // v0.8.6 briefly made fullWidth the default; v0.8.7 restores
+  // three columns: if stored settings never recorded a fullWidth
+  // choice, the "on" came from that default, so turn it off.
   if (!isObject(stored) || !isObject(stored.layout) || !('fullWidth' in stored.layout)) {
-    cache.layout = { ...cache.layout, fullWidth: false };
+    s.layout = { ...s.layout, fullWidth: false };
   }
-  // v0.9.15 makes "记录浏览过的帖子" opt-in: the old default was
-  // on, so a stored true came from that default rather than an
-  // explicit choice, and recording stops. That force-off must run
-  // only once, though: the previous code re-applied it on every
-  // load, so manually turning the switch back on never survived a
-  // reload. The optInMigrated marker records that the one-time
-  // force-off has happened; after that the stored choice (on or
-  // off) is respected and persists. Default stays off.
-  if (!cache.posts.optInMigrated) {
-    cache.posts = { ...cache.posts, enabled: false, optInMigrated: true };
+  // v0.9.15 makes post recording opt-in: the old default was on,
+  // so a stored true came from that default rather than an
+  // explicit choice, and recording stops — once. The
+  // optInMigrated marker records that the force-off has
+  // happened; after that the stored choice persists.
+  if (!s.posts.optInMigrated) {
+    s.posts = { ...s.posts, enabled: false, optInMigrated: true };
+  }
+  // Clamp converted percentages / re-derive the centre residual.
+  return sanitize(s);
+}
+
+export function getSettings(): Settings {
+  registerSettingsSync();
+  if (cache) return cache;
+  const stored = readStoredSettings();
+  const merged = sanitize(merge(cloneDefaults(), stored));
+  const before = JSON.stringify(merged);
+  cache = migrateSettings(stored, merged);
+  if (JSON.stringify(cache) !== before) {
+    // Persist migrations immediately, not on the next save: the
+    // markers (optIn/defaults) and converted percentages must
+    // survive a reload — and a syncCacheFromStorage re-read —
+    // even if the user never changes a setting this session.
+    try {
+      persistSettings(cache);
+    } catch {
+      /* in-memory migration still applies; next save persists */
+    }
   }
   return cache;
 }
@@ -340,7 +385,9 @@ let syncRegistered = false;
  * external GM value changes and re-read before patching. */
 function adoptExternalSettings(newValue: unknown): void {
   if (!isObject(newValue)) return;
-  const next = sanitize(merge(cloneDefaults(), newValue));
+  // Migrate on adopt too: an older tab (or an unmigrated stored
+  // object) must not resurrect pre-migration state into cache.
+  const next = migrateSettings(newValue, sanitize(merge(cloneDefaults(), newValue)));
   if (cache && JSON.stringify(cache) === JSON.stringify(next)) return;
   cache = next;
   for (const fn of listeners) { try { fn(next); } catch { /* listener */ } }
@@ -348,18 +395,25 @@ function adoptExternalSettings(newValue: unknown): void {
 function registerSettingsSync(): void {
   if (syncRegistered) return;
   syncRegistered = true;
+  let gmListener = false;
   try {
     if (typeof GM_addValueChangeListener === 'function') {
       GM_addValueChangeListener(STORAGE_KEY, (_k, _old, newValue, remote) => {
         if (!remote) return;
         adoptExternalSettings(newValue);
       });
+      gmListener = true;
     }
   } catch { /* manager without listener: re-read below still guards */ }
-  // localStorage fallback path (no GM storage): the `storage`
+  // localStorage fallback path (no GM listener): the `storage`
   // event fires in other tabs of the same origin, giving the same
-  // cross-tab sync the GM listener provides. It never fires in the
-  // tab that wrote, so no self-echo.
+  // cross-tab sync the GM listener provides. Registered ONLY
+  // without the GM listener: a `storage` event is forgeable by
+  // page scripts dispatching a synthetic one, and adopting it
+  // would put page-chosen settings (customJs code included) into
+  // cache for the next legitimate save to persist. With GM
+  // storage the GM listener is the authenticated channel.
+  if (gmListener) return;
   try {
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('storage', (event) => {
@@ -374,37 +428,27 @@ function registerSettingsSync(): void {
 function syncCacheFromStorage(): void {
   registerSettingsSync();
   try {
-    let stored: unknown =
-      typeof GM_getValue === 'function' ? GM_getValue(STORAGE_KEY, undefined) : undefined;
-    if (stored === undefined) {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) stored = JSON.parse(raw);
-    }
+    const stored = readStoredSettings();
     if (!isObject(stored) || !cache) return;
-    const next = sanitize(merge(cloneDefaults(), stored));
+    const next = migrateSettings(stored, sanitize(merge(cloneDefaults(), stored)));
     if (JSON.stringify(cache) !== JSON.stringify(next)) cache = next;
   } catch { /* keep cache */ }
 }
 
 export function saveSettings(next: Settings): void {
   // Last line of defence: every persist path (update / patch /
-  // import / reset / custom-JS handle) stores sanitized values, so
+  // import / reset) stores sanitized values, so
   // a malformed patch can never poison storage and crash later
   // loads. Callers that already sanitized pay one cheap re-check.
   next = sanitize(next);
   cache = next;
   try {
-    if (typeof GM_setValue === 'function') GM_setValue(STORAGE_KEY, next);
-    else localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    persistSettings(next);
   } catch (err) {
-    // GM storage can throw (quota / manager quirks); fall back to
-    // localStorage so the change at least persists on this origin
-    // (getSettings/syncCacheFromStorage read it back).
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      console.error('[Oh My X] failed to persist settings', err);
-    }
+    // No localStorage fallback when GM storage exists (see
+    // readStoredSettings): a copy there would never be read back
+    // and only exposes settings to page scripts.
+    console.error('[Oh My X] failed to persist settings', err);
   }
   for (const fn of listeners) {
     try {
@@ -425,8 +469,8 @@ export function updateSettings(patch: Partial<Settings>): Settings {
 /** Mutate a nested section and persist. The patch goes through
  *  the same type-validating merge + sanitize as import/update:
  *  previously it was spread raw, so a wrong-typed or out-of-range
- *  value (negative layout %, NaN slider, enum typo from the
- *  custom-JS handle) persisted unsanitized while rendering used
+ *  value (negative layout %, NaN slider, enum typo) persisted
+ *  unsanitized while rendering used
  *  clamped values — stored state and UI disagreed. */
 export function patchSection<K extends keyof Settings>(key: K, patch: Partial<Settings[K]>): Settings {
   syncCacheFromStorage();
@@ -441,7 +485,13 @@ export function onSettingsChange(fn: Listener): () => void {
 }
 
 export function resetSettings(): Settings {
-  saveSettings(cloneDefaults());
+  const next = cloneDefaults();
+  // A reset is a current-version choice, not a pre-migration
+  // install: mark migrations done so re-enabling post recording
+  // afterwards is not force-undone on the next load.
+  next.posts.optInMigrated = true;
+  next.layout.defaultsMigrated = true;
+  saveSettings(next);
   return getSettings();
 }
 
@@ -469,6 +519,12 @@ export function importSettings(json: string): Settings {
   // always off after import; re-enabling is a deliberate manual
   // action in the settings page.
   next.customJs = { ...next.customJs, enabled: false };
+  // Importing is an explicit current-version action: an old
+  // export carrying optInMigrated:false must not make the next
+  // load force post recording off (or re-run default migrations
+  // over imported widths/scales).
+  next.posts = { ...next.posts, optInMigrated: true };
+  next.layout = { ...next.layout, defaultsMigrated: true };
   saveSettings(next);
   return next;
 }

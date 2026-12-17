@@ -9,37 +9,60 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve, reject) => {
+  const promise = new Promise<IDBDatabase>((resolve, reject) => {
+    let settled = false;
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_POSTS)) {
-        const store = db.createObjectStore(STORE_POSTS, { keyPath: 'id' });
-        store.createIndex('capturedAt', 'capturedAt');
-        store.createIndex('author', 'author');
-      }
+      const posts = db.objectStoreNames.contains(STORE_POSTS)
+        ? req.transaction!.objectStore(STORE_POSTS)
+        : db.createObjectStore(STORE_POSTS, { keyPath: 'id' });
+      // Create missing indexes on a pre-existing store too: the
+      // trim/autoClean cursors rely on capturedAt, and an install
+      // whose posts store predates the index would otherwise
+      // throw NotFoundError on every cleanup.
+      if (!posts.indexNames.contains('capturedAt')) posts.createIndex('capturedAt', 'capturedAt');
+      if (!posts.indexNames.contains('author')) posts.createIndex('author', 'author');
       if (!db.objectStoreNames.contains(STORE_DOWNLOADS)) {
         db.createObjectStore(STORE_DOWNLOADS, { keyPath: 'url' });
       }
     };
     req.onsuccess = () => {
       const db = req.result;
+      if (settled) {
+        // Blocked-then-succeeded: the caller already got the
+        // blocked rejection and a retry may have opened its own
+        // connection; don't leak this one untracked.
+        db.close();
+        return;
+      }
+      settled = true;
       db.onversionchange = () => {
         db.close();
-        dbPromise = null;
+        if (dbPromise === promise) dbPromise = null;
+      };
+      // Browser-forced close (storage pressure, site-data clear):
+      // without this the cached promise keeps handing out a
+      // closed connection and every transaction throws
+      // InvalidStateError for the rest of the session.
+      db.onclose = () => {
+        if (dbPromise === promise) dbPromise = null;
       };
       resolve(db);
     };
     req.onerror = () => {
       // Don't cache a failed open forever; next call retries.
-      dbPromise = null;
+      settled = true;
+      if (dbPromise === promise) dbPromise = null;
       reject(req.error);
     };
     req.onblocked = () => {
-      dbPromise = null;
+      settled = true;
+      if (dbPromise === promise) dbPromise = null;
       reject(new Error('IndexedDB open blocked by another tab'));
     };
   });
+  dbPromise = promise;
   return dbPromise;
 }
 
@@ -88,36 +111,101 @@ export async function countPosts(): Promise<number> {
   return tx('readonly', (store) => store.count() as IDBRequest<number>);
 }
 
+const isRemovable = (p: PostRecord): boolean =>
+  !p.pinned && !p.favorite && !p.readLater && !p.note;
+
+/**
+ * Delete oldest removable posts in ONE readwrite transaction,
+ * walking the capturedAt index cursor instead of getAll()-ing
+ * every record (text + media included) and opening a fresh
+ * transaction per delete — at the 5000-record cap with a large
+ * overflow that was thousands of transactions on the main
+ * thread. `limit` caps deletions (trim overflow); `before`
+ * restricts to capturedAt < before (autoClean cutoff). Falls
+ * back to a getAll scan inside the same transaction when the
+ * index is absent (DB already at v2 without it: no upgrade will
+ * run to create it). Resolves on transaction complete; abort /
+ * error reject instead of hanging or reporting false success.
+ */
+async function deleteOldestPosts(limit: number, before: number): Promise<void> {
+  if (limit <= 0) return;
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const t = db.transaction(STORE_POSTS, 'readwrite');
+    const store = t.objectStore(STORE_POSTS);
+    let deleted = 0;
+    t.oncomplete = () => resolve();
+    t.onabort = () => reject(t.error || new Error('IndexedDB transaction aborted'));
+    t.onerror = () => reject(t.error);
+    if (store.indexNames.contains('capturedAt')) {
+      const range = Number.isFinite(before) ? IDBKeyRange.upperBound(before, true) : undefined;
+      const req = store.index('capturedAt').openCursor(range);
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor || deleted >= limit) return;
+        if (isRemovable(cursor.value as PostRecord)) {
+          cursor.delete();
+          deleted += 1;
+        }
+        if (deleted < limit) cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    } else {
+      const req = store.getAll() as IDBRequest<PostRecord[]>;
+      req.onsuccess = () => {
+        const removable = req.result
+          .filter((p) => isRemovable(p) && p.capturedAt < before)
+          .sort((a, b) => a.capturedAt - b.capturedAt);
+        for (const p of removable.slice(0, limit)) store.delete(p.id);
+      };
+      req.onerror = () => reject(req.error);
+    }
+  });
+}
+
 /** Enforce max records: drop oldest non-pinned, non-favorite first. */
 export async function trimPosts(max: number): Promise<void> {
-  const all = await getAllPosts();
-  if (all.length <= max) return;
-  const removable = all
-    .filter((p) => !p.pinned && !p.favorite && !p.readLater && !p.note)
-    .sort((a, b) => a.capturedAt - b.capturedAt);
-  const overflow = all.length - max;
-  for (let i = 0; i < Math.min(overflow, removable.length); i += 1) {
-    await deletePost(removable[i].id);
-  }
+  const total = await countPosts();
+  if (total <= max) return;
+  await deleteOldestPosts(total - max, Number.POSITIVE_INFINITY);
 }
 
 export async function autoClean(days: number): Promise<void> {
   if (days <= 0) return;
   const cutoff = Date.now() - days * 86_400_000;
-  const all = await getAllPosts();
-  for (const p of all) {
-    if (!p.pinned && !p.favorite && !p.readLater && !p.note && p.capturedAt < cutoff) {
-      await deletePost(p.id);
-    }
-  }
+  await deleteOldestPosts(Number.POSITIVE_INFINITY, cutoff);
 }
+
+// The downloads ledger only answers "already downloaded?" — it
+// must not grow without bound (one row per media file, forever).
+// Cap it, trimming in batches so the full scan that finds the
+// oldest rows runs once per batch, not on every download.
+export const DOWNLOADS_CAP = 5000;
+const DOWNLOADS_TRIM_TO = 4500;
 
 export async function recordDownload(url: string, postId: string, name: string): Promise<void> {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const t = db.transaction(STORE_DOWNLOADS, 'readwrite');
-    t.objectStore(STORE_DOWNLOADS).put({ url, postId, name, at: Date.now() });
+    const store = t.objectStore(STORE_DOWNLOADS);
+    store.put({ url, postId, name, at: Date.now() });
+    const countReq = store.count();
+    countReq.onsuccess = () => {
+      if (countReq.result <= DOWNLOADS_CAP) return;
+      const allReq = store.getAll() as IDBRequest<{ url: string; at?: number }[]>;
+      allReq.onsuccess = () => {
+        const rows = allReq.result.sort((a, b) => (a.at || 0) - (b.at || 0));
+        for (const row of rows.slice(0, rows.length - DOWNLOADS_TRIM_TO)) {
+          store.delete(row.url);
+        }
+      };
+      allReq.onerror = () => reject(allReq.error);
+    };
+    countReq.onerror = () => reject(countReq.error);
     t.oncomplete = () => resolve();
+    // Without onabort an aborted transaction (quota, forced
+    // close) left this promise pending forever.
+    t.onabort = () => reject(t.error || new Error('IndexedDB transaction aborted'));
     t.onerror = () => reject(t.error);
   });
 }
@@ -129,6 +217,8 @@ export async function isDownloaded(url: string): Promise<boolean> {
     const req = t.objectStore(STORE_DOWNLOADS).get(url);
     req.onsuccess = () => resolve(!!req.result);
     req.onerror = () => resolve(false);
+    t.onabort = () => resolve(false);
+    t.onerror = () => resolve(false);
   });
 }
 

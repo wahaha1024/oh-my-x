@@ -370,6 +370,17 @@ async function fetchPlaceholderQueryId(): Promise<string | null> {
   return null;
 }
 
+/** API base = the origin the script is actually running on.
+ *  @match includes m.x.com and twitter.com; hardcoding
+ *  https://x.com there made the SSR/GraphQL fetches cross-origin
+ *  (credentials included, no CORS grant) and replies always
+ *  failed on those hosts. Permalinks stay canonical x.com —
+ *  only the credentialed API calls need same-origin. */
+function apiOrigin(): string {
+  const origin = location.origin;
+  return origin && origin !== 'null' ? origin : 'https://x.com';
+}
+
 async function discoverTweetDetail(
   tweetId: string,
   excludeQueryIds: ReadonlySet<string> = new Set(),
@@ -385,7 +396,7 @@ async function discoverTweetDetail(
   }
   if (!ssrOpCache) {
     try {
-      const res = await fetchWithTimeout(`https://x.com/i/web/status/${tweetId}`, {
+      const res = await fetchWithTimeout(`${apiOrigin()}/i/web/status/${tweetId}`, {
         credentials: 'include',
       });
       if (res.ok) {
@@ -1012,7 +1023,14 @@ export function extractReplies(data: unknown, focalTweetId: string): ExtractedRe
   const instructions = findInstructions(data);
   const collected: Array<{ tweet: ReplyTweet; entryId: string; raw: unknown }> = [];
   const seenIds = new Set<string>();
-  let nextCursor: string | null = null;
+  // Bottom (next conversation page) outranks ShowMore (expand
+  // one thread module) regardless of entry order: the popup's
+  // load-more is page pagination, and taking a later-seen
+  // ShowMore cursor made it re-fetch a module expansion instead
+  // of the next page (or loop on the same replies). ShowMore is
+  // only the fallback when the page carries no Bottom cursor.
+  let bottomCursor: string | null = null;
+  let showMoreCursor: string | null = null;
 
   const collect = (result: unknown, entryId: string): void => {
     const tw = parseTweetResult(result);
@@ -1043,21 +1061,32 @@ export function extractReplies(data: unknown, focalTweetId: string): ExtractedRe
     ) {
       return;
     }
-    // Pagination cursor (entry-level or content-level).
+    // Pagination cursor: entry-level, content-level, or nested
+    // in itemContent (module items carry
+    // item.itemContent{cursorType,value} — the walk recurses
+    // 'item' but previously never looked inside itemContent for
+    // a cursor, so ShowMore/Bottom cursors in that shape were
+    // missed and load-more silently ended).
     const content = record.content as Record<string, unknown> | undefined;
     const cursorType =
       (record.cursorType as string | undefined) ||
-      (content?.cursorType as string | undefined);
-    if (
-      cursorType === 'Bottom' ||
-      cursorType === 'ShowMore' ||
-      ownEntryId.startsWith('cursor-bottom-') ||
-      ownEntryId.startsWith('cursor-showMore-')
-    ) {
+      (content?.cursorType as string | undefined) ||
+      (ic0?.cursorType as string | undefined);
+    const isBottom =
+      cursorType === 'Bottom' || ownEntryId.startsWith('cursor-bottom-');
+    const isShowMore =
+      cursorType === 'ShowMore' || ownEntryId.startsWith('cursor-showMore-');
+    if (isBottom || isShowMore) {
       const v =
         (record.value as string | undefined) ||
-        (content?.value as string | undefined);
-      if (v) nextCursor = v;
+        (content?.value as string | undefined) ||
+        (ic0?.value as string | undefined);
+      if (v) {
+        // Last of each kind wins (replace-entry updates);
+        // priority between kinds is decided at return.
+        if (isBottom) bottomCursor = v;
+        else showMoreCursor = v;
+      }
       return;
     }
     const itemContent = record.itemContent as
@@ -1085,6 +1114,11 @@ export function extractReplies(data: unknown, focalTweetId: string): ExtractedRe
       'item',
       'content',
       'moduleItems',
+      // Cursor (and only cursor) shapes nest here; a
+      // tweet_results itemContent returned above, and the key
+      // list never descends into tweet_results/result, so a
+      // quoted post inside a result still cannot be collected.
+      'itemContent',
     ]) {
       if (key in record) walk(record[key], ownEntryId, depth + 1);
     }
@@ -1146,7 +1180,7 @@ export function extractReplies(data: unknown, focalTweetId: string): ExtractedRe
   const focalMedia = focal ? focalMediaFromResult(focal.raw) : [];
   return {
     replies: replyEntries.map((c) => c.tweet),
-    nextCursor,
+    nextCursor: bottomCursor ?? showMoreCursor,
     quotedPermalink: extractQuotedPermalink(data, focalTweetId),
     focalText: focal?.tweet.text || null,
     focalVideoUrl:
@@ -1251,7 +1285,8 @@ async function callTweetDetail(
   else delete variables.cursor;
   if ('tweetId' in variables) variables.tweetId = tweetId;
   const url =
-    'https://x.com/i/api/graphql/' +
+    apiOrigin() +
+    '/i/api/graphql/' +
     op.queryId +
     '/TweetDetail' +
     '?variables=' +
@@ -1273,7 +1308,7 @@ async function callTweetDetail(
   // parameters in a JSON body.
   if (res.status === 404) {
     const post = await fetchWithTimeout(
-      'https://x.com/i/api/graphql/' + op.queryId + '/TweetDetail',
+      apiOrigin() + '/i/api/graphql/' + op.queryId + '/TweetDetail',
       {
         method: 'POST',
         headers: {

@@ -12,6 +12,7 @@ import {
   scrollCarouselTo,
 } from '../core/dom';
 import { withMediaName } from '../core/utils';
+import { closeTweetPopupOnNavigation } from './tweetPopup';
 
 let overlay: HTMLElement | null = null;
 let imgEl: HTMLImageElement | null = null;
@@ -229,10 +230,31 @@ function ensure(): void {
     drag = null;
     if (scale <= 1.01) reset();
   });
+  // Focus inside #omx-root (settings panel) or #omx-top
+  // (overflow menu) owns its keys: the panel can be open and
+  // focused while the lightbox is up, and Escape/Tab/arrows/R
+  // typed there belong to the panel (close panel, move between
+  // fields, edit text), not to the lightbox behind it. Passing
+  // means no preventDefault and no stopImmediatePropagation.
+  const focusInScriptUi = (event: KeyboardEvent): boolean => {
+    const inUi = (node: EventTarget | null): boolean => {
+      if (!(node instanceof Element)) return false;
+      if (node.closest('#omx-top')) return true;
+      const rootEl = node.closest('#omx-root');
+      if (!rootEl) return false;
+      // Only while the panel is actually open: after it closes,
+      // focus often remains on the badge/tab inside #omx-root,
+      // and Escape must go back to closing the lightbox.
+      const panelEl = rootEl.querySelector<HTMLElement>('.omx-panel');
+      return !!panelEl && !panelEl.hidden;
+    };
+    return inUi(event.target) || inUi(document.activeElement);
+  };
   document.addEventListener(
     'keydown',
     (event) => {
       if (!overlay || overlay.hidden) return;
+      if (focusInScriptUi(event)) return;
       // Browser/OS combos pass through untouched: Ctrl/Cmd+R
       // reloads (it used to also rotate), Ctrl+W/T/zoom, Alt+Tab
       // etc. are not ours to claim. Function keys likewise.
@@ -294,6 +316,7 @@ function ensure(): void {
     'keyup',
     (event) => {
       if (!overlay || overlay.hidden) return;
+      if (focusInScriptUi(event)) return;
       if (event.key !== 'Enter' && event.key !== ' ') return;
       if (event.target instanceof Element && overlay.contains(event.target)) return;
       event.preventDefault();
@@ -387,7 +410,85 @@ export function isLightboxFrameClickExcluded(target: Element): boolean {
   return !article || mediaScopeOf(article, link) !== article;
 }
 
+/**
+ * SPA navigation closes the lightbox and the tweet popup.
+ * popstate (Back/Forward) already did; X's router navigates
+ * forward with history.pushState, which fires no event — a
+ * popup/lightbox left open floated over the navigated-to page,
+ * forwarding clone controls to a post from the previous route.
+ *
+ * The wrapper is deliberately transparent: it calls the
+ * original with the same this/arguments, propagates its return
+ * value and its exceptions (a rejected cross-origin pushState
+ * must not close anything), and only afterwards — if the route
+ * actually changed — closes our modals. Same-URL pushes and
+ * hash-only changes are not navigations and close nothing;
+ * replaceState only counts when the pathname changes (X also
+ * replaceStates query/scroll state in place). Closing never
+ * throws back into the router. Idempotent: a marked wrapper is
+ * never wrapped again, and no restore is needed (the wrapper
+ * is behaviour-identical when no modal is open).
+ *
+ * The popup is closed through tweetPopup's exported
+ * closeTweetPopupOnNavigation hook (the same teardown its
+ * popstate handler runs), so its internal state — scroll lock,
+ * pending-open timer/article, clone body — is torn down even
+ * for a first click still in the 250ms pending-open window
+ * before the popup DOM was ever created (no close button
+ * exists to click in that state).
+ */
+let historyNavInstalled = false;
+function installHistoryNavClose(): void {
+  if (historyNavInstalled) return;
+  historyNavInstalled = true;
+  const closeModals = (): void => {
+    try {
+      close();
+      // Direct hook, not a close-button click: a pending first
+      // open has no popup DOM/button yet, and the hook cancels
+      // its timer (and bumps the generation) so it cannot pop
+      // up after the navigation. No-op when nothing is open.
+      closeTweetPopupOnNavigation();
+      // A floating overflow menu anchored to the previous route
+      // is stale too; inline.ts re-checks isConnected on toggle.
+      document.querySelector('.omx-inline-menu')?.remove();
+    } catch {
+      /* never break X's router from a history wrapper */
+    }
+  };
+  type HistoryFn = (state: unknown, title: string, url?: string | URL | null) => void;
+  const wrap = (name: 'pushState' | 'replaceState'): void => {
+    const original = history[name] as HistoryFn & { __omxNavClose?: boolean };
+    if (typeof original !== 'function' || original.__omxNavClose) return;
+    const wrapped = function (
+      this: History,
+      state: unknown,
+      title: string,
+      url?: string | URL | null,
+    ): void {
+      const before = location.pathname + location.search;
+      const beforePath = location.pathname;
+      const result = original.call(this, state, title, url);
+      const routeChanged =
+        name === 'pushState'
+          ? location.pathname + location.search !== before
+          : location.pathname !== beforePath;
+      if (routeChanged) closeModals();
+      return result;
+    } as HistoryFn & { __omxNavClose?: boolean };
+    wrapped.__omxNavClose = true;
+    try {
+      history[name] = wrapped as typeof history.pushState;
+    } catch {
+      /* frozen history object: popstate handling still applies */
+    }
+  };
+  wrap('pushState');
+  wrap('replaceState');
+}
+
 export function startLightbox(): void {
+  installHistoryNavClose();
   // Master switch off while the lightbox is open: close it instead
   // of leaving script UI floating over a disabled script.
   onSettingsChange((settings) => {

@@ -1,6 +1,6 @@
 {
   "name": "oh-my-x",
-  "version": "0.9.43",
+  "version": "0.9.44",
   "private": true,
   "type": "module",
   "description": "Oh My X \u2014 a personal X (Twitter) userscript: local post history, filtering, media download, screenshots, and layout tuning.",
@@ -19,5 +19,8 @@
   },
   "dependencies": {
     "fflate": "^0.8.3"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

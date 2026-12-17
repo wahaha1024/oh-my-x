@@ -9,6 +9,14 @@ import type {
 import { getSettings, onSettingsChange } from './config';
 
 export const ROOT_ID = 'omx-root';
+// Body-level layer above the tweet popup (…3003) and lightbox
+// (…3004) for toasts and the inline overflow menu. They cannot
+// live in #omx-root: root is position:fixed with z-index …3000,
+// so it forms a stacking context and no child z-index can ever
+// rise above the popup/lightbox (toasts fired from popup actions
+// were hidden behind the modal). The panel/badge stay in root,
+// below the popup, exactly as before.
+export const TOP_ID = 'omx-top';
 const STYLE_ID = 'omx-style';
 const LAYOUT_STYLE_ID = 'omx-layout-style';
 
@@ -20,7 +28,7 @@ const LAYOUT_STYLE_ID = 'omx-layout-style';
  * no soft shadows, no gradient washes, no rounded-card kit.
  */
 const BASE_CSS = `
-#${ROOT_ID} {
+#${ROOT_ID}, #${TOP_ID} {
   --omx-bg: #131417;
   --omx-surface: #1a1c21;
   --omx-surface-2: #21242b;
@@ -50,10 +58,6 @@ const BASE_CSS = `
   --omx-glass-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --omx-font: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --omx-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
-  position: fixed;
-  z-index: 2147483000;
-  right: 18px;
-  top: 76px;
   font-family: var(--omx-font);
   font-size: 13px;
   line-height: 1.5;
@@ -61,7 +65,25 @@ const BASE_CSS = `
   -webkit-font-smoothing: antialiased;
 }
 
-#${ROOT_ID}[data-theme="light"] {
+#${ROOT_ID} {
+  position: fixed;
+  z-index: 2147483000;
+  right: 18px;
+  top: 76px;
+}
+
+/* Toast/menu layer: full-viewport but click-through; only its
+   children (the menu) take pointer events. Sits above the popup
+   (…3003) and lightbox (…3004). */
+#${TOP_ID} {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483006;
+  pointer-events: none;
+}
+#${TOP_ID} > * { pointer-events: auto; }
+
+#${ROOT_ID}[data-theme="light"], #${TOP_ID}[data-theme="light"] {
   --omx-bg: #f5f5f5;
   --omx-surface: #ffffff;
   --omx-surface-2: #f0f0f0;
@@ -89,7 +111,7 @@ const BASE_CSS = `
   --omx-glass-shadow: 0 8px 32px rgba(0, 0, 0, .16);
 }
 
-#${ROOT_ID} * { box-sizing: border-box; }
+#${ROOT_ID} *, #${TOP_ID} * { box-sizing: border-box; }
 
 .omx-badge {
   width: 44px;
@@ -388,9 +410,10 @@ const BASE_CSS = `
 
 /* Tweet popup (click a tweet to view it in place, no navigation). The
    modal background is set from the page at open time so the cloned
-   tweet keeps X's own theme colours. Stacking: panel <=3002 < popup
-   3003 < lightbox 3004, so photos inside the popup still open the
-   lightbox above it.
+   tweet keeps X's own theme colours. Stacking: panel (root …3000) < popup …3003 < lightbox
+   …3004 < inline menu …3005 < toast …3006 (menu/toast in the
+   body-level #omx-top layer), so photos inside the popup still
+   open the lightbox above it and action toasts stay visible.
    Glass look (from the Liquid Glass UI library, CSS-only tier):
    tint 0.6 + blur 10.25px + saturate 1.5, 38px radius, backdrop
    dim 0.3, spring-like rise. No JS engine, no dependency. */
@@ -1030,7 +1053,10 @@ const BASE_CSS = `
   font-size: 12px;
   box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
   animation: omx-in .14s ease-out;
-  z-index: 2147483001;
+  /* In #omx-top (…3006): above popup …3003 and lightbox …3004.
+     Toasts never take clicks. */
+  z-index: 2147483006;
+  pointer-events: none;
 }
 
 .omx-health {
@@ -1150,7 +1176,9 @@ const BASE_CSS = `
 /* Overflow menu behind the action-bar "···" button (v0.9.33). */
 .omx-inline-menu {
   position: fixed;
-  z-index: 2147483002;
+  /* In #omx-top: above popup …3003 and lightbox …3004,
+     below toasts …3006. */
+  z-index: 2147483005;
   width: 176px;
   padding: 6px;
   display: flex;
@@ -1196,6 +1224,80 @@ const BASE_CSS = `
 }
 `;
 
+// @run-at document-start: some engines inject before <html> is
+// parsed, so document.head and document.documentElement can both
+// be null and a bare (head || documentElement).appendChild throws,
+// killing the whole script before the network hook installs.
+// Every style entry point therefore goes through these guards:
+// append when a parent exists, otherwise defer the (idempotent,
+// generation-checked) apply until the document has a root.
+function styleParent(): HTMLElement | null {
+  return document.head || document.documentElement || null;
+}
+
+const deferGenerations = new Map<string, number>();
+
+/** Run fn now if the document has a root element; otherwise run
+ *  it once DOMContentLoaded/readystatechange provides one. Only
+ *  the latest deferred call per key runs, so a stale apply queued
+ *  at document-start cannot overwrite a newer settings change. */
+function whenDocumentRoot(key: string, fn: () => void): void {
+  if (document.documentElement) {
+    // Invalidate any still-pending deferred call for this key:
+    // this immediate apply is newer than the queued one.
+    deferGenerations.set(key, (deferGenerations.get(key) || 0) + 1);
+    fn();
+    return;
+  }
+  const generation = (deferGenerations.get(key) || 0) + 1;
+  deferGenerations.set(key, generation);
+  let done = false;
+  const retry = (): void => {
+    if (done || !document.documentElement) return;
+    done = true;
+    document.removeEventListener('DOMContentLoaded', retry);
+    document.removeEventListener('readystatechange', retry);
+    if (deferGenerations.get(key) === generation) fn();
+  };
+  document.addEventListener('DOMContentLoaded', retry);
+  document.addEventListener('readystatechange', retry);
+}
+
+/** Append a style/overlay element, or return false when there is
+ *  nowhere to append yet (document-start with no <html>). */
+function appendToDocument(el: HTMLElement): boolean {
+  const parent = styleParent() || document.body;
+  if (!parent) return false;
+  parent.appendChild(el);
+  return true;
+}
+
+/**
+ * The body-level toast/menu layer (#omx-top, above popup and
+ * lightbox). Created on first use, theme-synced from #omx-root
+ * on every call so it tracks panel theme flips. Returns null
+ * only when the document has no element to append to yet.
+ */
+export function ensureTopLayer(): HTMLElement | null {
+  let top = document.getElementById(TOP_ID);
+  if (!top) {
+    top = document.createElement('div');
+    top.id = TOP_ID;
+  }
+  // Must live in <body>: appendToDocument prefers <head> (right
+  // for <style>), and a layer inside <head> never renders — its
+  // toasts/menus had a 0x0 rect on real X (phaseAQ) despite the
+  // correct z-index. Reparent if an earlier build left it there.
+  // No body yet (document-start): return null, callers fall back.
+  if (top.parentElement !== document.body) {
+    if (!document.body) return null;
+    document.body.appendChild(top);
+  }
+  const rootTheme = document.getElementById(ROOT_ID)?.dataset.theme;
+  top.dataset.theme = rootTheme || resolveTheme(getSettings().theme);
+  return top;
+}
+
 export function installStyles(): void {
   if (document.getElementById(STYLE_ID)) return;
   const css = BASE_CSS;
@@ -1206,7 +1308,9 @@ export function installStyles(): void {
   const style = document.createElement('style');
   style.id = STYLE_ID;
   style.textContent = css;
-  (document.head || document.documentElement).appendChild(style);
+  if (!appendToDocument(style)) {
+    whenDocumentRoot('installStyles', installStyles);
+  }
 }
 
 /**
@@ -1250,6 +1354,10 @@ export function resolveTheme(mode: ThemeMode): 'dark' | 'light' {
 }
 
 export function applyLayout(layout: LayoutSettings): void {
+  if (!document.documentElement) {
+    whenDocumentRoot('applyLayout', () => applyLayout(layout));
+    return;
+  }
   const old = document.getElementById(LAYOUT_STYLE_ID);
   if (old) old.remove();
   const root = document.documentElement;
@@ -2078,7 +2186,7 @@ export function applyLayout(layout: LayoutSettings): void {
   const style = document.createElement('style');
   style.id = LAYOUT_STYLE_ID;
   style.textContent = css;
-  (document.head || document.documentElement).appendChild(style);
+  appendToDocument(style);
 }
 
 const READING_STYLE_ID = 'omx-reading-style';
@@ -2094,6 +2202,10 @@ const FONT_STACKS: Record<FontFamily, string> = {
 /** Reading typography: font size / line height / family on post text, plus the
  *  text column max width. Independent of the layout toggle. */
 export function applyReading(reading: ReadingSettings, layout: LayoutSettings): void {
+  if (!document.documentElement) {
+    whenDocumentRoot('applyReading', () => applyReading(reading, layout));
+    return;
+  }
   const old = document.getElementById(READING_STYLE_ID);
   if (old) old.remove();
   if (!getSettings().enabled) return;
@@ -2167,7 +2279,7 @@ export function applyReading(reading: ReadingSettings, layout: LayoutSettings): 
   const style = document.createElement('style');
   style.id = READING_STYLE_ID;
   style.textContent = css;
-  (document.head || document.documentElement).appendChild(style);
+  appendToDocument(style);
 }
 
 // Eye-care filter, colors from the "绿黄黑护眼模式" userscript
@@ -2197,7 +2309,16 @@ export function applyEyeCare(): void {
     el.id = EYE_CARE_OVERLAY_ID;
     el.style.cssText =
       'position:fixed;top:0;left:0;right:0;bottom:0;pointer-events:none;z-index:2147482900;';
-    (document.documentElement || document.body).appendChild(el);
+  }
+  // Same <head> trap as #omx-top: a fixed overlay inside <head>
+  // never renders. Keep it in <body>, deferring until body
+  // exists (whenDocumentRoot alone fires on <html>, pre-body).
+  if (el.parentElement !== document.body) {
+    if (!document.body) {
+      document.addEventListener('DOMContentLoaded', () => applyEyeCare(), { once: true });
+      return;
+    }
+    document.body.appendChild(el);
   }
   const mode: EyeCareMode = EYE_CARE_COLORS[s.mode] ? s.mode : 'green';
   el.style.backgroundColor = EYE_CARE_COLORS[mode];
@@ -2218,6 +2339,10 @@ const CUSTOM_CSS_ID = 'omx-custom-css';
 
 /** 观感：圆角、密度、边框、强调色、头像形状，以及自定义 CSS。 */
 export function applyAppearance(a: AppearanceSettings): void {
+  if (!document.documentElement) {
+    whenDocumentRoot('applyAppearance', () => applyAppearance(a));
+    return;
+  }
   const old = document.getElementById(APPEARANCE_STYLE_ID);
   if (old) old.remove();
   if (!getSettings().enabled) {
@@ -2244,7 +2369,7 @@ export function applyAppearance(a: AppearanceSettings): void {
   const style = document.createElement('style');
   style.id = APPEARANCE_STYLE_ID;
   style.textContent = css;
-  (document.head || document.documentElement).appendChild(style);
+  appendToDocument(style);
 
   const custom = document.getElementById(CUSTOM_CSS_ID);
   if (custom) custom.remove();
@@ -2252,6 +2377,6 @@ export function applyAppearance(a: AppearanceSettings): void {
     const s = document.createElement('style');
     s.id = CUSTOM_CSS_ID;
     s.textContent = a.customCss;
-    (document.head || document.documentElement).appendChild(s);
+    appendToDocument(s);
   }
 }

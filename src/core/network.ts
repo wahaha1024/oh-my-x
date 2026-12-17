@@ -258,32 +258,69 @@ export function matchesCustomBlock(text: string, handle: string): boolean {
   return false;
 }
 
-/** Recursively walk an X GraphQL payload and collect tweet result objects. */
-function walkTweets(node: unknown, out: unknown[], promotedCtx = false): void {
+/**
+ * Recursively walk an X GraphQL payload and collect tweet result
+ * objects. Collection used to stop at the outer Tweet, so the
+ * original inside a retweet (legacy.retweeted_status_result) and
+ * the quoted post (quoted_status_result) were never harvested:
+ * their text/media escaped adult-spam/custom-word network
+ * filtering and post recording, and only the outer "RT @…"
+ * truncation was judged. Both inners are now collected too.
+ * Promoted context: a promoted retweet's original IS the ad
+ * content, so it inherits ctx; a quoted post inside a promoted
+ * (or any) outer post is not itself an ad, so it is walked with
+ * promotedCtx=false and only its own promoted markers count.
+ * `seen` (object identity) bounds the walk: the same result
+ * object referenced from several entries is collected once, and
+ * a cyclic/self-quoting object graph cannot loop forever.
+ */
+export function walkTweets(
+  node: unknown,
+  out: unknown[],
+  promotedCtx = false,
+  seen: Set<object> = new Set(),
+): void {
   if (!node || typeof node !== 'object') return;
+  if (seen.has(node)) return;
+  seen.add(node);
   if (Array.isArray(node)) {
-    for (const item of node) walkTweets(item, out, promotedCtx);
+    for (const item of node) walkTweets(item, out, promotedCtx, seen);
     return;
   }
   const obj = node as Record<string, unknown>;
   // Entry/wrapper-level promoted markers (entryId promoted-…,
-  // promotedMetadata) apply to the tweet inside; quoted inners
-  // don't inherit because collection stops at the outer tweet.
+  // promotedMetadata) apply to the tweet inside.
   const ctx =
     promotedCtx ||
     (typeof obj.entryId === 'string' && /^promoted/i.test(obj.entryId)) ||
     Boolean(obj.promotedMetadata || obj.promoted_metadata);
   if (obj.__typename === 'Tweet' && (obj.legacy || obj.rest_id)) {
     out.push(ctx && !isPromoted(obj) ? { ...obj, promotedMetadata: true } : obj);
+    const legacy = (obj.legacy ?? {}) as Record<string, unknown>;
+    const resultOf = (v: unknown): unknown =>
+      v && typeof v === 'object' ? (v as { result?: unknown }).result : undefined;
+    // Retweet original inherits the promoted context (see above);
+    // quoted post never does. Either may be a
+    // TweetWithVisibilityResults wrapper — walkTweets unwraps it
+    // by recursing through its values.
+    walkTweets(resultOf(legacy.retweeted_status_result), out, ctx, seen);
+    walkTweets(resultOf(obj.quoted_status_result), out, false, seen);
+    walkTweets(resultOf(legacy.quoted_status_result), out, false, seen);
     return;
   }
-  for (const value of Object.values(obj)) walkTweets(value, out, ctx);
+  for (const value of Object.values(obj)) walkTweets(value, out, ctx, seen);
 }
 
-function harvestPayload(payload: unknown): void {
+export function harvestPayload(payload: unknown): void {
   if (!getSettings().enabled) return;
   const results: unknown[] = [];
   walkTweets(payload, results);
+  // The same tweet id can arrive several times in one payload
+  // (timeline entry + quoted/retweeted inner + conversation
+  // module). Emit it once per payload, with promoted/spam flags
+  // OR-merged so a promoted occurrence is never masked by an
+  // earlier organic one (or vice versa for recording).
+  const byId = new Map<string, HarvestedTweet>();
   for (const result of results) {
     const id = String(
       (result as { rest_id?: string; legacy?: { id_str?: string } }).rest_id ||
@@ -308,6 +345,18 @@ function harvestPayload(payload: unknown): void {
       spamReason,
       raw: result,
     };
+    const prior = byId.get(id);
+    if (prior) {
+      prior.isPromoted = prior.isPromoted || tweet.isPromoted;
+      if (!prior.isAdultSpam && tweet.isAdultSpam) {
+        prior.isAdultSpam = true;
+        prior.spamReason = tweet.spamReason;
+      }
+      continue;
+    }
+    byId.set(id, tweet);
+  }
+  for (const tweet of byId.values()) {
     for (const sink of sinks) {
       try {
         sink(tweet);
@@ -686,14 +735,26 @@ export function installNetworkHooks(): void {
  * object we were given" — the panel payload counter shows whether
  * data actually flows.
  */
-function installDirectHooks(channel: string): boolean {
+export function installDirectHooks(channel: string): boolean {
   try {
     const win = pageWindow() as Window & typeof globalThis & { __omxHooked?: boolean };
     if (win.__omxHooked) return true;
     const originalFetch = win.fetch;
     win.fetch = function patchedFetch(this: unknown, ...args: Parameters<typeof fetch>) {
       const input = args[0];
-      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      // Duck-type, never `instanceof Request`: the Request object
+      // was constructed in the page world, so it is not an
+      // instance of the sandbox's Request and the old check fell
+      // through to String(input) === '[object Request]', which
+      // shouldInspect always rejected — every fetch(Request)
+      // GraphQL call escaped harvesting on this fallback path.
+      // URL inputs stringify correctly and have no .url.
+      const url =
+        typeof input === 'string'
+          ? input
+          : input && typeof (input as { url?: unknown }).url === 'string'
+            ? (input as { url: string }).url
+            : String(input);
       const promise = originalFetch.apply(this, args);
       if (shouldInspect(url)) {
         promise

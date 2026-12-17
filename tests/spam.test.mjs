@@ -134,6 +134,7 @@ function makeFilterDom(bodyHtml) {
   const store = new Map([
     ['ohmyx.settings.v1', { customJs: { enabled: true }, filter: { ads: true } }],
   ]);
+  window.__gmStore = store;
   window.GM_getValue = (key, fallback) => (store.has(key) ? store.get(key) : fallback);
   window.GM_setValue = (key, value) => store.set(key, value);
   window.GM_addStyle = (css) => {
@@ -155,6 +156,37 @@ function makeFilterDom(bodyHtml) {
   window.indexedDB = indexedDB;
   return dom;
 }
+
+
+// __omx is read-only; flip settings via the cross-tab sync route
+// (see dom.test.mjs applyExternalSettings).
+const externalSettingsByWindow = new WeakMap();
+function deepMergeSettings(base, patch) {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    out[k] =
+      v && typeof v === 'object' && !Array.isArray(v) &&
+      out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])
+        ? deepMergeSettings(out[k], v)
+        : v;
+  }
+  return out;
+}
+function applyExternalSettings(window, patch) {
+  const prev =
+    externalSettingsByWindow.get(window) ??
+    structuredClone(window.__gmStore.get('ohmyx.settings.v1') ?? {});
+  const next = deepMergeSettings(prev, patch);
+  externalSettingsByWindow.set(window, next);
+  window.__gmStore.set('ohmyx.settings.v1', structuredClone(next));
+  const ev = new window.Event('storage');
+  Object.assign(ev, { key: 'ohmyx.settings.v1', newValue: JSON.stringify(next) });
+  window.dispatchEvent(ev);
+  return next;
+}
+const patchSectionVia = (window, section, patch) =>
+  applyExternalSettings(window, { [section]: patch });
+const updateSettingsVia = (window, patch) => applyExternalSettings(window, patch);
 
 const postHtml = (id, body, { ad = false, extra = '' } = {}) => `
   <div role="article"><article role="none">
@@ -257,7 +289,7 @@ test('filter stash: unhide clone watch reinserts until React takeover', async ()
     'cell8031',
   );
   await waitFor(() => window.__omx, 'debug handle ready');
-  window.__omx.patchSection('filter', { ads: false });
+  patchSectionVia(window, 'filter', { ads: false });
   await waitFor(
     () => cell.querySelector('[data-omx-clone]') && !cell.classList.contains('omx-cell-hidden'),
     'filter off unhides via clone',
@@ -287,7 +319,7 @@ test('filter stash: master off unhide clone is watched too', async () => {
     'cell8041',
   );
   await waitFor(() => window.__omx, 'debug handle ready');
-  window.__omx.updateSettings({ enabled: false });
+  updateSettingsVia(window, { enabled: false });
   await waitFor(
     () => cell.querySelector('[data-omx-clone]') && !cell.classList.contains('omx-cell-hidden'),
     'master off unhides via clone',

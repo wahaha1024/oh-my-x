@@ -1,18 +1,32 @@
-import { exportSettings, getSettings, importSettings, onSettingsChange, patchSection, updateSettings } from '../core/config';
+import { getSettings, onSettingsChange } from '../core/config';
+import type { Settings } from '../core/types';
 import { t } from '../core/i18n';
 import { applyLayout, applyReading } from '../core/styles';
 import { toast } from '../ui/overlay';
 
+/**
+ * Page-visible handle: READ-ONLY by design. It used to carry
+ * updateSettings/patchSection/importSettings, and because the
+ * handle lives on unsafeWindow, ANY page script (X itself, an
+ * injected ad/extension script) could call
+ * __omx.updateSettings({customJs:{enabled:true,code:'…'}})
+ * while custom JS was enabled and persist arbitrary code for
+ * the next load. A capability handed to page-world snippet code
+ * cannot be kept from the page — the snippet runs in the page's
+ * own world, where script text, event names and dispatched
+ * events are all observable — so write methods are gone
+ * entirely rather than gated. Snippets that need a settings
+ * change must ask the user to flip it in the settings UI.
+ * getSettings returns a deep copy with the custom-JS code/URL
+ * redacted (the page has no business reading the user's
+ * snippet source); applyLayout/applyReading only re-apply the
+ * CURRENT settings, so they cannot persist or alter anything.
+ */
 export interface OmxDebugHandle {
   version: string;
-  getSettings: typeof getSettings;
-  updateSettings: typeof updateSettings;
-  patchSection: typeof patchSection;
-  importSettings: typeof importSettings;
-  exportSettings: typeof exportSettings;
+  getSettings: () => Settings;
   applyLayout: () => void;
   applyReading: () => void;
-  toast: typeof toast;
 }
 
 type OmxWindow = Window & typeof globalThis & { __omx?: OmxDebugHandle };
@@ -23,9 +37,11 @@ function pageWindow(): OmxWindow {
 
 // Custom JS: user-supplied code (inline, and/or a remote file) that
 // runs after the script's own setup, for debugging and personal
-// tweaks. It runs in the userscript sandbox with access to the page
-// DOM and a small debug handle window.__omx (version, settings, and
-// the layout/reading appliers). Errors are caught and shown as a
+// tweaks. It runs in the page world with access to the page DOM
+// and a small read-only handle window.__omx (version, redacted
+// settings copy, and the layout/reading appliers — see
+// OmxDebugHandle for why there are no write methods). Errors are
+// caught and shown as a
 // toast so a bad snippet can't break the rest of the script. Only run
 // code from sources you trust: it executes with the script's full
 // page access. The remote URL is fetched with GM_xmlhttpRequest, so
@@ -64,18 +80,17 @@ let handleInstallBlocked = false;
 
 function makeDebugHandle(): OmxDebugHandle {
   if (!debugHandle) {
-    // Frozen handle; getSettings hands out a copy, not the live
-    // cache object.
+    // Frozen handle; getSettings hands out a redacted copy, not
+    // the live cache object and not the snippet source/URL.
     debugHandle = Object.freeze({
       version: (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '0.1.0',
-      getSettings: () => JSON.parse(JSON.stringify(getSettings())) as ReturnType<typeof getSettings>,
-      updateSettings,
-      patchSection,
-      importSettings,
-      exportSettings,
+      getSettings: () => {
+        const copy = JSON.parse(JSON.stringify(getSettings())) as Settings;
+        copy.customJs = { ...copy.customJs, url: '', code: '' };
+        return copy;
+      },
       applyLayout: () => applyLayout(getSettings().layout),
       applyReading: () => applyReading(getSettings().reading, getSettings().layout),
-      toast,
     });
   }
   return debugHandle;
@@ -151,16 +166,34 @@ function runCustomJsCode(code: string, source: string): Promise<CustomJsResult> 
   return new Promise((resolve) => {
     const w = pageWindow();
     const targets = w === window ? [window] : [window, w];
+    // Per-run random result-event name: the old fixed
+    // 'omx-customjs-result' let any page script forge a success
+    // (or an error) result, or observe run outcomes, with a
+    // one-line dispatchEvent. A page script that pre-installs a
+    // MutationObserver can still read the injected script text
+    // and learn the name — unavoidable for page-world code, and
+    // why the handle above carries no write capability — but
+    // trivial forgery/observation is closed.
+    const eventName =
+      'omx-customjs-result-' +
+      Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) =>
+        b.toString(16).padStart(2, '0'),
+      ).join('');
     const onResult = (e: Event): void => {
       clearTimeout(timer);
-      targets.forEach((t) => t.removeEventListener('omx-customjs-result', onResult));
-      resolve((e as CustomEvent).detail || { ok: false, error: '未知错误' });
+      targets.forEach((t) => t.removeEventListener(eventName, onResult));
+      const detail = (e as CustomEvent).detail as CustomJsResult | undefined;
+      resolve(
+        detail && typeof detail.ok === 'boolean'
+          ? detail
+          : { ok: false, error: '未知错误' },
+      );
     };
     const timer = setTimeout(() => {
-      targets.forEach((t) => t.removeEventListener('omx-customjs-result', onResult));
+      targets.forEach((t) => t.removeEventListener(eventName, onResult));
       resolve({ ok: false, error: '未收到执行结果（可能被页面 CSP 拦截）' });
     }, 5000);
-    targets.forEach((t) => t.addEventListener('omx-customjs-result', onResult));
+    targets.forEach((t) => t.addEventListener(eventName, onResult));
     try {
       const script = document.createElement('script');
       const nonceEl = document.querySelector('script[nonce]') as HTMLScriptElement | null;
@@ -171,14 +204,18 @@ function runCustomJsCode(code: string, source: string): Promise<CustomJsResult> 
       }
       const safe = String(code).replace(/<\/script/gi, '<\\/script');
       script.textContent =
-        ";(function(omx,document,window){try{\n" +
+        ';(function(omx,document,window){try{\n' +
         safe +
-        "\n}catch(e){window.dispatchEvent(new CustomEvent('omx-customjs-result',{detail:{ok:false,error:String((e&&e.message)||e)}}));return;}window.dispatchEvent(new CustomEvent('omx-customjs-result',{detail:{ok:true}}));})(window.__omx,document,window);";
+        '\n}catch(e){window.dispatchEvent(new CustomEvent(' +
+        JSON.stringify(eventName) +
+        ",{detail:{ok:false,error:String((e&&e.message)||e)}}));return;}window.dispatchEvent(new CustomEvent(" +
+        JSON.stringify(eventName) +
+        ',{detail:{ok:true}}));})(window.__omx,document,window);';
       (document.head || document.documentElement).appendChild(script);
       script.remove();
     } catch (err) {
       clearTimeout(timer);
-      targets.forEach((t) => t.removeEventListener('omx-customjs-result', onResult));
+      targets.forEach((t) => t.removeEventListener(eventName, onResult));
       console.error('[Oh My X] custom JS failed (' + source + ')', err);
       resolve({ ok: false, error: String((err as Error)?.message || err) });
     }
@@ -278,10 +315,11 @@ export async function runCustomJs(force = false): Promise<CustomJsResult> {
 }
 
 export function startCustomJs(): void {
-  // v0.9.32: window.__omx carries full settings read/write, so it
-  // is exposed only while custom JS is enabled (runCustomJs also
-  // exposes for a manual "Run now"). Previously it was hung on the
-  // page unconditionally, readable/callable by X itself. The
+  // window.__omx is read-only (see OmxDebugHandle), but it is
+  // still exposed only while custom JS is enabled (runCustomJs
+  // also exposes for a manual "Run now"): the settings copy,
+  // even redacted, is not X's business while the feature is off.
+  // The
   // master switch gates both exposure and execution: master off
   // retracts the handle and runCustomJs() below skips.
   if (masterEnabled() && getSettings().customJs.enabled) exposeDebugHandle();

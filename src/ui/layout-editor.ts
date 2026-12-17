@@ -371,6 +371,11 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
   const GAP_DRAG_STEP = 5;
   const GAP_DRAG_FINE_STEP = 1;
   const applyDragDelta = (which: 1 | 2, dx: number, fine: boolean): void => {
+    // dx is the total offset from drag start, so every lane is
+    // computed from the orig* snapshot taken in startDrag /
+    // keyAdjust — never from drag.left/center/right/gap, which
+    // the previous move already mutated (that re-applied the
+    // whole offset per move: cumulative runaway).
     const s = getSettings().layout;
     const showRight = !s.hideSidebar;
     const step = fine ? DRAG_FINE_STEP : DRAG_STEP;
@@ -392,10 +397,10 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
         // Center fill: dragging the left divider only resizes the left
         // column; the center adapts to the remaining viewport width.
         const newLeft = sideValue(
-          snap(drag!.left + dx, step),
+          snap(drag!.origLeft + dx, step),
           minLeftPct(),
-          Math.max(0, 100 - drag!.right - 10),
-          Math.min(40, 100 - centerFloor - drag!.right),
+          Math.max(0, 100 - drag!.origRight - 10),
+          Math.min(40, 100 - centerFloor - drag!.origRight),
         );
         drag!.left = Math.round(newLeft * 10) / 10;
         scheduleSave({ leftPct: drag!.left });
@@ -407,9 +412,9 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
         });
         return;
       }
-      const pair = drag!.left + drag!.center;
+      const pair = drag!.origLeft + drag!.origCenter;
       const newLeft = sideValue(
-        snap(drag!.left + dx, step),
+        snap(drag!.origLeft + dx, step),
         minLeftPct(),
         Math.max(0, pair - 10),
         Math.min(40, pair - centerFloor),
@@ -423,10 +428,10 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
         // Center fill: dragging the right divider only resizes the
         // right column; the center adapts.
         const newRight = sideValue(
-          snap(drag!.right - dx, step),
+          snap(drag!.origRight - dx, step),
           minRightPct(),
-          Math.max(0, 100 - drag!.left - 10),
-          Math.min(40, 100 - centerFloor - drag!.left),
+          Math.max(0, 100 - drag!.origLeft - 10),
+          Math.min(40, 100 - centerFloor - drag!.origLeft),
         );
         drag!.right = Math.round(newRight * 10) / 10;
         scheduleSave({ rightPct: drag!.right });
@@ -438,9 +443,9 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
         });
         return;
       }
-      const pair = drag!.center + drag!.right;
+      const pair = drag!.origCenter + drag!.origRight;
       const newRight = sideValue(
-        snap(drag!.right - dx, step),
+        snap(drag!.origRight - dx, step),
         minRightPct(),
         Math.max(0, pair - 10),
         Math.min(40, pair - centerFloor),
@@ -455,7 +460,7 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       // Moving right by dx shrinks the gap by dx.
       const dxPx = (dx / 100) * window.innerWidth;
       const gapStep = fine ? GAP_DRAG_FINE_STEP : GAP_DRAG_STEP;
-      drag!.gap = Math.round(clamp(snap(drag!.gap - dxPx, gapStep), 0, MAX_RIGHT_GAP));
+      drag!.gap = Math.round(clamp(snap(drag!.origGap - dxPx, gapStep), 0, MAX_RIGHT_GAP));
       scheduleSave({ rightGap: drag!.gap });
       render({ left: drag!.left, center: drag!.center, right: drag!.right, gap: drag!.gap });
     }
@@ -475,11 +480,36 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       applyDragDelta(drag.which, dx, lastMove.shiftKey);
     });
   });
-  stage.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || !drag) return;
+  // Escape during a drag cancels the drag ONLY — it must not
+  // also close the panel. The old stage-level bubble handler
+  // neither stopped propagation (the panel's document handler
+  // closed the panel too) nor fired at all when focus was
+  // outside the stage (mouse drag with focus on a panel button).
+  // Capture on document runs before both, and stopPropagation
+  // keeps the key from every later handler. When not dragging,
+  // Escape passes through untouched (panel close, field revert).
+  const onEscapeCapture = (event: KeyboardEvent): void => {
+    if (!wrap.isConnected && !drag) {
+      // Editor unmounted without dispose (body wiped by other
+      // code): drop the listener instead of leaking it.
+      document.removeEventListener('keydown', onEscapeCapture, true);
+      return;
+    }
+    if (event.key !== 'Escape' || !drag || event.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
     // Cancel: restore the ratios from drag start.
     const start = drag;
     drag = null;
+    lastMove = null;
+    if (moveRaf) {
+      cancelAnimationFrame(moveRaf);
+      moveRaf = 0;
+    }
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
     d1.classList.remove('is-dragging');
     d2.classList.remove('is-dragging');
     pending = null;
@@ -490,7 +520,8 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
       rightGap: start.origGap,
     });
     render();
-  });
+  };
+  document.addEventListener('keydown', onEscapeCapture, true);
 
   // Keyboard: focus a divider, ArrowLeft/Right moves it ±1%.
   // Double-click resets all three columns to default.
@@ -546,6 +577,24 @@ export function createLayoutEditor(onChange?: (layout: LayoutSettings) => void):
     }
     if (!drag) render();
   });
+
+  // The overlay calls omxDispose when the panel body is unmounted
+  // (close / tab switch), so the settings listener and the
+  // document Escape capture do not outlive the editor and retain
+  // its detached DOM. The isConnected self-checks above remain
+  // as backstops for removals that bypass the overlay.
+  let disposed = false;
+  (wrap as HTMLElement & { omxDispose?: () => void }).omxDispose = () => {
+    if (disposed) return;
+    disposed = true;
+    offEditor();
+    document.removeEventListener('keydown', onEscapeCapture, true);
+    drag = null;
+    lastMove = null;
+    if (moveRaf) cancelAnimationFrame(moveRaf);
+    if (saveTimer) clearTimeout(saveTimer);
+    pending = null;
+  };
 
   requestAnimationFrame(() => render());
   return wrap;

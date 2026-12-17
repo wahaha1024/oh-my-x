@@ -207,6 +207,32 @@ function clearPendingTimer(): void {
   }
 }
 
+// The pending (250ms double-click) open's article/identity live at
+// module scope, not in startTweetPopup's closure, so navigation
+// teardown (popstate below, and the history wrapper in
+// lightbox.ts via closeTweetPopupOnNavigation) can cancel a
+// pending open even before the popup DOM was ever created.
+let pendingArticle: Element | null = null;
+let pendingIdentity: PostIdentity | null = null;
+
+function cancelPendingOpen(): void {
+  clearPendingTimer();
+  pendingArticle = null;
+  pendingIdentity = null;
+}
+
+/** Payload/DOM-supplied URLs (entity expanded_url, harvested
+ *  anchor href, media/avatar/poster URLs, card dataset) may
+ *  only reach href/src/window.open as http(s). A javascript:
+ *  or data:text/html value from a crafted payload or tampered
+ *  DOM attribute would otherwise execute on click in page
+ *  context. Returns the trimmed URL or null. */
+function safeHttpUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+}
+
 /** Canonical permalink rebuilt from the id — never the raw href,
  *  which may be a media view (/status/<id>/photo/1, …/video/1),
  *  carry tracking params, or point at twitter.com. Handle when
@@ -1271,6 +1297,13 @@ function ensureTweetPopup(): void {
       }
       const anchor = target.closest<HTMLAnchorElement>('a[href]');
       if (anchor) {
+        // Clone anchors come from X's DOM; a javascript:/data:
+        // href must not execute/navigate from inside the popup.
+        if (!safeHttpUrl(anchor.href)) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         event.stopPropagation();
         try {
           const host = new URL(anchor.href, location.href).hostname;
@@ -1302,11 +1335,12 @@ function ensureTweetPopup(): void {
           : articleCard
             ? card.dataset.omxArticleUrl
             : card.dataset.omxQuoteUrl;
-      if (!url) return;
+      const safeUrl = safeHttpUrl(url);
+      if (!safeUrl) return;
       event.preventDefault();
       event.stopPropagation();
       const link = document.createElement('a');
-      link.href = url;
+      link.href = safeUrl;
       link.target = '_blank';
       link.rel = 'noopener';
       document.body.appendChild(link);
@@ -1611,10 +1645,11 @@ function renderReply(reply: ReplyTweet): HTMLElement {
   link.href = `https://x.com/${reply.author}/status/${reply.id}`;
   link.target = '_blank';
   link.rel = 'noopener';
-  if (reply.avatarUrl) {
+  const avatarUrl = safeHttpUrl(reply.avatarUrl);
+  if (avatarUrl) {
     const avatar = document.createElement('img');
     avatar.className = 'omx-tp-comment-avatar';
-    avatar.src = reply.avatarUrl;
+    avatar.src = avatarUrl;
     avatar.alt = '';
     avatar.loading = 'lazy';
     link.appendChild(avatar);
@@ -2105,11 +2140,12 @@ function prepareCloneMedia(clone: Element): void {
       const posterUrl = video.getAttribute('poster') || video.poster;
       const frame = video.closest<HTMLElement>('.omx-media-frame, .omx-media-shell');
       const frameHasRatio = !!frame?.style.getPropertyValue('--omx-frame-ratio-num');
-      if (posterUrl && !frameHasRatio) {
+      const safePosterUrl = safeHttpUrl(posterUrl);
+      if (safePosterUrl && !frameHasRatio) {
         const posterImg = new Image();
         posterImg.onload = () =>
           tagCloneMediaSize(clone, video, posterImg.naturalWidth, posterImg.naturalHeight);
-        posterImg.src = posterUrl;
+        posterImg.src = safePosterUrl;
       }
     }
     video.addEventListener(
@@ -2185,7 +2221,8 @@ function prepareCloneMedia(clone: Element): void {
             ? currentCtx.quotedPermalink
             : quoteCard?.dataset.omxQuoteUrl ||
               quoteCard?.dataset.omxArticleUrl;
-        if (url) window.open(url, '_blank', 'noopener');
+        const safeUrl = safeHttpUrl(url);
+        if (safeUrl) window.open(safeUrl, '_blank', 'noopener');
         return;
       }
       if (video.paused) playCloneVideo(video);
@@ -2365,7 +2402,12 @@ function makeTextAnchor(
 ): HTMLAnchorElement {
   const a = document.createElement('a');
   const harvested = chrome.anchorByText.get(display.trim());
-  a.href = harvested?.href || href;
+  // Entity expanded_url / harvested href are payload/DOM data:
+  // only http(s) becomes a live link; anything else renders as
+  // inert text (no href attribute) instead of a clickable
+  // javascript:/data: URL.
+  const safeHref = safeHttpUrl(harvested?.href) || safeHttpUrl(href);
+  if (safeHref) a.href = safeHref;
   a.className = harvested?.className || chrome.anchorClassByKind[kind] || '';
   a.target = '_blank';
   a.rel = 'noopener';
@@ -2598,7 +2640,8 @@ function applyMediaToVideos(
   if (videos.length === 0) return;
   const videoMedia = focalMedia.filter((m) => m.type !== 'photo' && m.url);
   const assign = (video: HTMLVideoElement, media: FocalMedia): void => {
-    if (media.url && video.src !== media.url) video.src = media.url;
+    const mediaUrl = safeHttpUrl(media.url);
+    if (mediaUrl && video.src !== mediaUrl) video.src = mediaUrl;
     applyVideoKind(
       video,
       media.type === 'animated_gif' ? 'animated_gif' : 'video',
@@ -2606,9 +2649,10 @@ function applyMediaToVideos(
   };
   if (videoMedia.length === 0) {
     // Legacy single-URL payload: only unambiguous with one video.
-    if (focalVideoUrl && videos.length === 1) {
+    const safeFocalVideoUrl = safeHttpUrl(focalVideoUrl);
+    if (safeFocalVideoUrl && videos.length === 1) {
       const video = videos[0];
-      if (!video.src) video.src = focalVideoUrl;
+      if (!video.src) video.src = safeFocalVideoUrl;
       applyVideoKind(
         video,
         isGifVideo(video) ? 'animated_gif' : 'video',
@@ -3099,7 +3143,8 @@ function forwardMenuControl(
     closeTweetPopup(false);
     return true;
   }
-  window.open(fallbackUrl, '_blank', 'noopener');
+  const safeFallbackUrl = safeHttpUrl(fallbackUrl);
+  if (safeFallbackUrl) window.open(safeFallbackUrl, '_blank', 'noopener');
   if (tpOverlay && !tpOverlay.hidden) lockBackgroundScroll();
   return false;
 }
@@ -3724,7 +3769,7 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
   // data-omx-quote-url) lands after wiring. The stale closure
   // opened the OUTER post from quote controls with no original
   // counterpart (audit 0.9.41 #5).
-  const statusUrlNow = (): string => {
+  const statusUrlNowUnchecked = (): string => {
     if (!scope.isQuote) return ctx.statusUrl;
     const markedEl =
       cloneRoot.hasAttribute('data-omx-quote-url') ||
@@ -3752,6 +3797,10 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
     }
     return ctx.quotedPermalink || marked || scope.statusUrl || ctx.statusUrl;
   };
+  // Marked card URLs are DOM dataset values; never hand a
+  // non-http(s) one to window.open (see safeHttpUrl).
+  const statusUrlNow = (): string =>
+    safeHttpUrl(statusUrlNowUnchecked()) || ctx.statusUrl;
   const originalRoot = (): Element | null =>
     originalAlive(ctx) &&
     scope.originalRoot &&
@@ -3869,7 +3918,8 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
       event.stopPropagation();
       const spaceLink = el.closest<HTMLAnchorElement>('a[href*="/i/spaces/"]');
       if (kind === 'space' && spaceLink?.href) {
-        window.open(spaceLink.href, '_blank', 'noopener');
+        const safeSpaceUrl = safeHttpUrl(spaceLink.href);
+        if (safeSpaceUrl) window.open(safeSpaceUrl, '_blank', 'noopener');
         return;
       }
       const origRoot = originalRoot();
@@ -4517,6 +4567,24 @@ function closeTweetPopup(restoreFocus = true): void {
   }
 }
 
+/**
+ * SPA navigation teardown, shared by popstate (below) and the
+ * pushState/replaceState wrapper in lightbox.ts: cancel any
+ * pending open (250ms double-click / 120ms show-more — including
+ * a first click whose popup DOM does not exist yet, so there is
+ * no close button to click) and close an open popup without
+ * restoring focus (the route change owns focus now). No-op when
+ * nothing is open or pending, so ordinary navigation is
+ * untouched.
+ */
+export function closeTweetPopupOnNavigation(): void {
+  if (pendingTimer === null && (!tpOverlay || tpOverlay.hidden)) {
+    return;
+  }
+  cancelPendingOpen();
+  closeTweetPopup(false);
+}
+
 let popupPopstateInstalled = false;
 
 export function startTweetPopup(): void {
@@ -4530,13 +4598,6 @@ export function startTweetPopup(): void {
   // selection made on mousedown is left untouched. Synthetic /
   // keyboard clicks (detail=0) cannot be half of a double-click
   // and open immediately.
-  let pendingArticle: Element | null = null;
-  let pendingIdentity: PostIdentity | null = null;
-  const cancelPendingOpen = (): void => {
-    clearPendingTimer();
-    pendingArticle = null;
-    pendingIdentity = null;
-  };
   // Master switch (or popup switch) turned off while the popup is
   // open: close it and drop any pending open, instead of leaving
   // script UI floating over a disabled script (same rule as the
@@ -4555,13 +4616,7 @@ export function startTweetPopup(): void {
   // is not restored: the route change owns focus now.
   if (!popupPopstateInstalled) {
     popupPopstateInstalled = true;
-    window.addEventListener('popstate', () => {
-      if (pendingTimer === null && (!tpOverlay || tpOverlay.hidden)) {
-        return;
-      }
-      cancelPendingOpen();
-      closeTweetPopup(false);
-    });
+    window.addEventListener('popstate', closeTweetPopupOnNavigation);
   }
   document.addEventListener(
     'dblclick',

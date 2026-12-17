@@ -1,7 +1,7 @@
 import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
 import { formatRelativeTime, isNativeInteractiveClick } from '../core/utils';
-import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselContainerOf, carouselDotAt, carouselDotsOf, handleOf, isPostImage, mediaScopeOf, isVideoTarget, quotedRegionsOf, scrollCarousel, scrollCarouselTo, tweetIdOf } from '../core/dom';
+import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselContainerOf, carouselDotAt, carouselDotsOf, handleOf, hasContentTextOutsidePlayer, isPostImage, mediaScopeOf, isVideoTarget, quotedRegionsOf, scrollCarousel, scrollCarouselTo, tweetIdOf } from '../core/dom';
 import {
   clearRepliesCache,
   fetchTweetReplies,
@@ -219,8 +219,66 @@ function canonicalStatusUrl(id: string, handle?: string | null): string {
     : `https://x.com/i/status/${id}`;
 }
 
+/**
+ * Own status id + canonical URL, with a DOM-link fallback.
+ * tweetIdOf (statusLinkOf) can return '' while a usable
+ * /status/<id> link sits in the DOM — e.g. the only permalink
+ * is inside a wrapper scope attribution reads as quoted, or
+ * DOM drift moved it out of the header — and the footer
+ * "open original" then fell back to x.com/home (audit 0.9.43
+ * P2-4). Fallback scan: every status link outside the quoted
+ * regions, analytics excluded, scored like statusLinkOf
+ * (header/time/bare permalink win, media suffix and body-text
+ * embeds lose); a quoted post's permalink never qualifies.
+ */
+function statusIdentityOf(article: Element): { id: string; url: string } {
+  const id = tweetIdOf(article);
+  if (id) return { id, url: canonicalStatusUrl(id, handleOf(article)) };
+  const quoted = quotedRegionsOf(article);
+  // The post's own handle, from the header profile link / @text:
+  // a permalink by the same author inside a region scope
+  // attribution misread as quoted is still the post's own link
+  // (that misread is exactly why tweetIdOf came up empty). A
+  // different author's permalink in a quoted region never is.
+  const head = article.querySelector(':scope > article')?.firstElementChild
+    || article.firstElementChild;
+  const ownHandle = (
+    head?.querySelector<HTMLAnchorElement>('a[href^="/"]')
+      ?.getAttribute('href')
+      ?.match(/^\/([A-Za-z0-9_]{1,15})\/?(?:[?#].*)?$/)?.[1] ||
+    handleOf(article) ||
+    ''
+  ).toLowerCase();
+  let best: { id: string; handle: string; score: number } | null = null;
+  for (const link of article.querySelectorAll<HTMLAnchorElement>(
+    'a[href*="/status/"]',
+  )) {
+    const inQuoted = quoted.some((region) => region.contains(link));
+    const href = link.getAttribute('href') || link.href;
+    const match = href.match(
+      /\/([A-Za-z0-9_]+)\/status\/(\d+)(\/(?:photo|video)\/\d+)?(?:[/?#]|$)/,
+    );
+    if (!match || /\/analytics(?:\/|$|[?#])/.test(href)) continue;
+    if (inQuoted && match[1].toLowerCase() !== ownHandle) continue;
+    let score = inQuoted ? -1 : 0;
+    if (link.querySelector('time')) score += 2;
+    if (!match[3]) score += 1;
+    else score -= 3;
+    if (!link.querySelector('time') && link.closest(POST_TEXT_SELECTOR)) {
+      score -= 10;
+    }
+    if (!best || score > best.score) {
+      best = { id: match[2], handle: match[1], score };
+    }
+  }
+  if (best) {
+    return { id: best.id, url: canonicalStatusUrl(best.id, best.handle) };
+  }
+  return { id: '', url: canonicalStatusUrl('', handleOf(article)) };
+}
+
 function canonicalStatusUrlOf(article: Element): string {
-  return canonicalStatusUrl(tweetIdOf(article), handleOf(article));
+  return statusIdentityOf(article).url;
 }
 
 // Background scroll lock while the popup is open: wheel/touch at
@@ -298,17 +356,19 @@ function isAbovePopupSurface(target: EventTarget | null): boolean {
  *  the DOM at opacity 0 / pointer-events none / zero size /
  *  parked offscreen, and counting those blocked every popup
  *  open forever. A candidate must be actually visible and
- *  hit-testable — non-zero box (its own, or a child's for a
- *  display:contents-style wrapper) intersecting the viewport,
- *  opacity above zero on itself and its ancestors, and
- *  pointer-events not none on the whole subtree (a pe-none
- *  layer wrapper whose menu items re-enable pe still counts).
+ *  hit-testable — non-zero box intersecting the viewport,
+ *  opacity above zero on itself and its ancestors, and either
+ *  the candidate itself or a visible descendant actually
+ *  hit-testable (pointer-events not none). A pe-none layer
+ *  wrapper whose menu items re-enable pe still counts; a
+ *  display:contents / zero-size wrapper whose items are all
+ *  pe-none does not. aria-hidden is NOT invisibility: X marks
+ *  real, click-intercepting backdrops aria-hidden="true".
  *  getBoundingClientRect forces layout, so a just-mounted menu
  *  is measured at its real size, not a pre-layout zero. */
 function nativeOverlayVisible(el: Element): boolean {
   if ((el as HTMLElement).hidden) return false;
-  if (el.getAttribute('aria-hidden') === 'true') return false;
-  let pointerEventsNone = false;
+  let ownPointerEventsNone = false;
   try {
     for (let node: Element | null = el; node; node = node.parentElement) {
       const cs = getComputedStyle(node);
@@ -316,7 +376,7 @@ function nativeOverlayVisible(el: Element): boolean {
       const opacity = parseFloat(cs.opacity);
       if (Number.isFinite(opacity) && opacity <= 0.01) return false;
       if (node === el && cs.pointerEvents === 'none') {
-        pointerEventsNone = true;
+        ownPointerEventsNone = true;
       }
       if (node === document.body) break;
     }
@@ -341,49 +401,54 @@ function nativeOverlayVisible(el: Element): boolean {
       rect.left >= vw ||
       rect.top >= vh
     );
-  // Own box, or — for a wrapper with no box of its own — any
-  // sized descendant (capped; a real menu's items come first).
-  // At least one must intersect the viewport: a layer parked
-  // wholly offscreen is a dismissed leftover, not an overlay.
-  let sized = false;
-  let onscreen = false;
+  // The candidate itself hittable: sized, onscreen, pe not none.
   const ownRect = rectOf(el);
-  if (ownRect) {
-    sized = true;
-    onscreen = intersectsViewport(ownRect);
+  if (!ownPointerEventsNone && ownRect && intersectsViewport(ownRect)) {
+    return true;
   }
-  if (!onscreen) {
-    const descendants = el.querySelectorAll('*');
-    for (let i = 0; i < Math.min(descendants.length, 100); i++) {
-      const rect = rectOf(descendants[i]);
-      if (!rect) continue;
-      sized = true;
-      if (intersectsViewport(rect)) {
-        onscreen = true;
-        break;
-      }
-    }
-  }
-  if (!sized || !onscreen) return false;
-  if (pointerEventsNone) {
-    // Click-through shell: only an overlay if some descendant
-    // re-enables hit-testing (menu items inside a pe-none layer).
-    let hitTestable = false;
-    const descendants = el.querySelectorAll('*');
-    for (let i = 0; i < Math.min(descendants.length, 200); i++) {
-      try {
-        if (getComputedStyle(descendants[i]).pointerEvents !== 'none') {
-          hitTestable = true;
+  // Otherwise (pe-none shell, display:contents / zero-size /
+  // offscreen wrapper) only a visible, sized, onscreen,
+  // hit-testable descendant makes it a real overlay. Descendants
+  // are capped; a real menu's items come first.
+  const descendants = el.querySelectorAll('*');
+  for (let i = 0; i < Math.min(descendants.length, 200); i++) {
+    const desc = descendants[i];
+    if ((desc as HTMLElement).hidden) continue;
+    const rect = rectOf(desc);
+    if (!rect || !intersectsViewport(rect)) continue;
+    try {
+      if (getComputedStyle(desc).pointerEvents === 'none') continue;
+      // Intermediate ancestors can hide the descendant even when
+      // the candidate itself is shown (display/visibility/opacity
+      // only — pe-none ancestors do not block a re-enabled child).
+      let hiddenByAncestor = false;
+      for (
+        let node: Element | null = desc;
+        node && node !== el;
+        node = node.parentElement
+      ) {
+        if ((node as HTMLElement).hidden) {
+          hiddenByAncestor = true;
           break;
         }
-      } catch {
-        hitTestable = true;
-        break;
+        const cs = getComputedStyle(node);
+        if (cs.display === 'none' || cs.visibility === 'hidden') {
+          hiddenByAncestor = true;
+          break;
+        }
+        const opacity = parseFloat(cs.opacity);
+        if (Number.isFinite(opacity) && opacity <= 0.01) {
+          hiddenByAncestor = true;
+          break;
+        }
       }
+      if (!hiddenByAncestor) return true;
+    } catch {
+      /* style unavailable: sized + onscreen descendant counts */
+      return true;
     }
-    if (!hitTestable) return false;
   }
-  return true;
+  return false;
 }
 
 function nativeOverlayOpen(): boolean {
@@ -427,6 +492,139 @@ const POPUP_SCROLL_KEYS = new Set([
   'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight',
   'PageDown', 'PageUp', 'Home', 'End', ' ',
 ]);
+
+/** Videos the popup video shortcuts (Space/k/f/m) may control:
+ *  visible FOCAL-scope clone videos with a playable source only.
+ *  Quoted-scope videos are excluded (their keys stay native /
+ *  open-the-quote), as are hidden, zero-size, clipped-away
+ *  (off-slide carousel, below the popup body's fold) and
+ *  source-less videos — claiming Space for any of those ate the
+ *  key, did nothing, and blocked body scrolling (audit P2-3).
+ *  With no controllable video the caller must not preventDefault
+ *  Space: it falls through to popup-body scrolling.
+ *  Geometry-unknown fallback: when the popup body itself has no
+ *  layout box (jsdom), a style-visible sourced focal video still
+ *  counts, but only if no definitely-visible video exists — a
+ *  sized visible slide always beats a zero-size hidden one. */
+function controllablePopupVideos(): HTMLVideoElement[] {
+  if (!tpBody) return [];
+  const clone =
+    currentCtx?.clone && tpBody.contains(currentCtx.clone)
+      ? currentCtx.clone
+      : tpBody.querySelector(ARTICLE_SELECTOR);
+  if (!clone) return [];
+  const isFocal = scopeChecker(clone);
+  const rectOf = (node: Element): DOMRect | null => {
+    try {
+      return node.getBoundingClientRect();
+    } catch {
+      return null;
+    }
+  };
+  const bodyRect = rectOf(tpBody);
+  const bodySized = !!bodyRect && bodyRect.width > 0 && bodyRect.height > 0;
+  const definite: Array<{ video: HTMLVideoElement; area: number }> = [];
+  const unknown: HTMLVideoElement[] = [];
+  for (const video of clone.querySelectorAll<HTMLVideoElement>('video')) {
+    if (!isFocal(video)) continue;
+    const source =
+      video.currentSrc ||
+      video.src ||
+      video.querySelector('source[src]')?.getAttribute('src') ||
+      '';
+    if (!source.trim() || source.startsWith('blob:')) continue;
+    // Hidden by attribute or style on itself / an ancestor up to
+    // the popup body.
+    let styleHidden = false;
+    for (
+      let node: Element | null = video;
+      node;
+      node = node.parentElement
+    ) {
+      if ((node as HTMLElement).hidden) {
+        styleHidden = true;
+        break;
+      }
+      try {
+        const cs = getComputedStyle(node);
+        if (
+          cs.display === 'none' ||
+          cs.visibility === 'hidden' ||
+          cs.visibility === 'collapse'
+        ) {
+          styleHidden = true;
+          break;
+        }
+        const opacity = parseFloat(cs.opacity);
+        if (Number.isFinite(opacity) && opacity <= 0.01) {
+          styleHidden = true;
+          break;
+        }
+      } catch {
+        /* style unavailable: geometry below still decides */
+      }
+      if (node === tpBody) break;
+    }
+    if (styleHidden) continue;
+    const rect = rectOf(video);
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      // Zero-size in a laid-out popup is a hidden slide; with no
+      // layout at all it is merely unmeasured.
+      if (!bodySized) unknown.push(video);
+      continue;
+    }
+    // Visible area after clipping by the popup body (or viewport
+    // when the body is unmeasured) and any clipping ancestor
+    // (carousel track viewport, media frame, …).
+    let clip = bodySized
+      ? {
+          left: (bodyRect as DOMRect).left,
+          top: (bodyRect as DOMRect).top,
+          right: (bodyRect as DOMRect).right,
+          bottom: (bodyRect as DOMRect).bottom,
+        }
+      : {
+          left: 0,
+          top: 0,
+          right: window.innerWidth || rect.right,
+          bottom: window.innerHeight || rect.bottom,
+        };
+    for (
+      let node = video.parentElement;
+      node && node !== tpBody;
+      node = node.parentElement
+    ) {
+      try {
+        const cs = getComputedStyle(node);
+        if (!/(hidden|clip|auto|scroll)/.test(cs.overflowX + cs.overflowY)) {
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      const ancestorRect = rectOf(node);
+      if (!ancestorRect || ancestorRect.width <= 0 || ancestorRect.height <= 0) {
+        continue;
+      }
+      clip = {
+        left: Math.max(clip.left, ancestorRect.left),
+        top: Math.max(clip.top, ancestorRect.top),
+        right: Math.min(clip.right, ancestorRect.right),
+        bottom: Math.min(clip.bottom, ancestorRect.bottom),
+      };
+    }
+    const area =
+      Math.max(0, Math.min(rect.right, clip.right) - Math.max(rect.left, clip.left)) *
+      Math.max(0, Math.min(rect.bottom, clip.bottom) - Math.max(rect.top, clip.top));
+    if (area > 0) definite.push({ video, area });
+  }
+  if (definite.length > 0) {
+    // Most-visible first (the on-slide carousel video wins).
+    definite.sort((a, b) => b.area - a.area);
+    return definite.map((d) => d.video);
+  }
+  return unknown;
+}
 
 // Registered once at init (startTweetPopup), NOT lazily in
 // ensureTweetPopup: the first real click waits out the 250ms
@@ -485,14 +683,19 @@ function installPopupKeydown(): void {
         return;
       }
       if (event.key.length === 1 || POPUP_SCROLL_KEYS.has(event.key)) {
-        // Space on a popup video toggles playback on keydown
-        // (below); the native keyup activation must not toggle
-        // it straight back, and must not scroll the popup body.
+        // Space on a controllable focal video toggles playback
+        // on keydown (below); the native keyup activation must
+        // not toggle it straight back, and must not scroll the
+        // popup body. A quoted / hidden / source-less video is
+        // not shortcut-controlled, so its Space stays native.
+        const targetVideo =
+          event.key === ' ' && event.target instanceof Element
+            ? event.target.closest<HTMLVideoElement>('video')
+            : null;
         const videoSpace =
-          event.key === ' ' &&
-          event.target instanceof Element &&
-          !!tpBody?.contains(event.target) &&
-          !!event.target.closest('video');
+          !!targetVideo &&
+          !!tpBody?.contains(targetVideo) &&
+          controllablePopupVideos().includes(targetVideo);
         const nativeActivation =
           !videoSpace &&
           (event.key === ' ' || event.key === 'Enter') &&
@@ -516,10 +719,38 @@ function installPopupKeydown(): void {
       // Focus trap: keep Tab cycling inside the modal.
       const focusables = Array.from(
         tpModal.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), video[controls], [tabindex]',
+          // Same typing surfaces isTypingInPopup recognises:
+          // omitting input/contenteditable/textbox left them
+          // unreachable by Tab and broke the trap boundary
+          // when focus sat in one (audit 0.9.43 P3-1).
+          'a[href], button:not([disabled]), video[controls], ' +
+            'input:not([disabled]), textarea:not([disabled]), ' +
+            'select:not([disabled]), [contenteditable="true"], ' +
+            '[contenteditable=""], [role="textbox"], ' +
+            '[role="combobox"], [role="searchbox"], [tabindex]',
         ),
       ).filter((el) => {
-        if (el.tabIndex < 0 || el.hidden || el.closest('[hidden]')) return false;
+        // Explicit tabindex<0 opts out; a contenteditable /
+        // textbox surface without one is tabbable in browsers
+        // even where tabIndex reports -1 (jsdom).
+        const explicitTab = el.getAttribute('tabindex');
+        if (explicitTab !== null && parseInt(explicitTab, 10) < 0) return false;
+        if (
+          el.tabIndex < 0 &&
+          !el.matches(
+            '[contenteditable="true"], [contenteditable=""], ' +
+              '[role="textbox"], [role="combobox"], [role="searchbox"]',
+          )
+        ) {
+          return false;
+        }
+        if (el.hidden || el.closest('[hidden]')) return false;
+        if (
+          el instanceof HTMLInputElement &&
+          el.type === 'hidden'
+        ) {
+          return false;
+        }
         try {
           const cs = getComputedStyle(el);
           if (cs.display === 'none' || cs.visibility === 'hidden') return false;
@@ -559,11 +790,14 @@ function installPopupKeydown(): void {
     // play/pause toggle (X's native player shortcuts, which the
     // generic printable-key swallow / scroll-key handling below
     // used to eat — Space scrolled the popup body instead of
-    // pausing). Acts on the video under the target when there is
-    // one, else the playing / first playable clone video. A layer
-    // above the popup (settings/native dialog) keeps its keys;
-    // with no popup video, f/m/k fall through to the swallow and
-    // Space to body scrolling. Space on a focused button/link/
+    // pausing). Acts only on a visible focal-scope video with a
+    // source (controllablePopupVideos): the target video when it
+    // is one, else the playing / most-visible one. A quoted,
+    // hidden or source-less target video is never claimed and
+    // never redirects the key to another video. A layer above
+    // the popup (settings/native dialog) keeps its keys; with
+    // no controllable video, f/m/k fall through to the swallow
+    // and Space to body scrolling. Space on a focused button/link/
     // slider still activates that control — only a video target
     // or a non-interactive target toggles playback, and
     // Shift+Space keeps its scroll-up meaning.
@@ -585,20 +819,20 @@ function installPopupKeydown(): void {
       !isAbovePopupSurface(event.target) &&
       tpBody
     ) {
-      const videos = Array.from(
-        tpBody.querySelectorAll<HTMLVideoElement>('video'),
-      );
+      const videos = controllablePopupVideos();
       const targetVideo =
         event.target instanceof Element
           ? event.target.closest<HTMLVideoElement>('video')
           : null;
+      // A video target that is not controllable (quoted scope,
+      // hidden/zero-size, no source) keeps its native behaviour;
+      // do not retarget the key at the focal video.
       const video =
-        (targetVideo && tpBody.contains(targetVideo)
-          ? targetVideo
-          : null) ||
-        videos.find((v) => !v.paused && !v.ended) ||
-        videos.find((v) => v.src || v.querySelector('source[src]')) ||
-        videos[0];
+        targetVideo && tpBody.contains(targetVideo)
+          ? videos.includes(targetVideo)
+            ? targetVideo
+            : null
+          : videos.find((v) => !v.paused && !v.ended) || videos[0];
       if (video) {
         event.preventDefault();
         event.stopPropagation();
@@ -1093,11 +1327,14 @@ function openTweetPopup(article: Element): void {
   ensureTweetPopup();
   if (!tpOverlay || !tpBody || !tpTitle || !tpOpenBtn) return;
   clearPendingTimer();
-  const id = tweetIdOf(article);
   // Rebuilt from the id, not link.href: the chosen link can be a
   // /photo/1 or /video/1 media view, and the footer's "open
   // original" must land on the post, not the media viewer (P1).
-  const statusUrl = canonicalStatusUrl(id, handleOf(article));
+  // statusIdentityOf falls back to a DOM status link when
+  // tweetIdOf comes up empty, so the footer/card targets land
+  // on the post instead of x.com/home (audit 0.9.43 P2-4); the
+  // recovered id also drives comment loading.
+  const { id, url: statusUrl } = statusIdentityOf(article);
   const ctx: PopupCtx = {
     gen: ++openGen,
     article,
@@ -1231,6 +1468,17 @@ function attachComments(ctx: PopupCtx, body: HTMLElement): void {
     openLink.textContent = t('settings.popup.openOriginal');
     comments.append(retryBtn, openLink);
   };
+  // A successful (re)load clears every trace of a previous
+  // failure: the error note plus the retry / open-in-X residue
+  // (audit P3-3 — load-more retry success used to leave the
+  // error note up forever, and retrying via the load-more
+  // button itself left retry/open behind too).
+  const clearError = (): void => {
+    note.textContent = '';
+    note.remove();
+    comments.querySelector('.omx-tp-comments-retry')?.remove();
+    comments.querySelector('.omx-tp-comments-open')?.remove();
+  };
 
   if (!id) {
     showError(null);
@@ -1273,6 +1521,7 @@ function attachComments(ctx: PopupCtx, body: HTMLElement): void {
       .then((page) => {
         if (!isCurrent(ctx)) return;
         loading = false;
+        clearError();
         cursor = page.nextCursor;
         const added = renderPage(page.replies);
         loadMoreBtn.disabled = false;
@@ -1312,7 +1561,7 @@ function attachComments(ctx: PopupCtx, body: HTMLElement): void {
           updatePendingCardUrls(ctx.clone, page.quotedPermalink);
           applyFocalContent(ctx.clone, page.focalText, page.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities);
         }
-        note.remove();
+        clearError();
         cursor = page.nextCursor;
         if (page.replies.length === 0) {
           const empty = document.createElement('div');
@@ -1408,9 +1657,14 @@ function renderReply(reply: ReplyTweet): HTMLElement {
     const chrome = document.createElement('div');
     chrome.className = 'omx-tp-comment-translate';
     const from = document.createElement('span');
-    from.textContent = t('settings.popup.translatedFrom', {
-      lang: languageName(reply.sourceLanguage),
-    });
+    // source_language may be absent while the translation is
+    // real (audit P2-4): generic label instead of "翻译自 ".
+    const sourceName = languageName(reply.sourceLanguage);
+    from.textContent = sourceName
+      ? t('settings.popup.translatedFrom', { lang: sourceName })
+      : t('settings.popup.showTranslation') === 'Show translation'
+        ? 'Translated'
+        : '已翻译';
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.className = 'omx-tp-comment-translate-toggle';
@@ -1461,12 +1715,24 @@ function formatCount(n: number): string {
 // non-video layers may be made click-through. Anything wider is
 // post content and must stay clickable.
 function isMediaOnly(el: Element): boolean {
-  return (
-    !el.querySelector(POST_TEXT_SELECTOR) &&
-    !el.querySelector('.x-engagement-button') &&
-    !el.querySelector('a[href*="/status/"] time') &&
-    !el.querySelector('[role="radio"]')
-  );
+  if (
+    el.querySelector(POST_TEXT_SELECTOR) ||
+    el.querySelector('.x-engagement-button') ||
+    el.querySelector('a[href*="/status/"] time') ||
+    el.querySelector('[role="radio"]')
+  ) {
+    return false;
+  }
+  // Article/link cards hold title + excerpt beside the cover, in
+  // plain divs none of the selectors above match: syncing shell/
+  // ratio tags onto the card container aspect-squeezed it to the
+  // cover ratio and title/summary overflowed under the engagement
+  // bar (phaseAO). Any content text outside player chrome — a
+  // short title included, no length threshold (audit 0.9.43
+  // P1-1) — means this ancestor is content, not a media shell.
+  // Shared structural guard with mediaFrames (P2-2: new-DOM
+  // player chrome has no testid to key on).
+  return !hasContentTextOutsidePlayer(el);
 }
 
 // True when el holds a post photo / another video outside branch
@@ -4159,50 +4425,21 @@ function updatePendingCardUrls(clone: Element, quotedPermalink: string | null): 
 // quoted post (role="link" card, author/time chrome + media, no
 // body text) was treated as part of the outer post: unmarked
 // (click dead), its controls wired as outer controls, its media
-// claimed as focal (audit 0.9.41 #2). The legacy plain-block
-// shape (old DOM quote with no role="link" and no nested
-// article) remains as a fallback only when the core
-// determination finds nothing.
+// claimed as focal (audit 0.9.41 #2).
 function quotedRegionsForPopup(root: Element): Element[] {
-  const regions = quotedRegionsOf(root).filter(
+  // Core determination only (nested article / role="link" card /
+  // legacy plain-block quote with translation + community-note
+  // exclusions): the popup's old private legacy fallback marked
+  // a translated post's second text block as a quote card and
+  // disagreed with download/lightbox/mediaFrames scope
+  // (audit 0.9.43 P1-2 / P2-3).
+  return quotedRegionsOf(root).filter(
     (region) => region !== root && root.contains(region),
   );
-  if (regions.length > 0) return regions;
-  const legacy = legacyQuotedCard(root);
-  return legacy && legacy !== root ? [legacy] : [];
 }
 
 function findQuotedCard(clone: Element): Element | null {
   return quotedRegionsForPopup(clone)[0] ?? null;
-}
-
-// Legacy plain-block quote card: the highest block around the
-// second body-text element (the quoted text) that contains
-// neither the main text nor the action bar.
-function legacyQuotedCard(clone: Element): Element | null {
-  const texts = clone.querySelectorAll(POST_TEXT_SELECTOR);
-  const mainText = texts[0] ?? null;
-  const quotedText = texts.length > 1 ? texts[1] : null;
-  if (!quotedText) return null;
-  const roleLink = quotedText.closest('[role="link"]');
-  if (
-    roleLink &&
-    roleLink !== clone &&
-    clone.contains(roleLink) &&
-    !(mainText && roleLink.contains(mainText)) &&
-    !containsActionBar(roleLink)
-  ) {
-    return roleLink;
-  }
-  let card: Element | null = null;
-  let node = quotedText.parentElement;
-  while (node && node !== clone) {
-    if (mainText && node.contains(mainText)) break;
-    if (containsActionBar(node)) break;
-    card = node;
-    node = node.parentElement;
-  }
-  return card;
 }
 
 function markQuotedCard(clone: Element, mainId: string, statusUrl: string): void {

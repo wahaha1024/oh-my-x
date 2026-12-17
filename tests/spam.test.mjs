@@ -368,3 +368,257 @@ test('filter stash: unhide clears ancestor hiding marks after prune and reuse', 
   assert.ok(!li.textContent.includes('ANCESTOR AD BODY'), 'old post not restored');
   window.close();
 });
+
+// --- Audit 0.9.42 P2-3/P2-4/P3-1/P3-3 regressions (popup video
+// shortcuts, comment translation without source_language, native
+// overlay visibility, load-more error cleanup). Same bundle/jsdom
+// harness as the filter-stash tests above.
+
+const rectStub = (el, left, top, right, bottom) => {
+  el.getBoundingClientRect = () => ({
+    left, top, right, bottom,
+    width: right - left, height: bottom - top,
+    x: left, y: top, toJSON() { return {}; },
+  });
+};
+const detailResult = (id, author, text, extra = {}) => ({
+  rest_id: id,
+  core: { user_results: { result: { core: { screen_name: author, name: author } } } },
+  legacy: { full_text: text, in_reply_to_status_id_str: '111', ...extra },
+});
+const detailEntry = (result) => ({
+  entryId: `tweet-${result.rest_id}`,
+  content: { itemContent: { tweet_results: { result } } },
+});
+const detailPage = (entries) => ({
+  data: {
+    threaded_conversation_with_injections_v2: {
+      instructions: [{ type: 'TimelineAddEntries', entries }],
+    },
+  },
+});
+function mockTweetDetail(window, handler) {
+  window.document.cookie = 'ct0=test-token';
+  window.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/i/web/status/')) {
+      return { ok: false, status: 404, text: async () => '' };
+    }
+    if (u.includes('/graphql/')) {
+      const vars = JSON.parse(new URL(u).searchParams.get('variables') || '{}');
+      const payload = handler(vars);
+      return { ok: true, status: 200, json: async () => payload };
+    }
+    throw new Error('unexpected fetch ' + u);
+  };
+}
+async function openPopupDom(bodyHtml, handler) {
+  const dom = makeFilterDom(bodyHtml);
+  const { window } = dom;
+  mockTweetDetail(window, handler);
+  window.eval(await loadBundle());
+  const doc = window.document;
+  await wait(80);
+  click(window, doc.querySelector('main .text-body'));
+  await waitFor(
+    () => doc.querySelector('.omx-tweet-popup') &&
+      !doc.querySelector('.omx-tweet-popup').hidden,
+    'popup opens',
+  );
+  return { window, doc, popup: doc.querySelector('.omx-tweet-popup') };
+}
+const focalOnlyPage = () =>
+  detailPage([detailEntry(detailResult('111', 'alice', 'main text'))]);
+const popupPostHtml = (extra) => `<main>
+  <div role="article"><article role="none">
+    <div><a href="/alice"><span>Alice</span></a>
+    <a href="/alice/status/111"><time>1h</time></a></div>
+    <div dir="auto" class="text-body font-normal">main text</div>
+    ${extra}
+    <div role="group"><button class="x-engagement-button">like</button></div>
+  </article></div>
+</main>`;
+
+test('audit0942 P2-3: popup video keys target visible focal video only', async () => {
+  const { window, popup } = await openPopupDom(popupPostHtml(`
+    <div class="omx-media-frame"><video class="hidden-slide" style="display:none" src="https://video.twimg.com/hidden.mp4"></video></div>
+    <div class="omx-media-frame"><video class="focal-video" src="https://video.twimg.com/focal.mp4"></video></div>
+    <div role="link" class="quote-card">
+      <div><a href="/bob"><span>Bob</span></a>
+      <a href="/bob/status/222"><time>2h</time></a></div>
+      <div dir="auto" class="text-body font-normal">quoted text</div>
+      <div class="omx-media-frame"><video class="quote-video" src="https://video.twimg.com/quote.mp4"></video></div>
+    </div>`), focalOnlyPage);
+  await wait(150);
+  const body = popup.querySelector('.omx-tp-body');
+  const focal = popup.querySelector('.focal-video');
+  const quote = popup.querySelector('.quote-video');
+  const hiddenSlide = popup.querySelector('.hidden-slide');
+  rectStub(body, 0, 0, 800, 600);
+  rectStub(focal, 10, 10, 410, 310);
+  rectStub(quote, 10, 320, 410, 520);
+  rectStub(hiddenSlide, 0, 0, 0, 0);
+  const spy = (video) => {
+    const state = { paused: false, plays: 0, pauses: 0 };
+    Object.defineProperty(video, 'paused', { get: () => state.paused, configurable: true });
+    video.play = () => { state.paused = false; state.plays++; return Promise.resolve(); };
+    video.pause = () => { state.paused = true; state.pauses++; };
+    return state;
+  };
+  const focalState = spy(focal);
+  const quoteState = spy(quote);
+  const hiddenState = spy(hiddenSlide);
+  const key = (target, k) => {
+    const ev = new window.KeyboardEvent('keydown',
+      { key: k, bubbles: true, cancelable: true });
+    target.dispatchEvent(ev);
+    return ev;
+  };
+  // Space from the modal controls the visible focal video, never
+  // the hidden slide or the quoted video.
+  assert.equal(key(body, ' ').defaultPrevented, true, 'Space claimed by focal video');
+  assert.equal(focalState.pauses, 1, 'focal video paused');
+  assert.equal(quoteState.pauses + quoteState.plays, 0, 'quote video untouched');
+  assert.equal(hiddenState.pauses + hiddenState.plays, 0, 'hidden slide untouched');
+  // Keys targeted at the quote video are not retargeted to focal.
+  assert.equal(key(quote, ' ').defaultPrevented, false,
+    'Space on quote video stays native');
+  key(quote, 'k');
+  assert.equal(focalState.plays, 0, 'k on quote video does not resume focal');
+  assert.equal(quoteState.plays + quoteState.pauses, 0, 'quote video not shortcut-controlled');
+  // Only a source-less quote video left: Space scrolls the body.
+  focal.remove();
+  hiddenSlide.remove();
+  quote.removeAttribute('src');
+  Object.defineProperty(body, 'clientHeight', { value: 400, configurable: true });
+  Object.defineProperty(body, 'scrollHeight', { value: 2000, configurable: true });
+  body.scrollTop = 0;
+  key(body, ' ');
+  assert.ok(body.scrollTop > 0, 'Space scrolls when no controllable video exists');
+  window.close();
+});
+
+test('audit0942 P2-4+P3-3: translation without source_language; load-more retry success clears error', async () => {
+  const noSource = detailResult('222', 'bob', 'original reply text');
+  noSource.grok_translated_post_with_availability = {
+    is_available: true,
+    data: { translation: '翻译后的回复', destination_language: 'zh' },
+  };
+  const sameLang = detailResult('333', 'carol', 'same language reply');
+  sameLang.grok_translated_post_with_availability = {
+    is_available: true,
+    data: {
+      translation: '不应显示的翻译',
+      source_language: 'zh', destination_language: 'zh',
+    },
+  };
+  let failLoadMore = true;
+  const { window, popup } = await openPopupDom(popupPostHtml(''), (vars) => {
+    if (!vars.cursor) {
+      return detailPage([
+        detailEntry(detailResult('111', 'alice', 'main text')),
+        detailEntry(noSource),
+        detailEntry(sameLang),
+        {
+          entryId: 'cursor-bottom-abc',
+          content: { entryType: 'TimelineTimelineCursor', cursorType: 'Bottom', value: 'CUR1' },
+        },
+      ]);
+    }
+    if (failLoadMore) throw new Error('load more boom');
+    return detailPage([
+      detailEntry(detailResult('444', 'dan', 'second page reply')),
+    ]);
+  });
+  await waitFor(
+    () => popup.querySelectorAll('.omx-tp-comment').length === 2,
+    'first page replies render',
+  );
+  const comments = [...popup.querySelectorAll('.omx-tp-comment')];
+  const textOf = (c) => c.querySelector('.omx-tp-comment-text').textContent;
+  assert.equal(textOf(comments[0]), '翻译后的回复',
+    'translation shown despite missing source_language');
+  assert.match(comments[0].textContent, /已翻译/, 'generic translated label');
+  assert.doesNotMatch(comments[0].textContent, /翻译自\s*显示原文/,
+    'no empty "翻译自" label');
+  const toggle = comments[0].querySelector('.omx-tp-comment-translate-toggle');
+  assert.ok(toggle, 'toggle present without source_language');
+  click(window, toggle);
+  assert.equal(textOf(comments[0]), 'original reply text', 'toggle shows original');
+  assert.equal(textOf(comments[1]), 'same language reply',
+    'source === destination still filtered');
+  assert.equal(
+    comments[1].querySelector('.omx-tp-comment-translate-toggle'), null,
+    'no toggle for same-language translation');
+  // Load more fails: error note + retry + open residue appear.
+  const loadMoreBtn = [...popup.querySelectorAll('.omx-tp-comments-more')]
+    .find((b) => !b.classList.contains('omx-tp-comments-retry') &&
+      !b.classList.contains('omx-tp-comments-open'));
+  assert.ok(loadMoreBtn, 'load-more button present');
+  click(window, loadMoreBtn);
+  await waitFor(
+    () => popup.querySelector('.omx-tp-comments-retry'),
+    'load-more failure shows retry',
+  );
+  assert.ok(popup.querySelector('.omx-tp-comments-open'), 'open residue present');
+  assert.match(popup.querySelector('.omx-tp-comments').textContent, /评论加载失败/);
+  // Retry via the load-more button itself, now succeeding: every
+  // trace of the error must clear.
+  failLoadMore = false;
+  click(window, loadMoreBtn);
+  await waitFor(
+    () => popup.textContent.includes('second page reply'),
+    'retry loads second page',
+  );
+  await wait(100);
+  assert.equal(popup.querySelector('.omx-tp-comments-retry'), null,
+    'retry residue cleared on success');
+  assert.equal(popup.querySelector('.omx-tp-comments-open'), null,
+    'open residue cleared on success');
+  assert.doesNotMatch(popup.querySelector('.omx-tp-comments').textContent,
+    /评论加载失败/, 'error note cleared on success');
+  window.close();
+});
+
+test('audit0942 P3-1: aria-hidden overlay blocks; pe-none wrapper needs visible hittable descendant', async () => {
+  const dom = makeFilterDom(popupPostHtml(''));
+  const { window } = dom;
+  const doc = window.document;
+  mockTweetDetail(window, focalOnlyPage);
+  window.eval(await loadBundle());
+  await wait(80);
+  const menu = doc.createElement('div');
+  menu.setAttribute('role', 'menu');
+  const item = doc.createElement('div');
+  item.textContent = 'menu item';
+  menu.appendChild(item);
+  doc.body.appendChild(menu);
+  const tryOpen = async () => {
+    click(window, doc.querySelector('main .text-body'));
+    await wait(120);
+    const popup = doc.querySelector('.omx-tweet-popup');
+    const opened = !!popup && !popup.hidden;
+    if (opened) click(window, popup.querySelector('.omx-tp-close'));
+    return opened;
+  };
+  // Real visible backdrop with aria-hidden=true still blocks.
+  menu.setAttribute('aria-hidden', 'true');
+  rectStub(menu, 10, 10, 210, 110);
+  rectStub(item, 10, 10, 210, 60);
+  assert.equal(await tryOpen(), false, 'aria-hidden visible overlay blocks popup');
+  // Zero-size wrapper, descendant all pointer-events:none: leftover.
+  menu.removeAttribute('aria-hidden');
+  rectStub(menu, 0, 0, 0, 0);
+  item.style.pointerEvents = 'none';
+  assert.equal(await tryOpen(), true,
+    'zero-size wrapper with pe-none items does not block');
+  // Same wrapper, visible hittable descendant: real overlay.
+  item.style.pointerEvents = 'auto';
+  assert.equal(await tryOpen(), false,
+    'pe-none/zero wrapper with hittable descendant blocks');
+  // Hittable descendant hidden by style: leftover again.
+  item.style.display = 'none';
+  assert.equal(await tryOpen(), true,
+    'hidden descendant does not make wrapper an overlay');
+  window.close();
+});

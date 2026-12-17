@@ -120,7 +120,7 @@
  * the scroller's own viewport.
  */
 
-import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselDotsOf, isLikelyVideoPoster, allPostImagesOf, isQuoteCard, mediaScopeOf, isPotentialScrollX, isVideoPoster, postElements } from '../core/dom';
+import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselDotsOf, hasContentTextOutsidePlayer, isLikelyVideoPoster, allPostImagesOf, isQuoteCard, mediaScopeOf, quotedRegionsOf, tweetIdOf, isPotentialScrollX, isVideoPoster, postElements } from '../core/dom';
 
 const OLD_FRAME_SELECTOR =
   ':is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"])';
@@ -541,37 +541,6 @@ function isFlexCol(el: HTMLElement): boolean {
 }
 
 /**
- * Text length outside the player subtree: native player chrome
- * (time labels, settings menus, captions toggle, "watch" badges)
- * easily exceeds 60 chars inside videoComponent/videoPlayer and
- * must not stop the climb (phaseAC: that text check is exactly
- * where capChain stopped, leaving the 868x408 outer box untagged).
- * Card titles / quoted text live OUTSIDE the player, so they
- * still count and still block the climb.
- */
-function textOutsidePlayerLength(el: HTMLElement): number {
-  const total = (el.textContent || '').replace(/\s+/g, ' ').trim().length;
-  if (total <= 60) return total;
-  if (!el.querySelector(PLAYER_SELECTOR) && !el.matches(PLAYER_SELECTOR)) {
-    return total;
-  }
-  let length = 0;
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-  let node: Node | null;
-  while ((node = walker.nextNode())) {
-    const parent = node.parentElement;
-    if (!parent) continue;
-    // Player chrome and media overlays (sensitive-media warning,
-    // ALT badge, duration) live inside a player layer; only text
-    // outside every player layer can be card/quote content.
-    if (parent.closest(PLAYER_SELECTOR)) continue;
-    length += (node.textContent || '').replace(/\s+/g, ' ').trim().length;
-    if (length > 60) return length;
-  }
-  return length;
-}
-
-/**
  * Is this ancestor still just a media shell — a container that
  * reserves space for the media and holds nothing else of the
  * post? Such shells above the first overflow-hidden layer must be
@@ -584,7 +553,7 @@ function textOutsidePlayerLength(el: HTMLElement): number {
  *
  * Old-DOM player ancestors are shells by identity, not by class
  * signals: videoComponent carries inline width/height:100% (no
- * w-full class) and >60 chars of player chrome, the spacer /
+ * w-full class) and a screenful of player chrome, the spacer /
  * presentation wrappers may carry only an inline aspect-ratio or
  * a bare flex class. Any media-only ancestor containing a player
  * layer (videoComponent/videoPlayer/tweetPhoto/placementTracking)
@@ -598,7 +567,7 @@ function isMediaShell(el: HTMLElement): boolean {
   if (el.querySelector('.x-engagement-button')) return false;
   if (el.querySelector(POST_TEXT_SELECTOR)) return false;
   if (el.querySelector('a[href*="/status/"] time')) return false;
-  if (textOutsidePlayerLength(el) > 60) return false;
+  if (hasContentTextOutsidePlayer(el)) return false;
   if (el.matches(PLAYER_SELECTOR) || el.querySelector(PLAYER_SELECTOR)) {
     return true;
   }
@@ -695,11 +664,23 @@ function capChainOf(
     ) {
       break;
     }
+    // Never cap a text-bearing container (article/link card holding
+    // title + excerpt beside the cover): real-X article covers are
+    // NOT overflow-hidden (phaseAO: cover overflow visible), so the
+    // boundary search climbed into the card container, tagged it
+    // frame+ratio, and its aspect height squeezed title/summary out
+    // under the engagement bar in the popup. Card text lives outside
+    // any player layer, so this also stops quote containers.
+    if (hasContentTextOutsidePlayer(el)) break;
     if (reachedBoundary && !isMediaShell(el)) break;
     chain.push(el);
     frame = el;
     if (reachedBoundary) shells.push(el);
-    if (el.matches(OLD_FRAME_SELECTOR) || isOverflowHidden(el)) {
+    if (
+      el.matches(OLD_FRAME_SELECTOR) ||
+      el.matches(ARTICLE_COVER_SELECTOR) ||
+      isOverflowHidden(el)
+    ) {
       reachedBoundary = true;
     }
     if (
@@ -723,9 +704,15 @@ function capChainOf(
     // the media element is itself the overflow-hidden cover box it
     // is the frame outright, never its card parent.
     frame =
-      (media instanceof HTMLElement && isOverflowHidden(media) ? media : null) ||
+      (media instanceof HTMLElement &&
+      (isOverflowHidden(media) || media.matches(ARTICLE_COVER_SELECTOR))
+        ? media
+        : null) ||
       link ||
-      (parent && parent !== postRoot && !isFlexCol(parent)
+      (parent &&
+      parent !== postRoot &&
+      !isFlexCol(parent) &&
+      !hasContentTextOutsidePlayer(parent)
         ? parent
         : media instanceof HTMLElement
           ? media
@@ -1022,8 +1009,24 @@ export function isQuoteFrame(frame: HTMLElement): boolean {
     // quoted article: then it is quoted media relative to the
     // outer post, and mediaScopeOf(outer, frame) names the
     // quoted region (nested article or its role="link" card).
+    // But a nested post is not automatically a quoted post
+    // (audit 0.9.42 P1-2): on detail/thread pages a post's own
+    // media sits inside an outer ARTICLE_SELECTOR container —
+    // a thread container with no tweet id of its own, or another
+    // article — and mediaScopeOf(outer, frame) then always names
+    // the inner article, so scope !== outer proved nothing and
+    // own media was tagged omx-quote-frame (imageScale skipped,
+    // and with no geometry the ratio test below returned true).
+    // Enter the outer branch only when the outer element is a
+    // real post (its own tweet id) AND the frame actually lies
+    // inside one of its quoted regions.
     const outer = article.parentElement?.closest<HTMLElement>(ARTICLE_SELECTOR);
     if (!outer) return false;
+    if (!tweetIdOf(outer)) return false;
+    const inQuotedRegion = quotedRegionsOf(outer).some(
+      (region) => region === frame || region.contains(frame),
+    );
+    if (!inQuotedRegion) return false;
     root = outer;
     scope = mediaScopeOf(outer, frame);
     if (scope === outer) return false;
@@ -1033,16 +1036,22 @@ export function isQuoteFrame(frame: HTMLElement): boolean {
   // article itself (it is the thumb column), its own width is
   // the parent column's width and the ratio test below could
   // never pass — widen to the enclosing quote card when there
-  // is one.
-  const card = frame.closest<HTMLElement>('[role="link"]');
-  if (
-    card &&
-    card !== scope &&
-    card.contains(scope) &&
-    root.contains(card) &&
-    isQuoteCard(root, card)
+  // is one. Walk every role="link" ancestor like mediaScopeOf
+  // (P1-2): the nearest one may be the quoted photo's own media
+  // anchor inside the nested article, not the quote card, and
+  // closest() alone left the denominator at thumb-column width.
+  // Stop at the scope itself: mediaScopeOf already named the
+  // innermost quote card, never widen past it to an outer card.
+  for (
+    let card = frame.closest<HTMLElement>('[role="link"]');
+    card && root.contains(card);
+    card = card.parentElement?.closest<HTMLElement>('[role="link"]') ?? null
   ) {
-    scope = card;
+    if (card === scope) break;
+    if (card.contains(scope) && isQuoteCard(root, card)) {
+      scope = card;
+      break;
+    }
   }
   // Only condensed quote media (thumbnail column beside the
   // text) fills its box. A wide quote puts media full-width

@@ -499,10 +499,31 @@ function parseTweetResult(result: unknown): ReplyTweet | null {
   const grok = asRec(tw.grok_translated_post_with_availability);
   const grokData = grok && grok.is_available !== false ? asRec(grok.data) : null;
   const translatedText = grokData ? asStr(grokData.translation) : null;
-  const sourceLanguage = grokData ? asStr(grokData.source_language) : null;
-  const destinationLanguage = grokData
-    ? asStr(grokData.destination_language)
+  const sourceLanguage = grokData
+    ? asStr(grokData.source_language)?.trim() || null
     : null;
+  const destinationLanguage = grokData
+    ? asStr(grokData.destination_language)?.trim() || null
+    : null;
+  const text =
+    noteText ||
+    (details.full_text as string | undefined) ||
+    (legacy.full_text as string | undefined) ||
+    '';
+  // A missing/blank/non-string source_language must not discard
+  // a real translation (audit P2-4): keep translatedText whenever
+  // it differs from the original, and only apply the
+  // source === destination filter when both languages are known.
+  // sourceLanguage is carried only when present (the renderer
+  // falls back to a generic "translated" label without it).
+  const hasTranslation =
+    !!translatedText &&
+    translatedText !== text &&
+    !(
+      sourceLanguage &&
+      destinationLanguage &&
+      sourceLanguage.toLowerCase() === destinationLanguage.toLowerCase()
+    );
   return {
     id: restId,
     author:
@@ -514,15 +535,12 @@ function parseTweetResult(result: unknown): ReplyTweet | null {
       (userLegacy.name as string | undefined) ||
       '',
     avatarUrl: avatar,
-    text:
-      noteText ||
-      (details.full_text as string | undefined) ||
-      (legacy.full_text as string | undefined) ||
-      '',
-    ...(translatedText &&
-    sourceLanguage &&
-    sourceLanguage !== destinationLanguage
-      ? { translatedText, sourceLanguage }
+    text,
+    ...(hasTranslation
+      ? {
+          translatedText: translatedText as string,
+          ...(sourceLanguage ? { sourceLanguage } : {}),
+        }
       : {}),
     createdAtMs:
       (details.created_at_ms as number | undefined) ??

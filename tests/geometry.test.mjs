@@ -95,14 +95,25 @@ ${post(304, `<div class="flex flex-col">
 </div>`)}
 ${post(305, `<div class="flex flex-col">
   <div class="article-card" style="border:1px solid #333;border-radius:16px;overflow:hidden">
-    <div class="relative overflow-hidden aspect-video" data-testid="article-cover-image"
+    <div class="relative aspect-video" data-testid="article-cover-image"
          aria-label="文章封面图片">
       <img class="article-cover-img absolute inset-0 w-full h-full" alt="文章封面图片"
            src="https://pbs.twimg.com/card_img/305.jpg">
     </div>
     <div><span>文章</span></div>
-    <div>An article title that is long enough to look real</div>
-    <div>Article excerpt text below the title.</div>
+    <div class="article-title">An article title that is long enough to look real</div>
+    <div class="article-excerpt">Article excerpt text below the title, long enough that the whole card carries well over sixty characters of non-player text.</div>
+  </div>
+</div>`)}
+${post(308, `<div class="flex flex-col">
+  <div class="short-article-card" style="border:1px solid #333;border-radius:16px;overflow:hidden">
+    <div class="relative aspect-video" data-testid="article-cover-image"
+         aria-label="文章封面图片">
+      <img class="short-article-cover-img absolute inset-0 w-full h-full" alt="文章封面图片"
+           src="https://pbs.twimg.com/card_img/308.jpg">
+    </div>
+    <div class="short-article-title">Short title</div>
+    <div>Tiny summary.</div>
   </div>
 </div>`)}
 ${post(307, `<div style="display:flex;flex-direction:column">
@@ -182,6 +193,10 @@ ${post(307, `<div style="display:flex;flex-direction:column">
       articleCover: box('.article-cover-img'), articleCard: box('.article-card'),
       articleFrames: document.querySelectorAll('.article-card .omx-media-frame').length,
       cardIsFrame: document.querySelector('.article-card').classList.contains('omx-media-frame'),
+      shortArticleCover: box('.short-article-cover-img'),
+      shortArticleCard: box('.short-article-card'),
+      shortCardIsFrame: document.querySelector('.short-article-card').classList.contains('omx-media-frame'),
+      shortArticleFrames: document.querySelectorAll('.short-article-card .omx-media-frame').length,
       mainRight: Math.round(document.querySelector('main').getBoundingClientRect().right),
       portraitFrame: frameOf('.portrait-img'), portraitImg: box('.portrait-img'),
       tallCellH: Math.round(document.querySelector('.tall-cell').getBoundingClientRect().height),
@@ -253,6 +268,13 @@ test('media geometry: frames render at scaled width, shells height-capped', asyn
   assert.equal(r.articleFrames, 1, 'exactly one frame inside article card');
   assert.ok(Math.abs(r.articleCover.w - 470) <= 3, `article cover width ~470, got ${r.articleCover.w}`);
   assert.ok(r.articleCard.w >= 935, `article card stays full width, got ${r.articleCard.w}`);
+
+  // Short-title article card (title + excerpt <= 60 chars, audit
+  // 0.9.43 P1-1): same verdict — cover frame only, card full width.
+  assert.equal(r.shortCardIsFrame, false, 'short-title article card is not a frame');
+  assert.equal(r.shortArticleFrames, 1, 'exactly one frame inside short article card');
+  assert.ok(Math.abs(r.shortArticleCover.w - 470) <= 3, `short article cover width ~470, got ${r.shortArticleCover.w}`);
+  assert.ok(r.shortArticleCard.w >= 935, `short article card stays full width, got ${r.shortArticleCard.w}`);
 
   // Portrait inline-px frame in shrink-to-fit wrapper: % width
   // resolved 0 (0x456 blank live Mac). Scaled px: 501*0.5=250.

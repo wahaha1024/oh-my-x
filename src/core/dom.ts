@@ -32,6 +32,162 @@ export const POST_IMAGE_SELECTOR =
 export const POST_TEXT_SELECTOR =
   '[data-testid="tweetText"], div[dir="auto"].text-body.font-normal, div[dir="auto"][class~="whitespace-pre-wrap"].font-normal';
 
+// Translation / community-note chrome: a translated post (译文 +
+// 原文) and a community note both render a SECOND body-text
+// block that is not a quoted post. Shared by filter.hasQuote and
+// the legacy quote-region fallback below so popup / download /
+// lightbox / mediaFrames cannot disagree (audit 0.9.43 P1-2).
+export const TRANSLATION_CHROME_RE =
+  /^(显示原文|顯示原文|Show original|显示翻译|顯示翻譯|Show translation|翻译自|翻譯自|Translated from)/;
+export const COMMUNITY_NOTE_RE =
+  /community notes?|社群附注|社区笔记|社區筆記|コミュニティノート|커뮤니티 노트|readers added context|读者添加|讀者添加/i;
+
+const PLAYER_TESTID_SELECTOR =
+  '[data-testid="videoComponent"], [data-testid="videoPlayer"], ' +
+  '[data-testid="tweetPhoto"], [data-testid="placementTracking"]';
+// Player-chrome labels that can sit in plain (non-button) leaves
+// in the new DOM, where the player shell has no testid: duration
+// / quality / speed / caption / settings vocabulary. Whole-leaf
+// match only, so a card title merely containing one of these
+// words still counts as content.
+const PLAYER_CHROME_TEXT_RE =
+  /^(?:\d{1,2}:\d{2}(?::\d{2})?(?:\s*\/\s*\d{1,2}:\d{2}(?::\d{2})?)?|\d+\s*\/\s*\d+|\d+(?:\.\d+)?\s*(?:x|×|p|fps|%)|auto|hd|sd|cc|alt|gif|live|直播|字幕|画质|畫質|倍速|速度|设置|設定|settings|quality|speed|captions?|subtitles?|mute|unmute|静音|取消静音|全屏|全螢幕|fullscreen|画中画|畫中畫|picture.in.picture|播放|暂停|暫停|play|pause|watch|观看|觀看|敏感内容|敏感內容|sensitive content|显示|顯示|show)$/i;
+
+/**
+ * Does `root` hold any visible content text outside the media
+ * player — a card title/excerpt, quoted text, author chrome —
+ * however short? This is THE text guard for media-shell
+ * climbing (mediaFrames capChainOf/isMediaShell, popup
+ * isMediaOnly): the old ">60 chars" threshold let a short-title
+ * article/link card (title + excerpt ≤60 chars) be tagged as
+ * the media frame and aspect-squeezed (audit 0.9.43 P1-1), so
+ * the guard is structural, not a length.
+ *
+ * Player chrome is excluded structurally, not by testid alone
+ * (P2-2): text inside the old-DOM player testids, inside a
+ * control (button / slider / menu / tab / switch), inside an
+ * absolutely-positioned overlay branch (control bar, duration /
+ * ALT / sensitive badges, settings menu — card title/excerpt
+ * text sits in static flow), hidden / aria-hidden / sr-only
+ * text, and whole-leaf player vocabulary (time, quality, …)
+ * never count. Anything else with a letter or digit does.
+ */
+export function hasContentTextOutsidePlayer(root: Element): boolean {
+  const doc = root.ownerDocument || document;
+  const showText = doc.defaultView?.NodeFilter?.SHOW_TEXT ?? 4;
+  const walker = doc.createTreeWalker(root, showText);
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!text || !/[\p{L}\p{N}]/u.test(text)) continue;
+    if (PLAYER_CHROME_TEXT_RE.test(text)) continue;
+    const parent = node.parentElement;
+    if (!parent) continue;
+    // Body/card-title text is content wherever it sits (a title
+    // overlaid on a cover is still the card's title).
+    if (parent.closest(POST_TEXT_SELECTOR)) return true;
+    if (parent.closest(PLAYER_TESTID_SELECTOR)) continue;
+    // Media-branch text: a label inside the (testid-less) player
+    // shell — an ad-break 广告/Promoted badge beside the <video>
+    // in an overflow-hidden/aspect shell — is player chrome,
+    // not card content. Counting it stopped the shell climb
+    // below the shell, the video-region verdict then missed the
+    // label, and the post was hidden as promoted on play. A
+    // caption column (flex-col, no shell shape) still counts.
+    let inMediaBranch = false;
+    for (
+      let el: Element | null = parent;
+      el && root.contains(el);
+      el = el.parentElement
+    ) {
+      if (
+        el.querySelector('video') &&
+        !el.querySelector(POST_TEXT_SELECTOR) &&
+        !el.querySelector('.x-engagement-button') &&
+        !el.querySelector('a[href*="/status/"] time')
+      ) {
+        const cls = el.classList;
+        let shellShape =
+          cls.contains('overflow-hidden') ||
+          [...cls].some((c) => c.startsWith('aspect-')) ||
+          (cls.contains('relative') && cls.contains('w-full'));
+        if (!shellShape) {
+          try {
+            const cs = getComputedStyle(el);
+            shellShape =
+              cs.overflow === 'hidden' ||
+              cs.overflowX === 'hidden' ||
+              (!!cs.aspectRatio && cs.aspectRatio !== 'auto');
+          } catch {
+            /* class signals only */
+          }
+        }
+        if (shellShape) {
+          inMediaBranch = true;
+          break;
+        }
+      }
+      if (el === root) break;
+    }
+    if (inMediaBranch) continue;
+    if (
+      parent.closest(
+        'button, [role="button"], [role="slider"], [role="menu"], ' +
+          '[role="menuitem"], [role="tab"], [role="switch"], ' +
+          '[role="radio"], [role="option"], select, input, textarea',
+      )
+    ) {
+      continue;
+    }
+    // Hidden / visually-hidden / overlay branches, walking from
+    // the text up to (and including) root: an absolute/fixed
+    // ancestor below root is a player overlay or badge layer.
+    // Root itself being absolute says nothing about the text
+    // branch inside it, so root's own position is not checked.
+    let excluded = false;
+    for (
+      let el: Element | null = parent;
+      el && root.contains(el);
+      el = el.parentElement
+    ) {
+      if (
+        el.hasAttribute('hidden') ||
+        el.getAttribute('aria-hidden') === 'true' ||
+        el.classList.contains('sr-only') ||
+        el.classList.contains('visually-hidden')
+      ) {
+        excluded = true;
+        break;
+      }
+      if (el !== root) {
+        const cls = el.classList;
+        if (cls.contains('absolute') || cls.contains('fixed')) {
+          excluded = true;
+          break;
+        }
+        try {
+          const cs = getComputedStyle(el);
+          if (
+            cs.display === 'none' ||
+            cs.visibility === 'hidden' ||
+            cs.visibility === 'collapse' ||
+            cs.position === 'absolute' ||
+            cs.position === 'fixed'
+          ) {
+            excluded = true;
+            break;
+          }
+        } catch {
+          /* class signals only */
+        }
+      }
+      if (el === root) break;
+    }
+    if (!excluded) return true;
+  }
+  return false;
+}
+
 /**
  * All post elements under root, deduped: an element matching both
  * selector branches is returned once (querySelectorAll already
@@ -149,36 +305,124 @@ export function isQuoteCard(article: Element, card: Element): boolean {
   ) {
     return false;
   }
-  // Author/status chrome a quoted post carries beside its body
-  // or media: nested post element, permalink, profile link,
-  // avatar, author block or timestamp. (A status link pointing
-  // only at the outer post was already excluded above.)
-  const hasQuoteChrome = !!card.querySelector(
-    `${ARTICLE_SELECTOR}, [data-testid="User-Name"], ` +
-      'img[src*="profile_images/"], a[href*="/status/"], ' +
-      'a[href^="/"]:not([href*="/status/"]):not([href*="/photo/"]), time',
+  // Real quoted-post chrome beside its body or media: a nested
+  // post element, author block, avatar, timestamp, a permalink
+  // to a DIFFERENT status, or another author's profile link.
+  // A status link alone is NOT chrome (audit 0.9.42 P2-5): when
+  // no outside timestamp proved ownId, the card's status/media
+  // link may be the post's own, and counting it made the post's
+  // own media wrapper a quote region. Arbitrary internal links
+  // are not chrome either (P1-1): /i/article/… article-card
+  // anchors, hashtags and search links all matched the old
+  // a[href^="/"] branch, so an article/link card read as a quote
+  // and quoteTweets=hide hid the whole post. Only a bare
+  // /<handle> profile link (not a mention inside body text, not
+  // the outer author's own handle from the header) counts.
+  const cardAnchors = [
+    ...(card.matches('a[href]') ? [card as HTMLAnchorElement] : []),
+    ...Array.from(card.querySelectorAll<HTMLAnchorElement>('a[href]')),
+  ];
+  const hrefPathOf = (a: HTMLAnchorElement): string =>
+    (a.getAttribute('href') || '').replace(
+      /^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)(?=\/|$)/i,
+      '',
+    );
+  const RESERVED_PATHS = new Set([
+    'i', 'home', 'explore', 'search', 'notifications', 'messages',
+    'settings', 'compose', 'bookmarks', 'lists', 'communities',
+    'jobs', 'premium', 'verified', 'login', 'signup', 'intent',
+    'share', 'hashtag', 'following', 'followers',
+  ]);
+  const profileHandleOf = (a: HTMLAnchorElement): string => {
+    const handle =
+      hrefPathOf(a).match(/^\/([A-Za-z0-9_]{1,15})\/?(?:[?#].*)?$/)?.[1] ??
+      '';
+    return RESERVED_PATHS.has(handle.toLowerCase()) ? '' : handle;
+  };
+  let ownHandle = '';
+  if (head) {
+    for (const a of head.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+      if (card.contains(a)) continue;
+      ownHandle =
+        profileHandleOf(a) ||
+        hrefPathOf(a).match(/^\/([A-Za-z0-9_]{1,15})\/status\//)?.[1] ||
+        '';
+      if (ownHandle) break;
+    }
+  }
+  const hasProfileChrome = cardAnchors.some((a) => {
+    const handle = profileHandleOf(a);
+    if (!handle) return false;
+    if (ownHandle && handle.toLowerCase() === ownHandle.toLowerCase()) {
+      return false;
+    }
+    const text = a.closest(POST_TEXT_SELECTOR);
+    return !(text && card.contains(text));
+  });
+  const hasNestedArticle = !!card.querySelector(ARTICLE_SELECTOR);
+  const hasUserName = !!card.querySelector('[data-testid="User-Name"]');
+  const hasAvatar = !!card.querySelector('img[src*="profile_images/"]');
+  const hasTime = !!card.querySelector('time');
+  const hasDifferentStatusId =
+    !!ownId && cardStatusIds.some((id) => id !== ownId);
+  const hasQuoteChrome =
+    hasNestedArticle ||
+    hasUserName ||
+    hasAvatar ||
+    hasTime ||
+    hasDifferentStatusId ||
+    hasProfileChrome;
+  // Definitive quote identity, for the link-card exclusion
+  // below: nested post, author block, a different permalink, or
+  // a full author header (profile + timestamp + status link —
+  // the status link alone proves nothing, the header does).
+  // Avatar/time/profile alone do not override a card-level
+  // article/external anchor: article cards carry those too.
+  const hasDefinitiveQuoteChrome =
+    hasNestedArticle ||
+    hasUserName ||
+    hasDifferentStatusId ||
+    (hasProfileChrome && hasTime && cardStatusIds.length > 0);
+  // Link/article card, not a quote: a card-level external or
+  // /i/article/ anchor beside a cover/title/media. Its title
+  // can match POST_TEXT_SELECTOR, which used to make the card a
+  // quote region — media scope and the quote-frame style then
+  // claimed the card cover (finding 7), and the /i/article/
+  // anchor itself counted as chrome so the exclusion never ran
+  // (P1-1). An external/article link inside quoted body text is
+  // not card-level, and a real quote card that merely links out
+  // from its body keeps its definitive chrome and stays a quote;
+  // the cover then scopes to the outer post, and
+  // quotedRegionsOf (hence quoteTweets=hide) ignores the card.
+  const isCardLinkAnchor = (a: HTMLAnchorElement): boolean => {
+    const href = a.getAttribute('href') || '';
+    if (/^\/i\/article\//.test(hrefPathOf(a))) return true;
+    return (
+      /^https?:\/\//i.test(href) &&
+      !/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)(?:\/|$)/i.test(href)
+    );
+  };
+  const hasCardCover = !!card.querySelector(
+    'img[src*="card_img/"], [data-testid="article-cover-image"]',
   );
-  // Link/article card, not a quote: an external (or /i/article/)
-  // anchor or a card_img cover with no quoted-post chrome. Its
-  // title can match POST_TEXT_SELECTOR, which used to make the
-  // card a quote region — media scope and the quote-frame style
-  // then claimed the card cover (finding 7). A real quote card
-  // that merely links out from its body keeps its chrome and
-  // stays a quote.
-  if (!hasQuoteChrome) {
-    const hasCardCover = !!card.querySelector('img[src*="card_img/"]');
-    const hasExternalAnchor = [
-      ...(card.matches('a[href]') ? [card as HTMLAnchorElement] : []),
-      ...Array.from(card.querySelectorAll<HTMLAnchorElement>('a[href]')),
-    ].some((a) => {
-      const href = a.getAttribute('href') || '';
-      if (/^\/i\/article\//.test(href)) return true;
-      return (
-        /^https?:\/\//i.test(href) &&
-        !/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)(?:\/|$)/i.test(href)
-      );
-    });
-    if (hasCardCover || hasExternalAnchor) return false;
+  const hasMedia = !!card.querySelector('img, video');
+  const hasCardLevelLink = cardAnchors.some((a) => {
+    if (!isCardLinkAnchor(a)) return false;
+    const text = a.closest(POST_TEXT_SELECTOR);
+    return !(text && card.contains(text));
+  });
+  if (
+    !hasDefinitiveQuoteChrome &&
+    hasCardLevelLink &&
+    (hasCardCover || hasMedia || card.querySelector(POST_TEXT_SELECTOR))
+  ) {
+    return false;
+  }
+  if (
+    !hasQuoteChrome &&
+    (hasCardCover || cardAnchors.some(isCardLinkAnchor))
+  ) {
+    return false;
   }
   if (card.querySelector(POST_TEXT_SELECTOR)) {
     // Outer body exists outside the card: card text is a second
@@ -191,7 +435,6 @@ export function isQuoteCard(article: Element, card: Element): boolean {
     // outer post's own clickable body wrapper, not a quote.
     return hasQuoteChrome;
   }
-  const hasMedia = !!card.querySelector('img, video');
   if (card.querySelector('a[href*="/status/"] time')) {
     // Time-only link card: nothing but the timestamp (plus
     // separators) — no body text (checked above), no media, no
@@ -204,21 +447,123 @@ export function isQuoteCard(article: Element, card: Element): boolean {
       residual = residual.replace(time.textContent || '', ' ');
     }
     residual = residual.replace(/[\s\u00b7\u2022|/\\\-\u2013\u2014]+/g, '');
-    const hasAuthorChrome = !!card.querySelector(
-      '[data-testid="User-Name"], img[src*="profile_images/"], ' +
-        'a[href^="/"]:not([href*="/status/"]):not([href*="/photo/"])',
-    );
+    // Author markers beside the time — never an arbitrary
+    // internal link (/i/article/… included, P1-1).
+    const hasAuthorChrome = hasUserName || hasAvatar || hasProfileChrome;
     if (residual || hasMedia || hasAuthorChrome) return true;
     return false;
   }
-  const hasAuthorChrome = !!card.querySelector(
-    'a[href*="/status/"], a[href^="/"]:not([href*="/status/"]):not([href*="/photo/"]), time',
+  // Pure-media card: media plus real quote chrome (User-Name,
+  // avatar, time, different status id, author profile). The
+  // post's own status/media link wrapper with ownId unproven
+  // has none of those and stays own media (P2-5).
+  return hasMedia && hasQuoteChrome;
+}
+
+/**
+ * Legacy plain-block quote card (old DOM quote with no
+ * role="link" and no nested article): the highest block around
+ * the second body-text element that contains neither the main
+ * text nor the action bar. This is core scope, not popup-only:
+ * when only the popup recognised it, the same quoted media was
+ * focal for download/lightbox/carousel/mediaFrames and quoted
+ * in the popup (audit 0.9.43 P2-3).
+ *
+ * A second body-text block is not always a quote: translated
+ * posts (译文 + 原文, with 显示原文/翻译自 chrome) and community
+ * notes render one too, and the popup's old fallback marked
+ * that block a quote card — its translate toggle/link stopped
+ * being focal controls and clicking it navigated to the outer
+ * permalink (P1-2). Same exclusions as filter.hasQuote. An
+ * article/link card title is a second text block too; without
+ * quoted-post chrome beside it, it stays a card, not a quote.
+ */
+export function legacyQuotedRegionOf(article: Element): Element | null {
+  const texts = article.querySelectorAll(POST_TEXT_SELECTOR);
+  if (texts.length < 2) return null;
+  const mainText = texts[0];
+  const quotedText = texts[1];
+  // Translation chrome anywhere in the post: the second block
+  // is the other language version, never a quote.
+  for (const el of article.querySelectorAll('span, div, button, a')) {
+    if (el.children.length !== 0) continue;
+    if (TRANSLATION_CHROME_RE.test((el.textContent || '').trim())) {
+      return null;
+    }
+  }
+  const containsActionBar = (node: Element): boolean =>
+    !!node.querySelector(
+      '.x-engagement-button, [data-testid="reply"], ' +
+        '[data-testid="like"], [data-testid="retweet"]',
+    );
+  let card: Element | null = null;
+  const roleLink = quotedText.closest('[role="link"]');
+  if (
+    roleLink &&
+    roleLink !== article &&
+    article.contains(roleLink) &&
+    !roleLink.contains(mainText) &&
+    !containsActionBar(roleLink)
+  ) {
+    card = roleLink;
+  } else {
+    let node = quotedText.parentElement;
+    while (node && node !== article) {
+      if (node.contains(mainText)) break;
+      if (containsActionBar(node)) break;
+      card = node;
+      node = node.parentElement;
+    }
+  }
+  if (!card || card === article) return null;
+  // Community note: marker class/testid on the note branch, or
+  // the note header leaf inside the candidate block.
+  for (
+    let node: Element | null = quotedText;
+    node && article.contains(node);
+    node = node.parentElement
+  ) {
+    const marker = `${node.getAttribute('data-testid') || ''} ${node.className || ''}`;
+    if (/birdwatch|community.?note/i.test(marker)) return null;
+    if (node === card) break;
+  }
+  for (const el of card.querySelectorAll('span, div, button, a')) {
+    if (el.children.length !== 0) continue;
+    if (COMMUNITY_NOTE_RE.test((el.textContent || '').trim())) return null;
+  }
+  // Article/link card: cover or card-level article/external
+  // anchor, with no quoted-post chrome (author/time/avatar/
+  // different permalink) beside the title.
+  // Definitive quote identity only: avatar/time beside an
+  // article card are card chrome too (same rule as isQuoteCard).
+  const hasQuoteChrome = !!card.querySelector(
+    '[data-testid="User-Name"]',
   );
-  return hasMedia && hasAuthorChrome;
+  if (!hasQuoteChrome) {
+    const hasCardCover = !!card.querySelector(
+      'img[src*="card_img/"], [data-testid="article-cover-image"]',
+    );
+    const hasCardLink = Array.from(
+      card.querySelectorAll<HTMLAnchorElement>('a[href]'),
+    ).some((a) => {
+      const href = a.getAttribute('href') || '';
+      const inText = a.closest(POST_TEXT_SELECTOR);
+      if (inText && card!.contains(inText)) return false;
+      return (
+        /^\/i\/article\//.test(href) ||
+        (/^https?:\/\//i.test(href) &&
+          !/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)(?:\/|$)/i.test(href))
+      );
+    });
+    if (hasCardCover || hasCardLink) return null;
+  }
+  return card;
 }
 
 /** Quoted regions inside a post: nested post elements plus
- *  role="link" quote cards (outermost only, deduped). */
+ *  role="link" quote cards (outermost only, deduped), with the
+ *  legacy plain-block quote as fallback when neither structural
+ *  shape is present. */
 export function quotedRegionsOf(article: Element): Element[] {
   const regions: Element[] = [];
   for (const el of article.querySelectorAll(ARTICLE_SELECTOR)) {
@@ -227,10 +572,13 @@ export function quotedRegionsOf(article: Element): Element[] {
   for (const card of article.querySelectorAll('[role="link"]')) {
     if (isQuoteCard(article, card)) regions.push(card);
   }
-  return regions.filter(
+  const deduped = regions.filter(
     (region, i) =>
       !regions.some((other, j) => j !== i && other.contains(region)),
   );
+  if (deduped.length > 0) return deduped;
+  const legacy = legacyQuotedRegionOf(article);
+  return legacy ? [legacy] : [];
 }
 
 /**
@@ -249,13 +597,25 @@ export function mediaScopeOf(article: Element, node: Element): Element {
   // is also role="link" (real X old DOM) and sits INSIDE the
   // quote card — closest() alone stops at the photo anchor, which
   // is not a quote card, and the quote media leaked (phaseAH).
+  // Outermost qualifying card wins: a quoted photo anchor can
+  // itself look quote-like (different status id), but the scope
+  // is the whole quote card or lightbox paging shrinks to one
+  // photo (0.9.43 regression check).
+  let scope: Element | null = null;
   for (
     let card = node.closest('[role="link"]');
     card && article.contains(card);
     card = card.parentElement?.closest('[role="link"]') ?? null
   ) {
-    if (isQuoteCard(article, card)) return card;
+    if (isQuoteCard(article, card)) scope = card;
   }
+  if (scope) return scope;
+  // Legacy plain-block quote (no role="link" / nested article):
+  // same region quotedRegionsOf reports, so download / lightbox
+  // / carousel / mediaFrames attribute its media to the quote,
+  // exactly as the popup does (audit 0.9.43 P2-3).
+  const legacy = legacyQuotedRegionOf(article);
+  if (legacy && (legacy === node || legacy.contains(node))) return legacy;
   return article;
 }
 

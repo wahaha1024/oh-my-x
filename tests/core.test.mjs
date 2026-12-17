@@ -628,3 +628,367 @@ test('finding 9: lightbox frame exclusion is quote-scope only', async () => {
     'quote-scope role=link overlay excluded (media-only outer post)',
   );
 });
+
+// --- 0.9.42 audit P1-1 / P1-2 / P2-5: article link cards,
+// thread-nested own media, own status/media wrappers ---
+function rawDom(bodyHtml) {
+  const dom = new JSDOM(`<!doctype html><body><main>${bodyHtml}</main></body>`, {
+    url: 'https://x.com/home',
+  });
+  const { window } = dom;
+  globalThis.document = window.document;
+  globalThis.Element = window.Element;
+  globalThis.HTMLElement = window.HTMLElement;
+  globalThis.Node = window.Node;
+  globalThis.getComputedStyle = window.getComputedStyle;
+  globalThis.location = { href: 'https://x.com/home' };
+  return { window, doc: window.document };
+}
+
+test('P1-1: /i/article/ link card with cover+title is not a quote card', async () => {
+  const m = await quoteScopeModule;
+  // Internal article anchor + card_img cover + title matching
+  // POST_TEXT. The /i/article/ anchor is not quote chrome, so
+  // the card is no quoted region (quoteTweets=hide, which keys
+  // off quotedRegionsOf, must not hide the post) and the cover
+  // scopes to the outer post.
+  const articleCard = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="article-card">
+      <a href="/i/article/1234567890">
+        <div class="frame relative overflow-hidden">
+          <img src="https://pbs.twimg.com/card_img/9.jpg">
+        </div>
+        ${POST_TEXT('An article title')}
+      </a>
+    </div>`);
+  const card = articleCard.doc.querySelector('.article-card');
+  assert.equal(m.isQuoteCard(articleCard.article, card), false,
+    '/i/article/ card is not a quote');
+  assert.deepEqual(m.quotedRegionsOf(articleCard.article), [],
+    'no quoted region: quoteTweets=hide cannot hide this post');
+  assert.equal(
+    m.mediaScopeOf(articleCard.article, articleCard.doc.querySelector('img')),
+    articleCard.article,
+    'article cover scopes to the outer post',
+  );
+  assert.equal(m.isQuoteFrame(articleCard.doc.querySelector('.frame')), false,
+    'article cover is not a quote frame');
+
+  // Same card with a /media/ cover plus avatar/time beside the
+  // title: avatar/time alone are not definitive quote identity
+  // against a card-level /i/article/ anchor.
+  const withChrome = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="article-card">
+      <img src="https://pbs.twimg.com/profile_images/1/avatar.jpg">
+      <time>3h</time>
+      <a href="/i/article/1234567890">
+        <div class="frame relative overflow-hidden">${MEDIA_IMG('cover')}</div>
+        ${POST_TEXT('An article title')}
+      </a>
+    </div>`);
+  assert.equal(
+    m.isQuoteCard(withChrome.article, withChrome.doc.querySelector('.article-card')),
+    false,
+    'article card with avatar/time still not a quote',
+  );
+  assert.deepEqual(m.quotedRegionsOf(withChrome.article), []);
+  assert.equal(
+    m.mediaScopeOf(withChrome.article, withChrome.doc.querySelector('img[src*="cover"]')),
+    withChrome.article,
+  );
+  assert.equal(m.isQuoteFrame(withChrome.doc.querySelector('.frame')), false);
+
+  // External card, same cover+title shape with avatar/time.
+  const external = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="link-card">
+      <img src="https://pbs.twimg.com/profile_images/1/avatar.jpg">
+      <time>3h</time>
+      <a href="https://example.com/story">
+        <div class="frame relative overflow-hidden">
+          <img src="https://pbs.twimg.com/card_img/9.jpg">
+        </div>
+        ${POST_TEXT('A link card title')}
+      </a>
+    </div>`);
+  assert.equal(
+    m.isQuoteCard(external.article, external.doc.querySelector('.link-card')),
+    false,
+    'external card with cover+title is not a quote',
+  );
+  assert.deepEqual(m.quotedRegionsOf(external.article), []);
+  assert.equal(m.isQuoteFrame(external.doc.querySelector('.frame')), false);
+});
+
+test('P1-2: thread-nested own media is not a quote frame; nested quote still is', async () => {
+  const m = await quoteScopeModule;
+  // Detail/thread shape: the post sits inside an outer
+  // ARTICLE_SELECTOR container with no tweet id of its own
+  // (thread container holding the focal post and a reply).
+  // Its own media frame must not be tagged a quote frame.
+  const thread = rawDom(`
+    <div role="article" class="thread">
+      <div role="article"><article role="none">
+        <div><a href="/alice"><span>Alice</span></a>
+        <a href="/alice/status/111"><time>1h</time></a></div>
+        ${POST_TEXT('focal body')}
+        <div class="thumb"><div class="frame relative overflow-hidden">${MEDIA_IMG('own')}</div></div>
+      </article></div>
+      <div role="article"><article role="none">
+        ${QUOTE_HEAD}
+        ${POST_TEXT('reply body')}
+      </article></div>
+    </div>`);
+  const threadEl = thread.doc.querySelector('.thread');
+  assert.equal(m.tweetIdOf(threadEl), '', 'thread container has no own tweet id');
+  const ownFrame = thread.doc.querySelector('.frame');
+  assert.equal(m.isQuoteFrame(ownFrame), false,
+    'own media inside an id-less thread container is not a quote frame');
+  // Even at condensed-thumb geometry the verdict stays own.
+  const stubWidth = (el, width) => {
+    el.getBoundingClientRect = () => ({ width, height: 100, left: 0, right: width, top: 0, bottom: 100 });
+  };
+  stubWidth(threadEl, 900);
+  stubWidth(ownFrame.parentElement, 216);
+  assert.equal(m.isQuoteFrame(ownFrame), false,
+    'thread-nested own frame at thumb geometry still not a quote frame');
+
+  // Positive control, card lookup walk: nested quoted article
+  // whose frame sits inside its own role="link" media anchor.
+  // The geometry denominator must widen past that anchor to the
+  // enclosing quote card (900px), not stop at the nested
+  // article thumb column (216px).
+  const nested = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="quote-card"><div role="article"><article role="none">
+      ${QUOTE_HEAD}${POST_TEXT('quoted body')}
+      <a role="link" href="/bob/status/222/photo/1">
+        <div class="thumb"><div class="frame relative overflow-hidden">${MEDIA_IMG('quoted')}</div></div>
+      </a>
+    </article></div></div>`);
+  const nestedFrame = nested.doc.querySelector('.frame');
+  stubWidth(nested.doc.querySelector('.quote-card'), 900);
+  stubWidth(nested.doc.querySelectorAll('[role="article"]')[1], 216);
+  stubWidth(nestedFrame.parentElement, 216);
+  assert.equal(m.isQuoteFrame(nestedFrame), true,
+    'condensed nested quote frame behind a media anchor is a quote frame');
+});
+
+test('P2-5: own status/media role=link wrapper is not a quote when ownId is unproven', async () => {
+  const m = await quoteScopeModule;
+  // No status/time link outside the candidate card (ad /
+  // compact view / DOM drift), so ownId is empty. A status or
+  // media link alone is not author chrome.
+  const noTimestampPost = (inner) => rawDom(`
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a></div>
+      ${inner}
+      <div role="group" aria-label="1 回复、2 点赞">
+        <button class="x-engagement-button">like</button>
+      </div>
+    </article></div>`);
+
+  const mediaLink = noTimestampPost(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="own-media">
+      <a href="/alice/status/111/photo/1">
+        <div class="frame relative overflow-hidden">${MEDIA_IMG('own')}</div>
+      </a>
+    </div>`);
+  const mediaArticle = mediaLink.doc.querySelector('[role="article"]');
+  assert.equal(
+    m.isQuoteCard(mediaArticle, mediaLink.doc.querySelector('.own-media')),
+    false,
+    'own media link wrapper is not a quote card',
+  );
+  assert.deepEqual(m.quotedRegionsOf(mediaArticle), []);
+  assert.equal(
+    m.mediaScopeOf(mediaArticle, mediaLink.doc.querySelector('img')),
+    mediaArticle,
+    'own media scopes to the post, not a quote region',
+  );
+  assert.equal(m.isQuoteFrame(mediaLink.doc.querySelector('.frame')), false);
+
+  const statusLink = noTimestampPost(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="own-media">
+      <a href="/alice/status/111">${MEDIA_IMG('own')}</a>
+    </div>`);
+  const statusArticle = statusLink.doc.querySelector('[role="article"]');
+  assert.equal(
+    m.isQuoteCard(statusArticle, statusLink.doc.querySelector('.own-media')),
+    false,
+    'own bare status link wrapper is not a quote card',
+  );
+  assert.deepEqual(m.quotedRegionsOf(statusArticle), []);
+  assert.equal(
+    m.mediaScopeOf(statusArticle, statusLink.doc.querySelector('img')),
+    statusArticle,
+  );
+
+  // Text+media own wrapper whose only link is its own status.
+  const bodyWrap = noTimestampPost(`
+    <div role="link" class="own-wrap">
+      ${POST_TEXT('own body')}
+      <a href="/alice/status/111"></a>
+      ${MEDIA_IMG('own')}
+    </div>`);
+  const bodyArticle = bodyWrap.doc.querySelector('[role="article"]');
+  assert.equal(
+    m.isQuoteCard(bodyArticle, bodyWrap.doc.querySelector('.own-wrap')),
+    false,
+    'own body wrapper with only a status link is not a quote',
+  );
+  assert.equal(m.articleTextOf(bodyArticle), 'own body');
+
+  // Positive controls: a different status id (ownId proven by
+  // the outer timestamp) is quote chrome on its own, and so
+  // are avatar/time when ownId is unproven.
+  const diffStatus = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="quote-card">
+      <a href="/bob/status/222">${MEDIA_IMG('quoted')}</a>
+    </div>`);
+  assert.equal(
+    m.isQuoteCard(diffStatus.article, diffStatus.doc.querySelector('.quote-card')),
+    true,
+    'pure-media card linking a different status is a quote',
+  );
+
+  const avatarTime = noTimestampPost(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="quote-card">
+      <img src="https://pbs.twimg.com/profile_images/2/avatar.jpg">
+      <time>2h</time>
+      ${MEDIA_IMG('quoted')}
+    </div>`);
+  assert.equal(
+    m.isQuoteCard(
+      avatarTime.doc.querySelector('[role="article"]'),
+      avatarTime.doc.querySelector('.quote-card'),
+    ),
+    true,
+    'pure-media card with avatar/time is a quote even without ownId',
+  );
+});
+
+// --- 0.9.43 audit: short-title text guard, new-DOM player
+// chrome, legacy quote scope consistency ---
+
+test('audit0943 P1-1/P2-2: content-text guard is structural, not length', async () => {
+  const m = await quoteScopeModule;
+  const { doc } = rawDom(`
+    <div class="short-card overflow-hidden">
+      <div data-testid="article-cover-image"><img src="https://pbs.twimg.com/card_img/1.jpg"></div>
+      <div>Short title</div>
+      <div>Tiny summary.</div>
+    </div>
+    <div class="player-shell relative overflow-hidden">
+      <video src="https://video.twimg.com/v.mp4"></video>
+      <div class="absolute controls">
+        <span>0:42 / 12:34</span><span>1080p</span><span>1.5x</span>
+        <span>字幕</span><span>画质</span><span>倍速</span>
+        <span>Settings quality speed captions fullscreen picture in picture</span>
+        <span class="sr-only">Video player controls, seek bar, volume slider, more options</span>
+        <span aria-hidden="true">hidden chrome text that must not count at all</span>
+        <button>静音</button><button>全屏</button>
+      </div>
+      <div class="absolute badge">ALT</div>
+    </div>
+    <div class="adbreak-shell relative overflow-hidden">
+      <div class="relative overflow-hidden w-full">
+        <div data-testid="placementTracking"><div data-testid="videoPlayer">
+          <video src="https://video.twimg.com/v3.mp4"></video>
+        </div></div>
+        <span aria-label="广告">广告</span><span>0:42</span>
+      </div>
+    </div>
+    <div class="caption-shell flex flex-col">
+      <video src="https://video.twimg.com/v2.mp4"></video>
+      <div>Credit: bob</div>
+    </div>`);
+  assert.equal(
+    m.hasContentTextOutsidePlayer(doc.querySelector('.short-card')),
+    true,
+    'short title + excerpt (<=60 chars) is content text',
+  );
+  assert.equal(
+    m.hasContentTextOutsidePlayer(doc.querySelector('.player-shell')),
+    false,
+    'new-DOM player chrome (no testid, overlay/buttons/sr-only) is not content',
+  );
+  assert.equal(
+    m.hasContentTextOutsidePlayer(doc.querySelector('.adbreak-shell')),
+    false,
+    'ad-break label inside the player shell is player chrome',
+  );
+  assert.equal(
+    m.hasContentTextOutsidePlayer(doc.querySelector('.caption-shell')),
+    true,
+    'short static caption beside a video is content',
+  );
+});
+
+test('audit0943 P1-2/P2-3: legacy quote scope excludes translation/community, matches popup', async () => {
+  const m = await quoteScopeModule;
+  // Translated post: second POST_TEXT is the other language.
+  const translated = quoteDom(`
+    ${POST_TEXT('translated body')}
+    <div><span>翻译自 英语</span><button>显示原文</button></div>
+    <div class="orig">${POST_TEXT('original body')}</div>
+    ${MEDIA_IMG('own')}`);
+  assert.deepEqual(m.quotedRegionsOf(translated.article), [],
+    'translated second text block is not a quote region');
+  assert.equal(
+    m.mediaScopeOf(translated.article, translated.doc.querySelector('img')),
+    translated.article,
+  );
+
+  // Community note: second POST_TEXT is the note.
+  const noted = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div class="note"><div>社区笔记</div>${POST_TEXT('note body')}</div>
+    ${MEDIA_IMG('own')}`);
+  assert.deepEqual(m.quotedRegionsOf(noted.article), [],
+    'community-note second text block is not a quote region');
+
+  // True legacy plain-block quote: no role=link, no nested
+  // article. Core scope must claim it so download/lightbox/
+  // mediaFrames agree with the popup.
+  const legacy = quoteDom(`
+    ${POST_TEXT('outer body')}
+    ${MEDIA_IMG('own')}
+    <div class="legacy-quote">
+      ${QUOTE_HEAD}
+      ${POST_TEXT('quoted body')}
+      ${MEDIA_IMG('quoted')}
+    </div>`);
+  const card = legacy.doc.querySelector('.legacy-quote');
+  assert.deepEqual(m.quotedRegionsOf(legacy.article), [card],
+    'legacy plain-block quote is a quoted region');
+  assert.equal(
+    m.mediaScopeOf(legacy.article, legacy.doc.querySelector('img[src*="quoted"]')),
+    card,
+    'legacy quoted media scopes to the quote (download/lightbox)',
+  );
+  assert.deepEqual(
+    m.postImagesOf(legacy.article).map((img) => img.getAttribute('src')),
+    ['https://pbs.twimg.com/media/own.jpg'],
+    'own images exclude legacy quoted photo',
+  );
+  assert.equal(m.articleTextOf(legacy.article), 'outer body');
+
+  // Article card title as second text block: not a quote.
+  const articleCard = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div class="article-card">
+      <a href="/i/article/123">
+        <img src="https://pbs.twimg.com/card_img/9.jpg">
+        ${POST_TEXT('Short title')}
+      </a>
+    </div>`);
+  assert.deepEqual(m.quotedRegionsOf(articleCard.article), [],
+    'article card title block is not a legacy quote');
+});

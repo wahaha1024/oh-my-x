@@ -4988,3 +4988,386 @@ test('audit0941 #8: non-carousel Next/dot buttons neither wired nor dead, click 
     'non-carousel dot click not swallowed');
   window.close();
 });
+
+// --- 0.9.42 audit filter regressions: P1-3 expanded stale
+// omx-cell-hidden, P2-1 cell-is-article spacer stash discard,
+// P2-2 hiding scope reaching html/body, P3-2 clone-watch
+// observer release.
+
+test('audit0942 P1-3: expanded cell re-stamped omx-cell-hidden is repaired by observer', async () => {
+  const dom = makeDom(`<main><ul><li id="adcell0942"><div role="article"><article role="none">
+    <div><span>Author</span><a href="/a/status/9401"><time>1h</time></a><span>广告</span></div>
+    <div dir="auto" class="text-body font-normal">buy stuff 9401</div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li></ul></main>`, { filter: { ads: true } });
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await wait(400);
+  const cell = doc.getElementById('adcell0942');
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'hidden initially');
+  const bar = cell.querySelector(':scope > .omx-hidden-bar');
+  assert.ok(bar, 'placeholder bar exists');
+  bar.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(100);
+  assert.ok(!cell.classList.contains('omx-cell-hidden'), 'click expands');
+  assert.match(bar.textContent, /已展开/);
+  assert.match(cell.textContent, /buy stuff 9401/, 'expanded content present');
+  // React re-render re-stamps the hiding class while attr + bar
+  // stay intact: the observer fast path must not skip repair.
+  cell.classList.add('omx-cell-hidden');
+  doc.body.appendChild(doc.createElement('div'));
+  await wait(600);
+  assert.ok(!cell.classList.contains('omx-cell-hidden'),
+    'stale omx-cell-hidden cleared on expanded cell');
+  assert.match(bar.textContent, /已展开/, 'bar still reads expanded');
+  assert.match(cell.textContent, /buy stuff 9401/, 'content still present');
+  // Variant: clone deleted AND stale class present — the
+  // restore path must clear the class as it reinserts.
+  const clone = cell.querySelector(':scope > [data-omx-clone]');
+  assert.ok(clone, 'restored clone present');
+  cell.classList.add('omx-cell-hidden');
+  clone.remove();
+  await wait(600);
+  assert.ok(!cell.classList.contains('omx-cell-hidden'),
+    'restore path clears stale omx-cell-hidden');
+  assert.match(cell.textContent, /buy stuff 9401/, 'clone reinserted');
+  window.close();
+});
+
+test('audit0942 P2-2: single-post page expand never marks html/body', async () => {
+  const dom = makeDom(`<main><ul><li id="adcell0943"><div role="article"><article role="none">
+    <div><span>Author</span><a href="/a/status/9402"><time>1h</time></a><span>广告</span></div>
+    <div dir="auto" class="text-body font-normal">buy stuff 9402</div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li></ul></main>`, { filter: { ads: true } });
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await wait(400);
+  const cell = doc.getElementById('adcell0943');
+  const bar = cell.querySelector(':scope > .omx-hidden-bar');
+  assert.ok(bar, 'placeholder bar exists');
+  bar.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(100);
+  assert.ok(cell.classList.contains('omx-cell-expanded'), 'cell marked expanded');
+  for (const el of [doc.body, doc.documentElement]) {
+    assert.ok(!el.classList.contains('omx-cell-expanded'),
+      `${el.tagName} must not carry the expanded marker`);
+    assert.equal(el.getAttribute('data-omx-expanded'), null,
+      `${el.tagName} must not carry data-omx-expanded`);
+  }
+  bar.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(100);
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'collapse re-hides');
+  assert.ok(!cell.classList.contains('omx-cell-expanded'), 'marker removed on collapse');
+  for (const el of [doc.body, doc.documentElement]) {
+    assert.ok(!el.classList.contains('omx-cell-expanded'),
+      `${el.tagName} marker-free after collapse`);
+  }
+  window.close();
+});
+
+test('audit0942 P2-1: spacer/tracking beside thread-nested clone does not discard stash or clone', async () => {
+  const dom = makeDom(`<main>
+    <div role="article" id="thread0942"><article role="none">
+      <div dir="auto" class="text-body font-normal">thread container</div>
+      <div role="article" id="nested0942"><article role="none">
+        <div><span>@spambot</span><a href="/spambot/status/9403"><time>1h</time></a></div>
+        <div dir="auto" class="text-body font-normal">blockmeword nested post</div>
+        <div role="group" aria-label="1 回复"><button class="x-engagement-button">like</button></div>
+      </article></div>
+      <div role="article" id="reply0942"><article role="none">
+        <div><span>@bob</span><a href="/bob/status/9404"><time>1h</time></a></div>
+        <div dir="auto" class="text-body font-normal">normal reply</div>
+        <div role="group" aria-label="1 回复"><button class="x-engagement-button">like</button></div>
+      </article></div>
+    </article></div>
+  </main>`, {
+    customJs: { enabled: true },
+    filter: { ads: false, adultSpam: false, customBlockWords: ['blockmeword'] },
+  });
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await wait(500);
+  const cell = doc.getElementById('nested0942');
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'nested post hidden as itself');
+  const bar = cell.querySelector(':scope > .omx-hidden-bar');
+  assert.ok(bar, 'bar inside the nested article cell');
+  bar.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(150);
+  assert.ok(!cell.classList.contains('omx-cell-hidden'), 'click expands nested post');
+  assert.match(cell.textContent, /blockmeword nested post/, 'expanded clone present');
+  // React inserts an empty spacer + tracking wrapper beside
+  // the clone: neither is identifiable post content, so the
+  // clone and the full stash must survive.
+  const spacer = doc.createElement('div');
+  spacer.setAttribute('aria-hidden', 'true');
+  spacer.style.height = '12px';
+  cell.appendChild(spacer);
+  const tracking = doc.createElement('div');
+  tracking.dataset.testid = 'placementTracking';
+  tracking.appendChild(doc.createElement('div'));
+  cell.appendChild(tracking);
+  await wait(400);
+  assert.match(cell.textContent, /blockmeword nested post/,
+    'clone survives spacer/tracking insertion');
+  assert.ok(cell.querySelector(':scope > [data-omx-clone]'), 'clone not discarded');
+  // Collapse + re-expand: the stash must still be the full
+  // post, not the spacer.
+  bar.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(200);
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'collapse re-hides');
+  bar.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(200);
+  assert.match(cell.textContent, /blockmeword nested post/,
+    'stash intact after collapse/expand with spacer present');
+  // Filter off: the clone is now watched in unhidden mode with
+  // no filter observer to rescue it. A spacer must not stop
+  // the watch, and deleting the clone must reinsert it.
+  window.__omx.patchSection('filter', { customBlockWords: [] });
+  await wait(400);
+  assert.ok(!cell.classList.contains('omx-cell-hidden'), 'filter off unhides');
+  assert.match(cell.textContent, /blockmeword nested post/, 'clone still showing');
+  const spacer2 = doc.createElement('div');
+  cell.appendChild(spacer2);
+  await wait(300);
+  assert.match(cell.textContent, /blockmeword nested post/,
+    'unhidden clone survives spacer (watch not stopped)');
+  const clone = cell.querySelector(':scope > [data-omx-clone]');
+  assert.ok(clone, 'clone present before deletion');
+  clone.remove();
+  await wait(400);
+  assert.match(cell.textContent, /blockmeword nested post/,
+    'clone watch reinserts after React deletes the clone');
+  window.close();
+});
+
+test('audit0942 P3-2: stopping one clone watch releases its observer target, others keep watching', async () => {
+  const ad = (id) => `<li id="ad${id}"><div role="article"><article role="none">
+    <div><span>Author</span><a href="/a/status/${id}"><time>1h</time></a><span>广告</span></div>
+    <div dir="auto" class="text-body font-normal">buy stuff ${id}</div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li>`;
+  const dom = makeDom(`<main><ul>${ad(9411)}
+    <li id="normal9412"><div role="article"><article role="none">
+    <div><span>Alice</span><a href="/alice/status/9412"><time>1h</time></a></div>
+    <div dir="auto" class="text-body font-normal">hello</div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li>${ad(9413)}</ul></main>`, { filter: { ads: true } });
+  const { window } = dom;
+  const doc = window.document;
+  // Spy on MutationObserver targets: observe() adds a target,
+  // disconnect() releases all of that observer's targets.
+  const RealMO = window.MutationObserver;
+  const records = [];
+  window.MutationObserver = class extends RealMO {
+    constructor(cb) {
+      super(cb);
+      this.__targets = new Set();
+      records.push(this);
+    }
+    observe(target, opts) {
+      this.__targets.add(target);
+      super.observe(target, opts);
+    }
+    disconnect() {
+      this.__targets.clear();
+      super.disconnect();
+    }
+  };
+  window.eval(bundle);
+  await wait(500);
+  const cell1 = doc.getElementById('ad9411');
+  const cell2 = doc.getElementById('ad9413');
+  const bar1 = cell1.querySelector(':scope > .omx-hidden-bar');
+  const bar2 = cell2.querySelector(':scope > .omx-hidden-bar');
+  assert.ok(bar1 && bar2, 'both placeholder bars exist');
+  bar1.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  bar2.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(200);
+  assert.match(cell1.textContent, /buy stuff 9411/, 'first post expanded');
+  assert.match(cell2.textContent, /buy stuff 9413/, 'second post expanded');
+  const watching = (cell) => records.some((r) => r.__targets.has(cell));
+  assert.ok(watching(cell1), 'clone watch observes first cell');
+  assert.ok(watching(cell2), 'clone watch observes second cell');
+  // Collapse the first post: its watch stops while the second
+  // is still expanded/watched.
+  bar1.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(300);
+  assert.ok(cell1.classList.contains('omx-cell-hidden'), 'first post collapsed');
+  assert.equal(watching(cell1), false,
+    'stopped clone watch no longer observes its cell');
+  assert.ok(watching(cell2), 'remaining clone watch still observes its cell');
+  assert.match(cell2.textContent, /buy stuff 9413/, 'second post still expanded');
+  window.close();
+});
+
+test('audit0943 P1-1: short-title article/link card is not a frame (timeline + popup)', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">main text</div>
+      <div class="article-card overflow-hidden" style="border-radius:16px">
+        <div class="article-cover relative aspect-video" data-testid="article-cover-image" aria-label="文章封面图片">
+          <img src="https://pbs.twimg.com/card_img/111.jpg">
+        </div>
+        <div class="article-title">Short title</div>
+        <div>Tiny summary.</div>
+      </div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/112"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">link post</div>
+      <a class="link-card overflow-hidden" href="https://example.com/story">
+        <div class="card-cover relative overflow-hidden aspect-video">
+          <img src="https://pbs.twimg.com/card_img/112.jpg">
+        </div>
+        <div>Short link</div>
+        <div>example.com</div>
+      </a>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  popupFetchMock(window, () => detailPayloadFor('111', 'main text'));
+  window.eval(bundle);
+  await sleepMs(150);
+  const card = doc.querySelector('main .article-card');
+  assert.equal(card.classList.contains('omx-media-frame'), false,
+    'short-title article card container is not the frame');
+  assert.equal(card.classList.contains('omx-media-cap'), false);
+  assert.equal(card.classList.contains('omx-ratio-frame'), false);
+  const linkCard = doc.querySelector('main .link-card');
+  assert.equal(linkCard.classList.contains('omx-media-frame'), false,
+    'short-title link card container is not the frame');
+  assert.equal(linkCard.classList.contains('omx-media-cap'), false);
+
+  // Popup clone: syncCloneMediaAncestors must not re-tag the card.
+  clickEl(window, doc.querySelector('main div[dir="auto"]'));
+  await sleepMs(300);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const cloneCard = popup.querySelector('.article-card');
+  assert.ok(cloneCard, 'article card cloned');
+  for (const cls of ['omx-media-frame', 'omx-media-shell', 'omx-media-cap', 'omx-ratio-frame']) {
+    assert.equal(cloneCard.classList.contains(cls), false,
+      `popup short-title card not tagged ${cls}`);
+  }
+  window.close();
+});
+
+test('audit0943 P1-2: popup translated post second text block is not a quote card', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">translated body</div>
+      <div><span>翻译自 英语</span><button class="translate-toggle">显示原文</button></div>
+      <div class="orig"><div dir="auto" class="text-body font-normal">original body</div></div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  popupFetchMock(window, () => detailPayloadFor('111', 'translated body'));
+  window.eval(bundle);
+  await sleepMs(80);
+  clickEl(window, doc.querySelector('main div[dir="auto"]'));
+  await sleepMs(300);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  assert.equal(popup.querySelector('[data-omx-quote-url]'), null,
+    'no quote-card marking on a translated post');
+  assert.equal(popup.querySelector('.orig').hasAttribute('data-omx-quote-pending'), false);
+  window.close();
+});
+
+test('audit0943 P2-4/P3-1: open-original DOM-link fallback; focus trap includes inputs', async () => {
+  // Only status link sits inside a role=link wrapper scope
+  // attribution reads as quoted, so tweetIdOf comes up empty;
+  // the footer must still land on the post, not x.com/home.
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span><span>@alice</span></a></div>
+      <div dir="auto" class="text-body font-normal">compact post</div>
+      <div role="link" class="own-wrap">
+        <div><a href="/bob"><span>Bob</span></a>
+        <a href="/alice/status/111"><time>1h</time></a></div>
+        <div dir="auto" class="text-body font-normal">wrapped text</div>
+      </div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  popupFetchMock(window, () => detailPayloadFor('111', 'compact post'));
+  window.eval(bundle);
+  await sleepMs(80);
+  clickEl(window, doc.querySelector('main div[dir="auto"]'));
+  await sleepMs(300);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const openBtn = popup.querySelector('.omx-tp-open, a[href*="/status/"]');
+  const hrefs = [...popup.querySelectorAll('a')].map((a) => a.href);
+  assert.ok(
+    hrefs.some((h) => h === 'https://x.com/alice/status/111'),
+    `open-original lands on the post, got ${hrefs.join(', ')}`,
+  );
+  assert.equal(popup.querySelector('.omx-tp-open')?.href,
+    'https://x.com/alice/status/111',
+    `footer open-original is the post, hrefs: ${hrefs.join(', ')}`);
+  assert.ok(openBtn, 'open button present');
+
+  // Focus trap: an input/contenteditable injected into the modal
+  // (clone typing surface) is in the Tab cycle.
+  const modal = popup.querySelector('.omx-tp-modal');
+  const input = doc.createElement('input');
+  input.className = 'trap-input';
+  modal.appendChild(input);
+  const editable = doc.createElement('div');
+  editable.setAttribute('contenteditable', 'true');
+  editable.className = 'trap-editable';
+  modal.appendChild(editable);
+  editable.focus();
+  assert.equal(doc.activeElement, editable);
+  const tabEv = new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+  editable.dispatchEvent(tabEv);
+  assert.equal(tabEv.defaultPrevented, true, 'Tab from last (editable) wraps');
+  const firstFocusable = modal.querySelector('a[href], button:not([disabled])');
+  assert.equal(doc.activeElement, firstFocusable, 'wraps to first focusable');
+  window.close();
+});
+
+test('audit0943 P2-1: stash cap eviction releases bar/hidden state, no dead expand', async () => {
+  const ad = (id) => `<li id="ad${id}"><div role="article"><article role="none">
+    <div><span>Author</span><a href="/a/status/${id}"><time>1h</time></a><span>广告</span></div>
+    <div dir="auto" class="text-body font-normal">buy stuff ${id}</div>
+    <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div></li>`;
+  const cells = Array.from({ length: 405 }, (_, i) => ad(20000 + i)).join('');
+  const dom = makeDom(`<main><ul>${cells}</ul></main>`, { filter: { ads: true } });
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await sleepMs(1500);
+  const first = doc.getElementById('ad20000');
+  // Oldest cells were cap-evicted: no placeholder bar, no hidden
+  // marks, nothing expandable-but-empty left behind.
+  assert.equal(first.querySelector('.omx-hidden-bar'), null,
+    'evicted cell has no dead placeholder bar');
+  assert.equal(first.classList.contains('omx-cell-hidden'), false,
+    'evicted cell hiding marks released');
+  assert.equal(first.hasAttribute('data-omx-hidden'), false);
+  // Cells within the cap still hide + expand normally.
+  const kept = doc.getElementById('ad20404');
+  const bar = kept.querySelector(':scope > .omx-hidden-bar:not(.omx-hidden-group-bar)')
+    || kept.querySelector('.omx-hidden-bar');
+  assert.ok(bar, 'kept cell still has its placeholder bar');
+  window.close();
+});

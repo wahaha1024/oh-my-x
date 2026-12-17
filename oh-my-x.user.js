@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.43
+// @version      0.9.44
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -11,7 +11,6 @@
 // @match        https://twitter.com/*
 // @grant        GM_addStyle
 // @grant        GM_addValueChangeListener
-// @grant        GM_deleteValue
 // @grant        GM_download
 // @grant        GM_getValue
 // @grant        GM_info
@@ -23,6 +22,8 @@
 // @connect      video.twimg.com
 // @connect      pbs.twimg.com
 // @connect      x.com
+// @connect      twitter.com
+// @connect      ton.twitter.com
 // @connect      raw.githubusercontent.com
 // @run-at       document-start
 // @noframes
@@ -166,7 +167,6 @@
     return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
   }
   var ENUMS = {
-    theme: ["auto", "dark", "light", "follow", "paper", "oled"],
     language: ["zh-CN", "en"],
     adultSpamLevel: ["conservative", "standard", "aggressive"],
     retweets: ["show", "hide"],
@@ -185,7 +185,7 @@
       for (const [key, value] of Object.entries(obj)) {
         if (isObject(value)) walk(value);
         else if (typeof value === "string" && ENUMS[key] && !ENUMS[key].includes(value)) {
-          obj[key] = ENUMS[key][0] === "auto" || key === "theme" ? "auto" : ENUMS[key][0];
+          obj[key] = ENUMS[key][0];
           if (key === "language") obj[key] = "zh-CN";
           if (key === "adultSpamLevel") obj[key] = "standard";
           if (key === "fontFamily") obj[key] = "system";
@@ -195,6 +195,8 @@
       }
     };
     walk(s);
+    if (!["auto", "dark", "light"].includes(s.theme)) s.theme = "auto";
+    if (!["follow", "paper", "oled"].includes(s.reading.theme)) s.reading.theme = "follow";
     s.reading.fontSize = clamp2(s.reading.fontSize, 10, 32, 15);
     s.reading.lineHeight = clamp2(s.reading.lineHeight, 1, 2.5, 1.6);
     s.reading.contentWidth = clamp2(s.reading.contentWidth, 320, 2e3, 655);
@@ -229,56 +231,70 @@
     }
     return s;
   }
-  function getSettings() {
-    registerSettingsSync();
-    if (cache) return cache;
-    let stored;
+  function readStoredSettings() {
     try {
-      stored = typeof GM_getValue === "function" ? GM_getValue(STORAGE_KEY, void 0) : void 0;
-      if (stored === void 0) {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) stored = JSON.parse(raw);
-      }
+      if (typeof GM_getValue === "function") return GM_getValue(STORAGE_KEY, void 0);
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? JSON.parse(raw) : void 0;
     } catch {
-      stored = void 0;
+      return void 0;
     }
-    cache = sanitize(merge(cloneDefaults(), stored));
+  }
+  function persistSettings(next) {
+    if (typeof GM_setValue === "function") {
+      GM_setValue(STORAGE_KEY, next);
+    } else {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    }
+  }
+  function migrateSettings(stored, s) {
     const storedLayout = isObject(stored) && isObject(stored.layout) ? stored.layout : null;
     if (storedLayout && typeof storedLayout.leftWidth === "number" && typeof storedLayout.centerWidth === "number" && typeof storedLayout.rightWidth === "number" && !("leftPct" in storedLayout) && !("centerPct" in storedLayout) && !("rightPct" in storedLayout)) {
       const total = storedLayout.leftWidth + storedLayout.centerWidth + storedLayout.rightWidth;
       if (total > 0) {
         const leftPct = Math.round(storedLayout.leftWidth / total * 100);
         const centerPct = Math.round(storedLayout.centerWidth / total * 100);
-        cache.layout = { ...cache.layout, leftPct, centerPct, rightPct: 100 - leftPct - centerPct };
+        s.layout = { ...s.layout, leftPct, centerPct, rightPct: 100 - leftPct - centerPct };
       }
     }
-    const l = cache.layout;
-    if (!l.defaultsMigrated && l.leftPct === OLD_LAYOUT_PCTS.leftPct && l.centerPct === OLD_LAYOUT_PCTS.centerPct && l.rightPct === OLD_LAYOUT_PCTS.rightPct && cache.reading.contentWidth === 600) {
-      cache.layout = { ...l, ...DEFAULT_LAYOUT_PCTS };
-      cache.reading = { ...cache.reading, contentWidth: 655 };
+    const l = s.layout;
+    if (!l.defaultsMigrated && l.leftPct === OLD_LAYOUT_PCTS.leftPct && l.centerPct === OLD_LAYOUT_PCTS.centerPct && l.rightPct === OLD_LAYOUT_PCTS.rightPct && s.reading.contentWidth === 600) {
+      s.layout = { ...l, ...DEFAULT_LAYOUT_PCTS };
+      s.reading = { ...s.reading, contentWidth: 655 };
     }
-    if (!cache.layout.defaultsMigrated && (l.imageScale === 1 || l.imageScale === 0.85 || l.imageScale === 0.7)) {
-      cache.layout = { ...cache.layout, imageScale: 0.5 };
+    if (!s.layout.defaultsMigrated && (l.imageScale === 1 || l.imageScale === 0.85 || l.imageScale === 0.7)) {
+      s.layout = { ...s.layout, imageScale: 0.5 };
     }
-    if (!cache.layout.defaultsMigrated) {
-      cache.layout = { ...cache.layout, defaultsMigrated: true };
-      try {
-        if (typeof GM_setValue === "function") GM_setValue(STORAGE_KEY, cache);
-      } catch {
-      }
+    if (!s.layout.defaultsMigrated) {
+      s.layout = { ...s.layout, defaultsMigrated: true };
     }
     if (!isObject(stored) || !isObject(stored.layout) || !("fullWidth" in stored.layout)) {
-      cache.layout = { ...cache.layout, fullWidth: false };
+      s.layout = { ...s.layout, fullWidth: false };
     }
-    if (!cache.posts.optInMigrated) {
-      cache.posts = { ...cache.posts, enabled: false, optInMigrated: true };
+    if (!s.posts.optInMigrated) {
+      s.posts = { ...s.posts, enabled: false, optInMigrated: true };
+    }
+    return sanitize(s);
+  }
+  function getSettings() {
+    registerSettingsSync();
+    if (cache) return cache;
+    const stored = readStoredSettings();
+    const merged = sanitize(merge(cloneDefaults(), stored));
+    const before = JSON.stringify(merged);
+    cache = migrateSettings(stored, merged);
+    if (JSON.stringify(cache) !== before) {
+      try {
+        persistSettings(cache);
+      } catch {
+      }
     }
     return cache;
   }
   var syncRegistered = false;
   function adoptExternalSettings(newValue) {
     if (!isObject(newValue)) return;
-    const next = sanitize(merge(cloneDefaults(), newValue));
+    const next = migrateSettings(newValue, sanitize(merge(cloneDefaults(), newValue)));
     if (cache && JSON.stringify(cache) === JSON.stringify(next)) return;
     cache = next;
     for (const fn of listeners) {
@@ -291,15 +307,18 @@
   function registerSettingsSync() {
     if (syncRegistered) return;
     syncRegistered = true;
+    let gmListener = false;
     try {
       if (typeof GM_addValueChangeListener === "function") {
         GM_addValueChangeListener(STORAGE_KEY, (_k, _old, newValue, remote) => {
           if (!remote) return;
           adoptExternalSettings(newValue);
         });
+        gmListener = true;
       }
     } catch {
     }
+    if (gmListener) return;
     try {
       if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
         window.addEventListener("storage", (event) => {
@@ -316,13 +335,9 @@
   function syncCacheFromStorage() {
     registerSettingsSync();
     try {
-      let stored = typeof GM_getValue === "function" ? GM_getValue(STORAGE_KEY, void 0) : void 0;
-      if (stored === void 0) {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) stored = JSON.parse(raw);
-      }
+      const stored = readStoredSettings();
       if (!isObject(stored) || !cache) return;
-      const next = sanitize(merge(cloneDefaults(), stored));
+      const next = migrateSettings(stored, sanitize(merge(cloneDefaults(), stored)));
       if (JSON.stringify(cache) !== JSON.stringify(next)) cache = next;
     } catch {
     }
@@ -331,14 +346,9 @@
     next = sanitize(next);
     cache = next;
     try {
-      if (typeof GM_setValue === "function") GM_setValue(STORAGE_KEY, next);
-      else localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      persistSettings(next);
     } catch (err2) {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        console.error("[Oh My X] failed to persist settings", err2);
-      }
+      console.error("[Oh My X] failed to persist settings", err2);
     }
     for (const fn of listeners) {
       try {
@@ -365,7 +375,10 @@
     return () => listeners.delete(fn);
   }
   function resetSettings() {
-    saveSettings(cloneDefaults());
+    const next = cloneDefaults();
+    next.posts.optInMigrated = true;
+    next.layout.defaultsMigrated = true;
+    saveSettings(next);
     return getSettings();
   }
   function exportSettings() {
@@ -381,6 +394,8 @@
     }
     const next = sanitize(merge(getSettings(), parsed.settings));
     next.customJs = { ...next.customJs, enabled: false };
+    next.posts = { ...next.posts, optInMigrated: true };
+    next.layout = { ...next.layout, defaultsMigrated: true };
     saveSettings(next);
     return next;
   }
@@ -388,11 +403,37 @@
   // src/core/update.ts
   var UPDATE_URL = "https://raw.githubusercontent.com/wahaha1024/oh-my-x/gh-pages/oh-my-x.user.js";
   function compareVersions(a, b) {
-    const pa = String(a).split(".").map((n) => parseInt(n, 10) || 0);
-    const pb = String(b).split(".").map((n) => parseInt(n, 10) || 0);
-    for (let i2 = 0; i2 < Math.max(pa.length, pb.length); i2++) {
-      const d = (pa[i2] || 0) - (pb[i2] || 0);
+    const parse = (v) => {
+      const clean = String(v).trim().replace(/^v/i, "").split("+")[0];
+      const dash = clean.indexOf("-");
+      const corePart = dash === -1 ? clean : clean.slice(0, dash);
+      const prePart = dash === -1 ? null : clean.slice(dash + 1);
+      return {
+        core: corePart.split(".").map((n) => parseInt(n, 10) || 0),
+        pre: prePart ? prePart.split(".").filter(Boolean) : null
+      };
+    };
+    const pa = parse(a);
+    const pb = parse(b);
+    for (let i2 = 0; i2 < Math.max(pa.core.length, pb.core.length); i2++) {
+      const d = (pa.core[i2] || 0) - (pb.core[i2] || 0);
       if (d !== 0) return d;
+    }
+    if (pa.pre === null && pb.pre === null) return 0;
+    if (pa.pre === null) return 1;
+    if (pb.pre === null) return -1;
+    for (let i2 = 0; i2 < Math.max(pa.pre.length, pb.pre.length); i2++) {
+      const x2 = pa.pre[i2];
+      const y = pb.pre[i2];
+      if (x2 === void 0) return -1;
+      if (y === void 0) return 1;
+      if (x2 === y) continue;
+      const nx = /^\d+$/.test(x2) ? Number(x2) : null;
+      const ny = /^\d+$/.test(y) ? Number(y) : null;
+      if (nx !== null && ny !== null) return nx - ny;
+      if (nx !== null) return -1;
+      if (ny !== null) return 1;
+      return x2 < y ? -1 : 1;
     }
     return 0;
   }
@@ -443,6 +484,15 @@
         done();
         notify("检查更新超时，已打开更新页");
         window.open(UPDATE_URL, "_blank");
+      },
+      // Abort (manager/user cancelled the request) previously had
+      // no handler, so `checking` stayed true and every later
+      // check silently no-oped for the rest of the session. Unlock
+      // and report; don't open the update page for a cancellation.
+      // (Cast: globals.d.ts does not declare onabort yet.)
+      onabort: () => {
+        done();
+        notify("检查更新已取消");
       }
     });
   }
@@ -599,24 +649,32 @@ ${handle}`.toLowerCase();
     }
     return false;
   }
-  function walkTweets(node, out, promotedCtx = false) {
+  function walkTweets(node, out, promotedCtx = false, seen2 = /* @__PURE__ */ new Set()) {
     if (!node || typeof node !== "object") return;
+    if (seen2.has(node)) return;
+    seen2.add(node);
     if (Array.isArray(node)) {
-      for (const item of node) walkTweets(item, out, promotedCtx);
+      for (const item of node) walkTweets(item, out, promotedCtx, seen2);
       return;
     }
     const obj = node;
     const ctx = promotedCtx || typeof obj.entryId === "string" && /^promoted/i.test(obj.entryId) || Boolean(obj.promotedMetadata || obj.promoted_metadata);
     if (obj.__typename === "Tweet" && (obj.legacy || obj.rest_id)) {
       out.push(ctx && !isPromoted(obj) ? { ...obj, promotedMetadata: true } : obj);
+      const legacy = obj.legacy ?? {};
+      const resultOf = (v) => v && typeof v === "object" ? v.result : void 0;
+      walkTweets(resultOf(legacy.retweeted_status_result), out, ctx, seen2);
+      walkTweets(resultOf(obj.quoted_status_result), out, false, seen2);
+      walkTweets(resultOf(legacy.quoted_status_result), out, false, seen2);
       return;
     }
-    for (const value of Object.values(obj)) walkTweets(value, out, ctx);
+    for (const value of Object.values(obj)) walkTweets(value, out, ctx, seen2);
   }
   function harvestPayload(payload) {
     if (!getSettings().enabled) return;
     const results = [];
     walkTweets(payload, results);
+    const byId = /* @__PURE__ */ new Map();
     for (const result of results) {
       const id = String(
         result.rest_id || result.legacy?.id_str || ""
@@ -639,6 +697,18 @@ ${handle}`.toLowerCase();
         spamReason,
         raw: result
       };
+      const prior = byId.get(id);
+      if (prior) {
+        prior.isPromoted = prior.isPromoted || tweet.isPromoted;
+        if (!prior.isAdultSpam && tweet.isAdultSpam) {
+          prior.isAdultSpam = true;
+          prior.spamReason = tweet.spamReason;
+        }
+        continue;
+      }
+      byId.set(id, tweet);
+    }
+    for (const tweet of byId.values()) {
       for (const sink of sinks) {
         try {
           sink(tweet);
@@ -889,7 +959,7 @@ ${handle}`.toLowerCase();
       const originalFetch = win.fetch;
       win.fetch = function patchedFetch(...args) {
         const input = args[0];
-        const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+        const url = typeof input === "string" ? input : input && typeof input.url === "string" ? input.url : String(input);
         const promise = originalFetch.apply(this, args);
         if (shouldInspect(url)) {
           promise.then((res) => {
@@ -941,10 +1011,11 @@ ${handle}`.toLowerCase();
 
   // src/core/styles.ts
   var ROOT_ID = "omx-root";
+  var TOP_ID = "omx-top";
   var STYLE_ID = "omx-style";
   var LAYOUT_STYLE_ID = "omx-layout-style";
   var BASE_CSS = `
-#${ROOT_ID} {
+#${ROOT_ID}, #${TOP_ID} {
   --omx-bg: #131417;
   --omx-surface: #1a1c21;
   --omx-surface-2: #21242b;
@@ -974,10 +1045,6 @@ ${handle}`.toLowerCase();
   --omx-glass-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --omx-font: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --omx-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
-  position: fixed;
-  z-index: 2147483000;
-  right: 18px;
-  top: 76px;
   font-family: var(--omx-font);
   font-size: 13px;
   line-height: 1.5;
@@ -985,7 +1052,25 @@ ${handle}`.toLowerCase();
   -webkit-font-smoothing: antialiased;
 }
 
-#${ROOT_ID}[data-theme="light"] {
+#${ROOT_ID} {
+  position: fixed;
+  z-index: 2147483000;
+  right: 18px;
+  top: 76px;
+}
+
+/* Toast/menu layer: full-viewport but click-through; only its
+   children (the menu) take pointer events. Sits above the popup
+   (…3003) and lightbox (…3004). */
+#${TOP_ID} {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483006;
+  pointer-events: none;
+}
+#${TOP_ID} > * { pointer-events: auto; }
+
+#${ROOT_ID}[data-theme="light"], #${TOP_ID}[data-theme="light"] {
   --omx-bg: #f5f5f5;
   --omx-surface: #ffffff;
   --omx-surface-2: #f0f0f0;
@@ -1013,7 +1098,7 @@ ${handle}`.toLowerCase();
   --omx-glass-shadow: 0 8px 32px rgba(0, 0, 0, .16);
 }
 
-#${ROOT_ID} * { box-sizing: border-box; }
+#${ROOT_ID} *, #${TOP_ID} * { box-sizing: border-box; }
 
 .omx-badge {
   width: 44px;
@@ -1312,9 +1397,10 @@ ${handle}`.toLowerCase();
 
 /* Tweet popup (click a tweet to view it in place, no navigation). The
    modal background is set from the page at open time so the cloned
-   tweet keeps X's own theme colours. Stacking: panel <=3002 < popup
-   3003 < lightbox 3004, so photos inside the popup still open the
-   lightbox above it.
+   tweet keeps X's own theme colours. Stacking: panel (root …3000) < popup …3003 < lightbox
+   …3004 < inline menu …3005 < toast …3006 (menu/toast in the
+   body-level #omx-top layer), so photos inside the popup still
+   open the lightbox above it and action toasts stay visible.
    Glass look (from the Liquid Glass UI library, CSS-only tier):
    tint 0.6 + blur 10.25px + saturate 1.5, 38px radius, backdrop
    dim 0.3, spring-like rise. No JS engine, no dependency. */
@@ -1954,7 +2040,10 @@ ${handle}`.toLowerCase();
   font-size: 12px;
   box-shadow: var(--omx-glass-shadow), var(--omx-glass-highlight);
   animation: omx-in .14s ease-out;
-  z-index: 2147483001;
+  /* In #omx-top (…3006): above popup …3003 and lightbox …3004.
+     Toasts never take clicks. */
+  z-index: 2147483006;
+  pointer-events: none;
 }
 
 .omx-health {
@@ -2074,7 +2163,9 @@ ${handle}`.toLowerCase();
 /* Overflow menu behind the action-bar "···" button (v0.9.33). */
 .omx-inline-menu {
   position: fixed;
-  z-index: 2147483002;
+  /* In #omx-top: above popup …3003 and lightbox …3004,
+     below toasts …3006. */
+  z-index: 2147483005;
   width: 176px;
   padding: 6px;
   display: flex;
@@ -2119,6 +2210,49 @@ ${handle}`.toLowerCase();
   .omx-panel { width: calc(100vw - 20px); }
 }
 `;
+  function styleParent() {
+    return document.head || document.documentElement || null;
+  }
+  var deferGenerations = /* @__PURE__ */ new Map();
+  function whenDocumentRoot(key, fn) {
+    if (document.documentElement) {
+      deferGenerations.set(key, (deferGenerations.get(key) || 0) + 1);
+      fn();
+      return;
+    }
+    const generation = (deferGenerations.get(key) || 0) + 1;
+    deferGenerations.set(key, generation);
+    let done = false;
+    const retry = () => {
+      if (done || !document.documentElement) return;
+      done = true;
+      document.removeEventListener("DOMContentLoaded", retry);
+      document.removeEventListener("readystatechange", retry);
+      if (deferGenerations.get(key) === generation) fn();
+    };
+    document.addEventListener("DOMContentLoaded", retry);
+    document.addEventListener("readystatechange", retry);
+  }
+  function appendToDocument(el) {
+    const parent = styleParent() || document.body;
+    if (!parent) return false;
+    parent.appendChild(el);
+    return true;
+  }
+  function ensureTopLayer() {
+    let top = document.getElementById(TOP_ID);
+    if (!top) {
+      top = document.createElement("div");
+      top.id = TOP_ID;
+    }
+    if (top.parentElement !== document.body) {
+      if (!document.body) return null;
+      document.body.appendChild(top);
+    }
+    const rootTheme = document.getElementById(ROOT_ID)?.dataset.theme;
+    top.dataset.theme = rootTheme || resolveTheme(getSettings().theme);
+    return top;
+  }
   function installStyles() {
     if (document.getElementById(STYLE_ID)) return;
     const css = BASE_CSS;
@@ -2129,7 +2263,9 @@ ${handle}`.toLowerCase();
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = css;
-    (document.head || document.documentElement).appendChild(style);
+    if (!appendToDocument(style)) {
+      whenDocumentRoot("installStyles", installStyles);
+    }
   }
   function detectXTheme() {
     try {
@@ -2157,6 +2293,10 @@ ${handle}`.toLowerCase();
     return detectXTheme()?.theme ?? (window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark");
   }
   function applyLayout(layout) {
+    if (!document.documentElement) {
+      whenDocumentRoot("applyLayout", () => applyLayout(layout));
+      return;
+    }
     const old = document.getElementById(LAYOUT_STYLE_ID);
     if (old) old.remove();
     const root2 = document.documentElement;
@@ -2902,7 +3042,7 @@ ${handle}`.toLowerCase();
     const style = document.createElement("style");
     style.id = LAYOUT_STYLE_ID;
     style.textContent = css;
-    (document.head || document.documentElement).appendChild(style);
+    appendToDocument(style);
   }
   var READING_STYLE_ID = "omx-reading-style";
   var FONT_STACKS = {
@@ -2913,6 +3053,10 @@ ${handle}`.toLowerCase();
     serif: 'Georgia, "Songti SC", "SimSun", serif'
   };
   function applyReading(reading, layout) {
+    if (!document.documentElement) {
+      whenDocumentRoot("applyReading", () => applyReading(reading, layout));
+      return;
+    }
     const old = document.getElementById(READING_STYLE_ID);
     if (old) old.remove();
     if (!getSettings().enabled) return;
@@ -2956,7 +3100,7 @@ ${handle}`.toLowerCase();
     const style = document.createElement("style");
     style.id = READING_STYLE_ID;
     style.textContent = css;
-    (document.head || document.documentElement).appendChild(style);
+    appendToDocument(style);
   }
   var EYE_CARE_OVERLAY_ID = "omx-eye-care-overlay";
   var EYE_CARE_COLORS = {
@@ -2976,7 +3120,13 @@ ${handle}`.toLowerCase();
       el = document.createElement("div");
       el.id = EYE_CARE_OVERLAY_ID;
       el.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;pointer-events:none;z-index:2147482900;";
-      (document.documentElement || document.body).appendChild(el);
+    }
+    if (el.parentElement !== document.body) {
+      if (!document.body) {
+        document.addEventListener("DOMContentLoaded", () => applyEyeCare(), { once: true });
+        return;
+      }
+      document.body.appendChild(el);
     }
     const mode = EYE_CARE_COLORS[s.mode] ? s.mode : "green";
     el.style.backgroundColor = EYE_CARE_COLORS[mode];
@@ -2993,6 +3143,10 @@ ${handle}`.toLowerCase();
   var APPEARANCE_STYLE_ID = "omx-appearance-style";
   var CUSTOM_CSS_ID = "omx-custom-css";
   function applyAppearance(a) {
+    if (!document.documentElement) {
+      whenDocumentRoot("applyAppearance", () => applyAppearance(a));
+      return;
+    }
     const old = document.getElementById(APPEARANCE_STYLE_ID);
     if (old) old.remove();
     if (!getSettings().enabled) {
@@ -3018,14 +3172,14 @@ ${handle}`.toLowerCase();
     const style = document.createElement("style");
     style.id = APPEARANCE_STYLE_ID;
     style.textContent = css;
-    (document.head || document.documentElement).appendChild(style);
+    appendToDocument(style);
     const custom = document.getElementById(CUSTOM_CSS_ID);
     if (custom) custom.remove();
     if (a.customCss.trim()) {
       const s = document.createElement("style");
       s.id = CUSTOM_CSS_ID;
       s.textContent = a.customCss;
-      (document.head || document.documentElement).appendChild(s);
+      appendToDocument(s);
     }
   }
 
@@ -3407,7 +3561,7 @@ ${handle}`.toLowerCase();
     "settings.customJs.url": "远程 JS 地址（每次加载时拉取执行）",
     "settings.customJs.code": "自定义 JS 代码（每次加载时执行）",
     "settings.customJs.run": "立即运行",
-    "settings.customJs.hint": "在脚本自身初始化后执行，可操作页面 DOM；window.__omx 提供版本号、设置与布局函数。代码在页面环境里运行（可用 omx、document、window，没有 GM_* 接口）。远程地址只支持已授权的 raw.githubusercontent.com，不要运行不信任的代码。",
+    "settings.customJs.hint": "在脚本自身初始化后执行，可操作页面 DOM；window.__omx 为只读句柄：version、getSettings()（副本，自定义 JS 代码/地址已脱敏）、applyLayout()、applyReading()，没有写入设置的方法。代码在页面环境里运行（可用 omx、document、window，没有 GM_* 接口）。远程地址只支持已授权的 raw.githubusercontent.com，不要运行不信任的代码。",
     "settings.customJs.failed": "自定义 JS 执行失败",
     "settings.customJs.urlFailed": "自定义 JS 地址拉取失败",
     "settings.customJs.ran": "自定义 JS 已运行",
@@ -3639,7 +3793,7 @@ ${handle}`.toLowerCase();
     "settings.customJs.url": "Remote JS URL (fetched and run on every load)",
     "settings.customJs.code": "Custom JS code (runs on every load)",
     "settings.customJs.run": "Run now",
-    "settings.customJs.hint": "Runs after the script's own setup and can touch the page DOM; window.__omx exposes the version, settings and layout functions. Code runs in the page context (omx, document, window; no GM_* APIs). Remote URLs must be on raw.githubusercontent.com (already allowed); never run code you don't trust.",
+    "settings.customJs.hint": "Runs after the script's own setup and can touch the page DOM; window.__omx is a read-only handle: version, getSettings() (a copy with the custom-JS code/URL redacted), applyLayout() and applyReading() — no methods that write settings. Code runs in the page context (omx, document, window; no GM_* APIs). Remote URLs must be on raw.githubusercontent.com (already allowed); never run code you don't trust.",
     "settings.customJs.failed": "Custom JS failed",
     "settings.customJs.urlFailed": "Failed to fetch custom JS URL",
     "settings.customJs.ran": "Custom JS ran",
@@ -4636,6 +4790,13 @@ ${handle}`.toLowerCase();
   ];
   var PROMOTED_ATTRIBUTION_RE = /^(promoted|sponsored)\s+by\s+\S|由\s*.{1,40}?\s*(推广|推廣|赞助|贊助)$/i;
   var normLabel = (s) => s.replace(/[​-‍﻿]/g, "").replace(/\s+/g, " ").replace(/^[·•|]\s*|\s*[·•|]$/g, "").trim();
+  var PROMOTED_LABELS_LOWER = PROMOTED_LABELS.map((l) => l.toLowerCase());
+  function mightContainPromoted(text) {
+    if (!text) return false;
+    const lower = text.toLowerCase();
+    if (PROMOTED_LABELS_LOWER.some((label) => lower.includes(label))) return true;
+    return /(promoted|sponsored)\s+by\s+\S|由\s*.{1,40}?\s*(推广|推廣|赞助|贊助)/i.test(text);
+  }
   var FILTERED_IDS = /* @__PURE__ */ new Map();
   var FILTERED_IDS_CAP = 2e3;
   function setFilteredId(id, reason, detail = "") {
@@ -4749,14 +4910,14 @@ ${handle}`.toLowerCase();
   }
   function isRetweet(article) {
     const ctx = article.querySelector('[data-testid="socialContext"]');
-    if (/retweeted|转推了|轉推了|转发|リポスト|리트윗/i.test(ctx?.textContent || "")) return true;
+    if (/reposted|retweeted|已转帖|转帖了|已轉帖|轉帖了|已转推|转推了|已轉推|轉推了|转发|轉發|リポスト|리트윗|리포스트/i.test(ctx?.textContent || "")) return true;
     const inner = article.querySelector(":scope > article") || article;
     const head = inner.firstElementChild;
     if (!head) return false;
     for (const el of head.querySelectorAll("*")) {
       if (el.children.length !== 0) continue;
       const text = (el.textContent || "").trim();
-      if (text.length > 0 && text.length < 40 && /(转推了|轉推了|reposted|retweeted|リポスト|리트윗)$/i.test(text)) {
+      if (text.length > 0 && text.length < 40 && (/^(?:reposted|retweeted) by\b/i.test(text) || /(?:已转帖|转帖了|已轉帖|轉帖了|已转推|转推了|已轉推|轉推了|reposted|retweeted|リポスト(?:しました)?|(?:리트윗|리포스트)(?:했습니다)?)$/i.test(text))) {
         return true;
       }
     }
@@ -5857,9 +6018,12 @@ ${handle}`.toLowerCase();
   function isPromotedCell(article) {
     const social = article.querySelector('[data-testid="socialContext"]');
     if (social) {
-      const socialText = (social.innerText || social.textContent || "").trim();
-      if (PROMOTED_LABELS.includes(normLabel(socialText)) || PROMOTED_ATTRIBUTION_RE.test(socialText)) {
-        return true;
+      const socialRaw = social.textContent || "";
+      if (mightContainPromoted(socialRaw)) {
+        const socialText = (social.innerText || socialRaw).trim();
+        if (PROMOTED_LABELS.includes(normLabel(socialText)) || PROMOTED_ATTRIBUTION_RE.test(socialText)) {
+          return true;
+        }
       }
     }
     const videoRegion = videoRegionAncestors(article);
@@ -5898,7 +6062,7 @@ ${handle}`.toLowerCase();
         }
         if (href.includes("/i/article/")) continue;
       }
-      const text = (el.innerText || el.textContent || "").trim();
+      const text = (el.textContent || "").trim();
       if (!text || text.length > 40) continue;
       if (PROMOTED_LABELS.includes(normLabel(text))) return true;
       if (PROMOTED_ATTRIBUTION_RE.test(text)) return true;
@@ -6059,6 +6223,7 @@ ${handle}`.toLowerCase();
   function startFiltering() {
     const dirty = /* @__PURE__ */ new Set();
     const flush2 = debounce(() => {
+      if (observing) maintenance();
       const batch = Array.from(dirty);
       dirty.clear();
       scanArticles(batch);
@@ -6073,8 +6238,7 @@ ${handle}`.toLowerCase();
     const isOwnNode = (node) => node instanceof Element && (node.classList.contains("omx-hidden-bar") || node.classList.contains("omx-inline-btn") || node.id === "omx-root" || // Popup clone churn (open, comment load, media wiring) is
     // an excluded context; never queue scans for it.
     node.closest(".omx-tweet-popup, .omx-lightbox, #omx-root") !== null);
-    if (observer) observer.disconnect();
-    observer = new MutationObserver((mutations) => {
+    function maintenance() {
       if (pruneDisconnectedCells() > 0) scheduleRegroup();
       for (const cell of HIDDEN_CELLS.keys()) {
         if (!cell.isConnected) continue;
@@ -6092,7 +6256,6 @@ ${handle}`.toLowerCase();
             const hiddenId = HIDDEN_CELLS.get(cell) || "";
             if (real && realId && hiddenId && realId !== hiddenId) {
               dirty.add(real);
-              flush2();
             } else {
               hideCell(
                 cell,
@@ -6107,7 +6270,6 @@ ${handle}`.toLowerCase();
         }
         if (article && isFilterExcludedContext(article)) {
           dirty.add(article);
-          flush2();
           continue;
         }
         if (cell.classList.contains("omx-cell-hidden") && cell.getAttribute(HIDDEN_ATTR) === HIDDEN_REASON.get(cell) && HIDDEN_BARS.get(cell)?.parentNode === cell) continue;
@@ -6120,11 +6282,11 @@ ${handle}`.toLowerCase();
           );
           continue;
         }
-        if (article) {
-          dirty.add(article);
-          flush2();
-        }
+        if (article) dirty.add(article);
       }
+    }
+    if (observer) observer.disconnect();
+    observer = new MutationObserver((mutations) => {
       for (const m of mutations) {
         if (m.type === "childList" && m.target instanceof Element) {
           const changed = m.target.closest(ARTICLE_SELECTOR);
@@ -6148,8 +6310,8 @@ ${handle}`.toLowerCase();
           }
           queueArticle(node);
         }
-        if (dirty.size > 0) flush2();
       }
+      flush2();
     });
     let lastFilterKey = "";
     const invalidateStaleVerdicts = () => {
@@ -6279,36 +6441,46 @@ ${handle}`.toLowerCase();
   var dbPromise = null;
   function openDb() {
     if (dbPromise) return dbPromise;
-    dbPromise = new Promise((resolve, reject) => {
+    const promise = new Promise((resolve, reject) => {
+      let settled = false;
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_POSTS)) {
-          const store = db.createObjectStore(STORE_POSTS, { keyPath: "id" });
-          store.createIndex("capturedAt", "capturedAt");
-          store.createIndex("author", "author");
-        }
+        const posts = db.objectStoreNames.contains(STORE_POSTS) ? req.transaction.objectStore(STORE_POSTS) : db.createObjectStore(STORE_POSTS, { keyPath: "id" });
+        if (!posts.indexNames.contains("capturedAt")) posts.createIndex("capturedAt", "capturedAt");
+        if (!posts.indexNames.contains("author")) posts.createIndex("author", "author");
         if (!db.objectStoreNames.contains(STORE_DOWNLOADS)) {
           db.createObjectStore(STORE_DOWNLOADS, { keyPath: "url" });
         }
       };
       req.onsuccess = () => {
         const db = req.result;
+        if (settled) {
+          db.close();
+          return;
+        }
+        settled = true;
         db.onversionchange = () => {
           db.close();
-          dbPromise = null;
+          if (dbPromise === promise) dbPromise = null;
+        };
+        db.onclose = () => {
+          if (dbPromise === promise) dbPromise = null;
         };
         resolve(db);
       };
       req.onerror = () => {
-        dbPromise = null;
+        settled = true;
+        if (dbPromise === promise) dbPromise = null;
         reject(req.error);
       };
       req.onblocked = () => {
-        dbPromise = null;
+        settled = true;
+        if (dbPromise === promise) dbPromise = null;
         reject(new Error("IndexedDB open blocked by another tab"));
       };
     });
+    dbPromise = promise;
     return dbPromise;
   }
   function tx(mode, fn) {
@@ -6342,31 +6514,76 @@ ${handle}`.toLowerCase();
   async function clearPosts() {
     await tx("readwrite", (store) => store.clear());
   }
+  async function countPosts() {
+    return tx("readonly", (store) => store.count());
+  }
+  var isRemovable = (p) => !p.pinned && !p.favorite && !p.readLater && !p.note;
+  async function deleteOldestPosts(limit, before) {
+    if (limit <= 0) return;
+    const db = await openDb();
+    await new Promise((resolve, reject) => {
+      const t2 = db.transaction(STORE_POSTS, "readwrite");
+      const store = t2.objectStore(STORE_POSTS);
+      let deleted = 0;
+      t2.oncomplete = () => resolve();
+      t2.onabort = () => reject(t2.error || new Error("IndexedDB transaction aborted"));
+      t2.onerror = () => reject(t2.error);
+      if (store.indexNames.contains("capturedAt")) {
+        const range = Number.isFinite(before) ? IDBKeyRange.upperBound(before, true) : void 0;
+        const req = store.index("capturedAt").openCursor(range);
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor || deleted >= limit) return;
+          if (isRemovable(cursor.value)) {
+            cursor.delete();
+            deleted += 1;
+          }
+          if (deleted < limit) cursor.continue();
+        };
+        req.onerror = () => reject(req.error);
+      } else {
+        const req = store.getAll();
+        req.onsuccess = () => {
+          const removable = req.result.filter((p) => isRemovable(p) && p.capturedAt < before).sort((a, b) => a.capturedAt - b.capturedAt);
+          for (const p of removable.slice(0, limit)) store.delete(p.id);
+        };
+        req.onerror = () => reject(req.error);
+      }
+    });
+  }
   async function trimPosts(max) {
-    const all = await getAllPosts();
-    if (all.length <= max) return;
-    const removable = all.filter((p) => !p.pinned && !p.favorite && !p.readLater && !p.note).sort((a, b) => a.capturedAt - b.capturedAt);
-    const overflow = all.length - max;
-    for (let i2 = 0; i2 < Math.min(overflow, removable.length); i2 += 1) {
-      await deletePost(removable[i2].id);
-    }
+    const total = await countPosts();
+    if (total <= max) return;
+    await deleteOldestPosts(total - max, Number.POSITIVE_INFINITY);
   }
   async function autoClean(days) {
     if (days <= 0) return;
     const cutoff = Date.now() - days * 864e5;
-    const all = await getAllPosts();
-    for (const p of all) {
-      if (!p.pinned && !p.favorite && !p.readLater && !p.note && p.capturedAt < cutoff) {
-        await deletePost(p.id);
-      }
-    }
+    await deleteOldestPosts(Number.POSITIVE_INFINITY, cutoff);
   }
+  var DOWNLOADS_CAP = 5e3;
+  var DOWNLOADS_TRIM_TO = 4500;
   async function recordDownload(url, postId, name) {
     const db = await openDb();
     await new Promise((resolve, reject) => {
       const t2 = db.transaction(STORE_DOWNLOADS, "readwrite");
-      t2.objectStore(STORE_DOWNLOADS).put({ url, postId, name, at: Date.now() });
+      const store = t2.objectStore(STORE_DOWNLOADS);
+      store.put({ url, postId, name, at: Date.now() });
+      const countReq = store.count();
+      countReq.onsuccess = () => {
+        if (countReq.result <= DOWNLOADS_CAP) return;
+        const allReq = store.getAll();
+        allReq.onsuccess = () => {
+          const rows = allReq.result.sort((a, b) => (a.at || 0) - (b.at || 0));
+          for (const row of rows.slice(0, rows.length - DOWNLOADS_TRIM_TO)) {
+            store.delete(row.url);
+          }
+        };
+        allReq.onerror = () => reject(allReq.error);
+      };
+      countReq.onerror = () => reject(countReq.error);
       t2.oncomplete = () => resolve();
+      t2.onabort = () => reject(t2.error || new Error("IndexedDB transaction aborted"));
       t2.onerror = () => reject(t2.error);
     });
   }
@@ -7058,10 +7275,10 @@ ${handle}`.toLowerCase();
       if (which === 1) {
         if (isCenterFill()) {
           const newLeft2 = sideValue(
-            snap(drag2.left + dx, step2),
+            snap(drag2.origLeft + dx, step2),
             minLeftPct(),
-            Math.max(0, 100 - drag2.right - 10),
-            Math.min(40, 100 - centerFloor - drag2.right)
+            Math.max(0, 100 - drag2.origRight - 10),
+            Math.min(40, 100 - centerFloor - drag2.origRight)
           );
           drag2.left = Math.round(newLeft2 * 10) / 10;
           scheduleSave({ leftPct: drag2.left });
@@ -7073,9 +7290,9 @@ ${handle}`.toLowerCase();
           });
           return;
         }
-        const pair = drag2.left + drag2.center;
+        const pair = drag2.origLeft + drag2.origCenter;
         const newLeft = sideValue(
-          snap(drag2.left + dx, step2),
+          snap(drag2.origLeft + dx, step2),
           minLeftPct(),
           Math.max(0, pair - 10),
           Math.min(40, pair - centerFloor)
@@ -7087,10 +7304,10 @@ ${handle}`.toLowerCase();
       } else if (showRight) {
         if (isCenterFill()) {
           const newRight2 = sideValue(
-            snap(drag2.right - dx, step2),
+            snap(drag2.origRight - dx, step2),
             minRightPct(),
-            Math.max(0, 100 - drag2.left - 10),
-            Math.min(40, 100 - centerFloor - drag2.left)
+            Math.max(0, 100 - drag2.origLeft - 10),
+            Math.min(40, 100 - centerFloor - drag2.origLeft)
           );
           drag2.right = Math.round(newRight2 * 10) / 10;
           scheduleSave({ rightPct: drag2.right });
@@ -7102,9 +7319,9 @@ ${handle}`.toLowerCase();
           });
           return;
         }
-        const pair = drag2.center + drag2.right;
+        const pair = drag2.origCenter + drag2.origRight;
         const newRight = sideValue(
-          snap(drag2.right - dx, step2),
+          snap(drag2.origRight - dx, step2),
           minRightPct(),
           Math.max(0, pair - 10),
           Math.min(40, pair - centerFloor)
@@ -7116,7 +7333,7 @@ ${handle}`.toLowerCase();
       } else {
         const dxPx = dx / 100 * window.innerWidth;
         const gapStep = fine ? GAP_DRAG_FINE_STEP : GAP_DRAG_STEP;
-        drag2.gap = Math.round(clamp(snap(drag2.gap - dxPx, gapStep), 0, MAX_RIGHT_GAP));
+        drag2.gap = Math.round(clamp(snap(drag2.origGap - dxPx, gapStep), 0, MAX_RIGHT_GAP));
         scheduleSave({ rightGap: drag2.gap });
         render({ left: drag2.left, center: drag2.center, right: drag2.right, gap: drag2.gap });
       }
@@ -7135,10 +7352,25 @@ ${handle}`.toLowerCase();
         applyDragDelta(drag2.which, dx, lastMove.shiftKey);
       });
     });
-    stage.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || !drag2) return;
+    const onEscapeCapture = (event) => {
+      if (!wrap.isConnected && !drag2) {
+        document.removeEventListener("keydown", onEscapeCapture, true);
+        return;
+      }
+      if (event.key !== "Escape" || !drag2 || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
       const start2 = drag2;
       drag2 = null;
+      lastMove = null;
+      if (moveRaf) {
+        cancelAnimationFrame(moveRaf);
+        moveRaf = 0;
+      }
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
       d1.classList.remove("is-dragging");
       d2.classList.remove("is-dragging");
       pending2 = null;
@@ -7149,7 +7381,8 @@ ${handle}`.toLowerCase();
         rightGap: start2.origGap
       });
       render();
-    });
+    };
+    document.addEventListener("keydown", onEscapeCapture, true);
     const keyAdjust = (which, event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault();
@@ -7200,6 +7433,18 @@ ${handle}`.toLowerCase();
       }
       if (!drag2) render();
     });
+    let disposed = false;
+    wrap.omxDispose = () => {
+      if (disposed) return;
+      disposed = true;
+      offEditor();
+      document.removeEventListener("keydown", onEscapeCapture, true);
+      drag2 = null;
+      lastMove = null;
+      if (moveRaf) cancelAnimationFrame(moveRaf);
+      if (saveTimer) clearTimeout(saveTimer);
+      pending2 = null;
+    };
     requestAnimationFrame(() => render());
     return wrap;
   }
@@ -7319,8 +7564,10 @@ ${handle}`.toLowerCase();
     row.append(labelEl, select);
     return row;
   }
-  function textAreaRow(label, value, onChange) {
+  function textAreaRow(label, value, onChange, keywords) {
     const wrap = document.createElement("div");
+    wrap.className = "omx-textarea-row";
+    if (keywords) wrap.dataset.keywords = keywords;
     const labelEl = document.createElement("div");
     labelEl.className = "omx-row-hint";
     labelEl.textContent = label;
@@ -7337,8 +7584,10 @@ ${handle}`.toLowerCase();
     wrap.append(labelEl, area);
     return wrap;
   }
-  function rawTextAreaRow(label, value, onChange) {
+  function rawTextAreaRow(label, value, onChange, keywords) {
     const wrap = document.createElement("div");
+    wrap.className = "omx-textarea-row";
+    if (keywords) wrap.dataset.keywords = keywords;
     const labelEl = document.createElement("div");
     labelEl.className = "omx-row-hint";
     labelEl.textContent = label;
@@ -7392,7 +7641,8 @@ ${handle}`.toLowerCase();
     const customJsCode = rawTextAreaRow(
       t("settings.customJs.code"),
       s.customJs.code || "",
-      (v) => patchSection("customJs", { code: v })
+      (v) => patchSection("customJs", { code: v }),
+      "自定义 JS 代码 custom js code 脚本"
     );
     const customJsRun = document.createElement("button");
     customJsRun.type = "button";
@@ -7440,6 +7690,7 @@ ${handle}`.toLowerCase();
   function renderSettingsView() {
     const s = getSettings();
     const wrap = document.createElement("div");
+    const cleanups = [];
     const btn = (label, fn) => {
       const b = document.createElement("button");
       b.type = "button";
@@ -7461,15 +7712,16 @@ ${handle}`.toLowerCase();
       wrap.querySelectorAll(".omx-section").forEach((sec) => {
         if (sec === tools) return;
         let any = false;
-        sec.querySelectorAll(".omx-row, .omx-textarea, .omx-layout-editor").forEach((row) => {
-          const haystack = `${row.textContent || ""} ${row.dataset.keywords || ""}`.toLowerCase();
+        sec.querySelectorAll(".omx-row, .omx-textarea-row, .omx-layout-editor").forEach((row) => {
+          const aria = [...row.querySelectorAll("[aria-label]")].map((el) => el.getAttribute("aria-label") || "").join(" ");
+          const haystack = `${row.textContent || ""} ${row.dataset.keywords || ""} ${aria}`.toLowerCase();
           const match = !q || haystack.includes(q);
           row.style.display = match ? "" : "none";
           if (match) any = true;
         });
         const title = sec.querySelector(".omx-section-title")?.textContent?.toLowerCase() || "";
         if (q && title.includes(q)) {
-          sec.querySelectorAll(".omx-row, .omx-textarea, .omx-layout-editor").forEach((row) => {
+          sec.querySelectorAll(".omx-row, .omx-textarea-row, .omx-layout-editor").forEach((row) => {
             row.style.display = "";
           });
           any = true;
@@ -7568,6 +7820,7 @@ ${handle}`.toLowerCase();
       }
       eyeOpacityRow.syncValue(settings.eyeCare.opacities?.[settings.eyeCare.mode] ?? 0.3);
     });
+    cleanups.push(offEye);
     const eyeHint = document.createElement("div");
     eyeHint.className = "omx-row-hint";
     eyeHint.textContent = t("settings.eyeCare.hint");
@@ -7594,7 +7847,12 @@ ${handle}`.toLowerCase();
         ["rounded", t("settings.appearance.avatar.rounded")]
       ], (v) => patchSection("appearance", { avatar: v })),
       colorRow(t("settings.appearance.accent"), s.appearance.accent, (v) => patchSection("appearance", { accent: v })),
-      rawTextAreaRow(t("settings.appearance.customCss"), s.appearance.customCss, (v) => patchSection("appearance", { customCss: v }))
+      rawTextAreaRow(
+        t("settings.appearance.customCss"),
+        s.appearance.customCss,
+        (v) => patchSection("appearance", { customCss: v }),
+        "自定义 CSS custom css 样式 style"
+      )
     );
     const general = section(t("settings.section.general"));
     general.append(
@@ -7625,9 +7883,14 @@ ${handle}`.toLowerCase();
         ["standard", t("settings.filter.level.standard")],
         ["aggressive", t("settings.filter.level.aggressive")]
       ], (v) => patchSection("filter", { adultSpamLevel: v })),
-      textAreaRow(t("settings.filter.whitelist"), s.filter.whitelist.join("\n"), (v) => patchSection("filter", { whitelist: v })),
-      textAreaRow(t("settings.filter.blockWords"), s.filter.customBlockWords.join("\n"), (v) => patchSection("filter", { customBlockWords: v })),
-      textAreaRow(t("settings.filter.excludeWords"), s.filter.excludeWords.join("\n"), (v) => patchSection("filter", { excludeWords: v })),
+      textAreaRow(t("settings.filter.whitelist"), s.filter.whitelist.join("\n"), (v) => patchSection("filter", { whitelist: v }), "白名单 whitelist 账号"),
+      textAreaRow(
+        t("settings.filter.blockWords"),
+        s.filter.customBlockWords.join("\n"),
+        (v) => patchSection("filter", { customBlockWords: v }),
+        "屏蔽词 关键词 黑名单 block words blocked keywords"
+      ),
+      textAreaRow(t("settings.filter.excludeWords"), s.filter.excludeWords.join("\n"), (v) => patchSection("filter", { excludeWords: v }), "排除词 exclude words"),
       selectRow(
         t("settings.filter.retweets"),
         s.filter.retweets,
@@ -7649,7 +7912,7 @@ ${handle}`.toLowerCase();
         (v) => patchSection("filter", { quoteTweets: v }),
         "隐藏 弱化 引用 hide dim quote"
       ),
-      textAreaRow(t("settings.filter.highlight"), s.filter.highlightWords.join("\n"), (v) => patchSection("filter", { highlightWords: v })),
+      textAreaRow(t("settings.filter.highlight"), s.filter.highlightWords.join("\n"), (v) => patchSection("filter", { highlightWords: v }), "高亮词 highlight words"),
       selectRow(t("settings.filter.minEngagement"), String(s.filter.minEngagement), [
         ["0", t("settings.mode.off")],
         ["5", "5+"],
@@ -7677,6 +7940,10 @@ ${handle}`.toLowerCase();
         window.clearInterval(hookCleanup);
       }
     }, 5e3);
+    cleanups.push(() => {
+      offHook();
+      window.clearInterval(hookCleanup);
+    });
     hookRow.append(hookLabel, hookValue);
     filter2.append(hookRow);
     const download = section(t("settings.section.download"));
@@ -7724,6 +7991,9 @@ ${handle}`.toLowerCase();
     const editor = createLayoutEditor((l) => {
       gapRow.style.display = l.hideSidebar ? "" : "none";
     });
+    cleanups.push(
+      () => editor.omxDispose?.()
+    );
     function setPct(key, v, extra) {
       const s2 = getSettings().layout;
       const clamped = Math.min(100, Math.max(0, Math.round(v)));
@@ -7827,6 +8097,7 @@ ${handle}`.toLowerCase();
       maxHeightRow.syncValue(settings.layout.imageMaxHeight);
       readingContentRow.syncValue(effectiveContentWidth());
     });
+    cleanups.push(offLayout);
     layout.append(
       switchRow(t("settings.layout.enabled"), s.layout.enabled, (v) => patchSection("layout", { enabled: v })),
       editor,
@@ -7873,6 +8144,17 @@ ${handle}`.toLowerCase();
       location.reload();
     });
     wrap.append(tools, general, reading, eyeCare, appearance, filter2, download, popup, screenshot, posts, layout, customJs, reset2);
+    let disposed = false;
+    wrap.omxDispose = () => {
+      if (disposed) return;
+      disposed = true;
+      for (const cleanup of cleanups.splice(0)) {
+        try {
+          cleanup();
+        } catch {
+        }
+      }
+    };
     return wrap;
   }
 
@@ -7902,6 +8184,8 @@ ${handle}`.toLowerCase();
   function setTheme() {
     if (!root) return;
     root.dataset.theme = resolveTheme(getSettings().theme);
+    const top = document.getElementById(TOP_ID);
+    if (top) top.dataset.theme = root.dataset.theme;
     const x2 = detectXTheme();
     if (x2) {
       document.documentElement.dataset.omxXTheme = x2.theme;
@@ -7934,6 +8218,17 @@ ${handle}`.toLowerCase();
     }
   }
   var renderToken = 0;
+  function disposeBody() {
+    if (!body) return;
+    for (const child of [...body.children]) {
+      const dispose = child.omxDispose;
+      try {
+        dispose?.();
+      } catch {
+      }
+    }
+    body.innerHTML = "";
+  }
   async function renderBody() {
     if (!body) return;
     const token = ++renderToken;
@@ -7949,7 +8244,7 @@ ${handle}`.toLowerCase();
       content = renderAboutView();
     }
     if (token !== renderToken || !body) return;
-    body.innerHTML = "";
+    disposeBody();
     body.appendChild(content);
   }
   function renderAboutView() {
@@ -7974,9 +8269,11 @@ ${handle}`.toLowerCase();
     const el = document.createElement("div");
     el.className = "omx-toast";
     el.textContent = message;
-    const existing = (root || document.body).querySelectorAll(".omx-toast").length;
+    const host = ensureTopLayer() || root || document.body;
+    if (!host) return;
+    const existing = host.querySelectorAll(".omx-toast").length;
     if (existing > 0) el.style.bottom = `${282 + existing * 52}px`;
-    (root || document.body).appendChild(el);
+    host.appendChild(el);
     setTimeout(() => el.remove(), ms);
   }
   function applyBadgePos() {
@@ -8016,7 +8313,7 @@ ${handle}`.toLowerCase();
       void renderBody();
     } else if (body) {
       renderToken += 1;
-      body.innerHTML = "";
+      disposeBody();
     }
   }
   function installHealthCheck() {
@@ -8165,6 +8462,8 @@ ${handle}`.toLowerCase();
         if (!open || !root) return;
         const target = event.target;
         if (target instanceof Node && root.contains(target)) return;
+        const top = document.getElementById(TOP_ID);
+        if (target instanceof Node && top?.contains(target)) return;
         togglePanel(false);
       },
       true
@@ -8264,14 +8563,13 @@ ${handle}`.toLowerCase();
     if (!debugHandle) {
       debugHandle = Object.freeze({
         version: typeof GM_info !== "undefined" && GM_info?.script?.version || "0.1.0",
-        getSettings: () => JSON.parse(JSON.stringify(getSettings())),
-        updateSettings,
-        patchSection,
-        importSettings,
-        exportSettings,
+        getSettings: () => {
+          const copy = JSON.parse(JSON.stringify(getSettings()));
+          copy.customJs = { ...copy.customJs, url: "", code: "" };
+          return copy;
+        },
         applyLayout: () => applyLayout(getSettings().layout),
-        applyReading: () => applyReading(getSettings().reading, getSettings().layout),
-        toast
+        applyReading: () => applyReading(getSettings().reading, getSettings().layout)
       });
     }
     return debugHandle;
@@ -8318,16 +8616,23 @@ ${handle}`.toLowerCase();
     return new Promise((resolve) => {
       const w = pageWindow2();
       const targets = w === window ? [window] : [window, w];
+      const eventName = "omx-customjs-result-" + Array.from(
+        crypto.getRandomValues(new Uint8Array(12)),
+        (b) => b.toString(16).padStart(2, "0")
+      ).join("");
       const onResult = (e) => {
         clearTimeout(timer);
-        targets.forEach((t2) => t2.removeEventListener("omx-customjs-result", onResult));
-        resolve(e.detail || { ok: false, error: "未知错误" });
+        targets.forEach((t2) => t2.removeEventListener(eventName, onResult));
+        const detail = e.detail;
+        resolve(
+          detail && typeof detail.ok === "boolean" ? detail : { ok: false, error: "未知错误" }
+        );
       };
       const timer = setTimeout(() => {
-        targets.forEach((t2) => t2.removeEventListener("omx-customjs-result", onResult));
+        targets.forEach((t2) => t2.removeEventListener(eventName, onResult));
         resolve({ ok: false, error: "未收到执行结果（可能被页面 CSP 拦截）" });
       }, 5e3);
-      targets.forEach((t2) => t2.addEventListener("omx-customjs-result", onResult));
+      targets.forEach((t2) => t2.addEventListener(eventName, onResult));
       try {
         const script = document.createElement("script");
         const nonceEl = document.querySelector("script[nonce]");
@@ -8337,12 +8642,12 @@ ${handle}`.toLowerCase();
           script.setAttribute("nonce", nonce);
         }
         const safe = String(code).replace(/<\/script/gi, "<\\/script");
-        script.textContent = ";(function(omx,document,window){try{\n" + safe + "\n}catch(e){window.dispatchEvent(new CustomEvent('omx-customjs-result',{detail:{ok:false,error:String((e&&e.message)||e)}}));return;}window.dispatchEvent(new CustomEvent('omx-customjs-result',{detail:{ok:true}}));})(window.__omx,document,window);";
+        script.textContent = ";(function(omx,document,window){try{\n" + safe + "\n}catch(e){window.dispatchEvent(new CustomEvent(" + JSON.stringify(eventName) + ",{detail:{ok:false,error:String((e&&e.message)||e)}}));return;}window.dispatchEvent(new CustomEvent(" + JSON.stringify(eventName) + ",{detail:{ok:true}}));})(window.__omx,document,window);";
         (document.head || document.documentElement).appendChild(script);
         script.remove();
       } catch (err2) {
         clearTimeout(timer);
-        targets.forEach((t2) => t2.removeEventListener("omx-customjs-result", onResult));
+        targets.forEach((t2) => t2.removeEventListener(eventName, onResult));
         console.error("[Oh My X] custom JS failed (" + source + ")", err2);
         resolve({ ok: false, error: String(err2?.message || err2) });
       }
@@ -10553,6 +10858,9 @@ ${handle}`.toLowerCase();
       return url;
     }
   }
+  function isHttpUrl(url) {
+    return /^https?:\/\//i.test(url.trim());
+  }
   function extOf(url, fallback) {
     try {
       const parsed = new URL(url, location.href);
@@ -10627,8 +10935,12 @@ ${handle}`.toLowerCase();
     const allowed = items.filter(
       (m) => m.kind === "image" ? settings.images : m.kind === "video" ? settings.videos : settings.gifs
     );
-    const undownloadable = allowed.filter((m) => m.undownloadable || !m.url);
-    const downloadable = allowed.filter((m) => !m.undownloadable && m.url);
+    const undownloadable = allowed.filter((m) => m.undownloadable || !m.url || !isHttpUrl(m.url)).map(
+      (m) => m.undownloadable || !m.url ? m : { ...m, undownloadable: "媒体链接不是 http(s)，已跳过下载" }
+    );
+    const downloadable = allowed.filter(
+      (m) => !m.undownloadable && m.url && isHttpUrl(m.url)
+    );
     const usedNames = /* @__PURE__ */ new Set();
     const jobs = downloadable.map((item, index2) => {
       const base = renderFilename(settings.filenameTemplate, {
@@ -10656,6 +10968,7 @@ ${handle}`.toLowerCase();
     return "GM_download 出错";
   }
   function openOriginal(job) {
+    if (!isHttpUrl(job.url)) return false;
     try {
       return !!window.open(job.url, "_blank", "noopener");
     } catch {
@@ -10663,6 +10976,9 @@ ${handle}`.toLowerCase();
     }
   }
   function saveUrl(job) {
+    if (!isHttpUrl(job.url)) {
+      return Promise.resolve({ ok: false, reason: "媒体链接不是 http(s)，已跳过下载" });
+    }
     return new Promise((resolve) => {
       if (typeof GM_download === "function") {
         let settled = false;
@@ -10711,6 +11027,7 @@ ${handle}`.toLowerCase();
     return "";
   }
   function fetchArrayBuffer(url, maxBytes) {
+    if (!isHttpUrl(url)) return Promise.resolve({ data: null });
     return new Promise((resolve) => {
       if (typeof GM_xmlhttpRequest !== "function") {
         resolve({ data: null });
@@ -10784,7 +11101,7 @@ ${handle}`.toLowerCase();
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4e3);
+    setTimeout(() => URL.revokeObjectURL(url), 6e4);
   }
   function fallbackDownload(job) {
     const a = document.createElement("a");
@@ -10860,7 +11177,7 @@ ${handle}`.toLowerCase();
         }
       }
       if (fetched.length > 0) {
-        const zipped = zipSync(files);
+        const zipped = zipSync(files, { level: 0 });
         saveBlob(
           new Blob([zipped], { type: "application/zip" }),
           safeFilename(`${postId}.zip`)
@@ -10883,7 +11200,7 @@ ${handle}`.toLowerCase();
     "use strict";
     const ELEMENT_NODE = (typeof Node !== "undefined" ? Node.ELEMENT_NODE : void 0) || 1;
     const getComputedStyle2 = (typeof global !== "undefined" ? global.getComputedStyle : void 0) || (typeof window !== "undefined" ? window.getComputedStyle : void 0) || globalThis.getComputedStyle;
-    const atob = (typeof global !== "undefined" ? global.atob : void 0) || (typeof window !== "undefined" ? window.atob : void 0) || globalThis.atob;
+    const atob2 = (typeof global !== "undefined" ? global.atob : void 0) || (typeof window !== "undefined" ? window.atob : void 0) || globalThis.atob;
     let sandbox = null;
     let removeDefaultStylesTimeoutId = null;
     let tagNameDefaultStyles = {};
@@ -11462,7 +11779,7 @@ ${handle}`.toLowerCase();
       }
       function asBlob(canvas) {
         return new Promise(function(resolve) {
-          const binaryString = atob(canvas.toDataURL().split(",")[1]);
+          const binaryString = atob2(canvas.toDataURL().split(",")[1]);
           const length = binaryString.length;
           const binaryArray = new Uint8Array(length);
           for (let i2 = 0; i2 < length; i2++) {
@@ -12101,7 +12418,145 @@ ${handle}`.toLowerCase();
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4e3);
+    setTimeout(() => URL.revokeObjectURL(url), 6e4);
+  }
+  function dataUrlToBlob(dataUrl) {
+    const comma = dataUrl.indexOf(",");
+    const meta = comma >= 0 ? dataUrl.slice(0, comma) : "";
+    const payload = comma >= 0 ? dataUrl.slice(comma + 1) : "";
+    const mime = /^data:([^;,]+)/i.exec(meta)?.[1] || "application/octet-stream";
+    if (/;base64(?:;|$)/i.test(meta)) {
+      const binary = atob(payload);
+      const bytes = new Uint8Array(binary.length);
+      for (let i2 = 0; i2 < binary.length; i2++) bytes[i2] = binary.charCodeAt(i2);
+      return new Blob([bytes], { type: mime });
+    }
+    return new Blob([decodeURIComponent(payload)], { type: mime });
+  }
+  function isGmMediaUrl(url) {
+    try {
+      const parsed = new URL(url, location.href);
+      return parsed.protocol === "https:" && (parsed.hostname === "twimg.com" || parsed.hostname.endsWith(".twimg.com"));
+    } catch {
+      return false;
+    }
+  }
+  function mimeOf(url, headers) {
+    const text = typeof headers === "string" ? headers : headers && typeof headers === "object" ? Object.entries(headers).map(([k, v]) => `${k}: ${String(v)}`).join("\n") : "";
+    const fromHeader = /content-type:\s*([^;\r\n]+)/i.exec(text)?.[1]?.trim();
+    if (fromHeader) return fromHeader;
+    const ext = /\.([a-z0-9]+)(?:[?#]|$)/i.exec(url)?.[1]?.toLowerCase();
+    const byExt = {
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      png: "image/png",
+      gif: "image/gif",
+      webp: "image/webp",
+      svg: "image/svg+xml",
+      avif: "image/avif"
+    };
+    return ext && byExt[ext] || "application/octet-stream";
+  }
+  function bytesToDataUrl(bytes, mime) {
+    let binary = "";
+    const CHUNK = 32768;
+    for (let i2 = 0; i2 < bytes.length; i2 += CHUNK) {
+      binary += String.fromCharCode(...bytes.subarray(i2, i2 + CHUNK));
+    }
+    return `data:${mime};base64,${btoa(binary)}`;
+  }
+  function gmFetchDataUrl(url, timeoutMs, placeholder) {
+    const viaFetch = async () => {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          const res = await fetch(url, { signal: ctrl.signal, cache: "reload" });
+          if (!res.ok) return placeholder;
+          const buf = new Uint8Array(await res.arrayBuffer());
+          if (buf.length === 0) return placeholder;
+          return bytesToDataUrl(
+            buf,
+            res.headers.get("content-type")?.split(";")[0] || mimeOf(url, "")
+          );
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        return placeholder;
+      }
+    };
+    if (typeof GM_xmlhttpRequest !== "function") return viaFetch();
+    return new Promise((resolve) => {
+      let settled = false;
+      const settle = (v) => {
+        if (!settled) {
+          settled = true;
+          resolve(v);
+        }
+      };
+      const fallback = () => {
+        void viaFetch().then(settle);
+      };
+      let handle;
+      const timer = setTimeout(() => {
+        try {
+          handle?.abort?.();
+        } catch {
+        }
+        fallback();
+      }, timeoutMs);
+      try {
+        handle = GM_xmlhttpRequest({
+          method: "GET",
+          url,
+          responseType: "arraybuffer",
+          timeout: timeoutMs,
+          onload: (res) => {
+            clearTimeout(timer);
+            try {
+              if (res.status < 200 || res.status >= 300) return fallback();
+              const bytes = new Uint8Array(res.response);
+              if (bytes.length === 0) return fallback();
+              settle(bytesToDataUrl(bytes, mimeOf(url, res.responseHeaders)));
+            } catch {
+              fallback();
+            }
+          },
+          onerror: () => {
+            clearTimeout(timer);
+            fallback();
+          },
+          ontimeout: () => {
+            clearTimeout(timer);
+            fallback();
+          }
+        });
+      } catch {
+        clearTimeout(timer);
+        fallback();
+      }
+    });
+  }
+  function seedGmUrlCache(article, timeoutMs, placeholder) {
+    if (typeof GM_xmlhttpRequest !== "function") return;
+    const urls2 = /* @__PURE__ */ new Set();
+    const imgs = article instanceof HTMLImageElement ? [article] : Array.from(article.querySelectorAll("img"));
+    for (const img of imgs) {
+      if (img.src && isGmMediaUrl(img.src)) urls2.add(img.src);
+    }
+    for (const el of article.querySelectorAll('[style*="url("]')) {
+      for (const m of (el.getAttribute("style") || "").matchAll(
+        /url\(['"]?([^'")]+)['"]?\)/g
+      )) {
+        if (isGmMediaUrl(m[1])) urls2.add(m[1]);
+      }
+    }
+    const cache2 = dom_to_image_more_default.impl.urlCache;
+    for (const url of urls2) {
+      if (cache2.some((entry) => entry.url === url)) continue;
+      cache2.push({ url, promise: gmFetchDataUrl(url, timeoutMs, placeholder) });
+    }
   }
   var captureToken = 0;
   var activeCapture = 0;
@@ -12129,16 +12584,25 @@ ${handle}`.toLowerCase();
     const width = article.clientWidth || 600;
     const scale2 = Math.max(1, Math.min(4, options.scale));
     const imagePlaceholder = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+    const httpTimeout = timeoutOverride("__OMX_HTTP_TIMEOUT_MS__", 8e3);
     const baseOptions = {
       width: width * scale2,
       height: article.offsetHeight * scale2,
       bgcolor: opaqueBackground(),
       imagePlaceholder,
+      // Cache-bust vendor XHRs: the timeline <img> load is
+      // non-CORS, and reusing that cached response for the
+      // vendor's CORS XHR fails the CORS check, degrading the
+      // image to the placeholder. A fresh request gets the
+      // Access-Control-Allow-Origin response instead. (GM-seeded
+      // twimg images bypass the vendor XHR entirely; this covers
+      // fonts and any non-seeded resource.)
+      cacheBust: true,
       // Per-resource fetch budget (vendor default is 30s, and font
       // rules inline their URLs sequentially, so a few hanging
       // resources behind a proxy could block capture for minutes).
       // 8s per resource degrades to the placeholder instead.
-      httpTimeout: timeoutOverride("__OMX_HTTP_TIMEOUT_MS__", 8e3),
+      httpTimeout,
       style: {
         transform: `scale(${scale2})`,
         transformOrigin: "top left",
@@ -12150,26 +12614,32 @@ ${handle}`.toLowerCase();
       }
     };
     const overallMs = timeoutOverride("__OMX_SCREENSHOT_TIMEOUT_MS__", 25e3);
-    const capture = options.format === "jpeg" ? dom_to_image_more_default.toJpeg(article, { ...baseOptions, quality: options.quality }) : dom_to_image_more_default.toBlob(article, baseOptions);
-    const normalized = (async () => {
-      const result = await capture;
-      if (!result) throw new Error("截图生成失败（空结果）");
-      return typeof result === "string" ? await (await fetch(result)).blob() : result;
-    })();
-    let timer;
-    const out = await Promise.race([
-      normalized,
-      new Promise((_resolve, reject) => {
-        timer = setTimeout(
-          () => reject(
-            new Error(
-              `截图超时（${Math.round(overallMs / 1e3)} 秒未完成，可能是图片/字体抓取被网络拖住）`
-            )
-          ),
-          overallMs
-        );
-      })
-    ]).finally(() => clearTimeout(timer));
+    seedGmUrlCache(article, httpTimeout, imagePlaceholder);
+    let out;
+    try {
+      const capture = options.format === "jpeg" ? dom_to_image_more_default.toJpeg(article, { ...baseOptions, quality: options.quality }) : dom_to_image_more_default.toBlob(article, baseOptions);
+      const normalized = (async () => {
+        const result = await capture;
+        if (!result) throw new Error("截图生成失败（空结果）");
+        return typeof result === "string" ? dataUrlToBlob(result) : result;
+      })();
+      let timer;
+      out = await Promise.race([
+        normalized,
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(
+              new Error(
+                `截图超时（${Math.round(overallMs / 1e3)} 秒未完成，可能是图片/字体抓取被网络拖住）`
+              )
+            ),
+            overallMs
+          );
+        })
+      ]).finally(() => clearTimeout(timer));
+    } finally {
+      dom_to_image_more_default.impl.urlCache.length = 0;
+    }
     const ext = options.format === "jpeg" ? "jpg" : "png";
     blobToSave(out, `${base}.${ext}`);
   }
@@ -12301,7 +12771,7 @@ ${handle}`.toLowerCase();
     overflowAnchor = null;
   }
   function openOverflowMenu(article, anchor) {
-    if (overflowAnchor === anchor) {
+    if (overflowAnchor === anchor && overflowMenu?.isConnected) {
       closeOverflowMenu();
       return;
     }
@@ -12345,8 +12815,9 @@ ${handle}`.toLowerCase();
         });
       });
     }
-    const root2 = document.getElementById("omx-root") || document.body;
-    root2.appendChild(menu);
+    const host = ensureTopLayer() || document.getElementById("omx-root") || document.body;
+    if (!host) return;
+    host.appendChild(menu);
     const rect = anchor.getBoundingClientRect();
     const menuWidth = 176;
     menu.style.left = `${Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8))}px`;
@@ -12617,345 +13088,6 @@ ${handle}`.toLowerCase();
     });
   }
 
-  // src/ui/lightbox.ts
-  var overlay = null;
-  var imgEl = null;
-  var urls = [];
-  var index = 0;
-  var scale = 1;
-  var rot = 0;
-  var tx2 = 0;
-  var ty = 0;
-  var drag = null;
-  var restoreFocusTo = null;
-  var closeBtn = null;
-  var prevBtn = null;
-  var nextBtn = null;
-  var preloaded = /* @__PURE__ */ new Set();
-  var counterEl = null;
-  var lastWheelStep = 0;
-  var suppressClickUntil = 0;
-  function applyTransform() {
-    if (!imgEl) return;
-    imgEl.style.transform = `translate(${tx2}px, ${ty}px) scale(${scale}) rotate(${rot}deg)`;
-  }
-  function show() {
-    if (!imgEl || urls.length === 0) return;
-    imgEl.src = urls[index];
-    const multi = urls.length > 1;
-    if (prevBtn) prevBtn.hidden = !multi;
-    if (nextBtn) nextBtn.hidden = !multi;
-    if (counterEl) {
-      counterEl.hidden = !multi;
-      counterEl.textContent = `${index + 1} / ${urls.length}`;
-    }
-    if (multi) {
-      const n = urls.length;
-      for (const neighbour of [urls[(index + 1) % n], urls[(index - 1 + n) % n]]) {
-        if (neighbour === urls[index] || preloaded.has(neighbour)) continue;
-        preloaded.add(neighbour);
-        const warm = new Image();
-        warm.src = neighbour;
-      }
-    }
-  }
-  function reset() {
-    scale = 1;
-    rot = 0;
-    tx2 = 0;
-    ty = 0;
-    applyTransform();
-  }
-  function step(delta) {
-    if (urls.length < 2) return;
-    index = (index + delta + urls.length) % urls.length;
-    reset();
-    show();
-  }
-  function ensure() {
-    if (overlay) return;
-    overlay = document.createElement("div");
-    overlay.className = "omx-lightbox";
-    overlay.hidden = true;
-    overlay.setAttribute("role", "dialog");
-    overlay.setAttribute("aria-modal", "true");
-    overlay.setAttribute("aria-label", "图片查看器");
-    overlay.tabIndex = -1;
-    imgEl = document.createElement("img");
-    imgEl.className = "omx-lb-img";
-    imgEl.draggable = false;
-    overlay.appendChild(imgEl);
-    const hint = document.createElement("div");
-    hint.className = "omx-lb-hint";
-    hint.textContent = "滚轮缩放 · 横滚/←/→ 切换 · 拖拽平移 · R 旋转 · Esc 关闭";
-    overlay.appendChild(hint);
-    closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "omx-lb-close";
-    closeBtn.setAttribute("aria-label", "关闭");
-    closeBtn.textContent = "×";
-    closeBtn.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-    });
-    closeBtn.addEventListener("pointerdown", (event) => event.stopPropagation());
-    overlay.appendChild(closeBtn);
-    const makeNav = (cls, label, glyph, delta) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `omx-lb-nav ${cls}`;
-      btn.setAttribute("aria-label", label);
-      btn.textContent = glyph;
-      btn.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        step(delta);
-      });
-      btn.addEventListener("pointerdown", (event) => event.stopPropagation());
-      overlay?.appendChild(btn);
-      return btn;
-    };
-    prevBtn = makeNav("omx-lb-prev", "上一张", "‹", -1);
-    nextBtn = makeNav("omx-lb-next", "下一张", "›", 1);
-    counterEl = document.createElement("div");
-    counterEl.className = "omx-lb-counter";
-    overlay.appendChild(counterEl);
-    overlay.addEventListener("click", (event) => {
-      if (Date.now() < suppressClickUntil) return;
-      if (event.target === overlay) close();
-    });
-    overlay.addEventListener(
-      "wheel",
-      (event) => {
-        event.preventDefault();
-        const dx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX;
-        if (urls.length > 1 && dx !== 0 && (event.shiftKey || Math.abs(dx) > Math.abs(event.deltaY))) {
-          const now = Date.now();
-          if (now - lastWheelStep >= 250) {
-            lastWheelStep = now;
-            step(dx > 0 ? 1 : -1);
-          }
-          return;
-        }
-        scale = Math.min(6, Math.max(0.3, scale + (event.deltaY < 0 ? 0.15 : -0.15)));
-        scale = Math.round(scale * 100) / 100;
-        if (Math.abs(scale - 1) < 0.01) scale = 1;
-        applyTransform();
-      },
-      { passive: false }
-    );
-    overlay.addEventListener("pointerdown", (event) => {
-      if (!imgEl) return;
-      if (event.isPrimary === false || event.button !== 0) return;
-      if (drag) return;
-      event.preventDefault();
-      drag = { x: event.clientX, y: event.clientY, tx: tx2, ty, pointerId: event.pointerId };
-      try {
-        overlay?.setPointerCapture(event.pointerId);
-      } catch {
-      }
-    });
-    const isDragPointer = (event) => !!drag && (drag.pointerId === void 0 || event.pointerId === void 0 || event.pointerId === drag.pointerId);
-    overlay.addEventListener("pointermove", (event) => {
-      if (!drag || !isDragPointer(event)) return;
-      tx2 = drag.tx + (event.clientX - drag.x);
-      ty = drag.ty + (event.clientY - drag.y);
-      applyTransform();
-    });
-    overlay.addEventListener("pointercancel", (event) => {
-      if (!isDragPointer(event)) return;
-      drag = null;
-      if (scale <= 1.01) reset();
-    });
-    overlay.addEventListener("pointerup", (event) => {
-      if (drag && !isDragPointer(event)) return;
-      if (drag && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 10) {
-        suppressClickUntil = Date.now() + 400;
-      }
-      if (drag && scale <= 1.01 && urls.length > 1) {
-        const dx = event.clientX - drag.x;
-        const dy = event.clientY - drag.y;
-        if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-          drag = null;
-          suppressClickUntil = Date.now() + 400;
-          step(dx < 0 ? 1 : -1);
-          return;
-        }
-      }
-      drag = null;
-      if (scale <= 1.01) reset();
-    });
-    document.addEventListener(
-      "keydown",
-      (event) => {
-        if (!overlay || overlay.hidden) return;
-        if (event.ctrlKey || event.metaKey || event.altKey) return;
-        if (/^F\d{1,2}$/.test(event.key)) return;
-        const intercept = () => {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-        };
-        if (event.key === "Escape") {
-          intercept();
-          close();
-        } else if (event.key === "Tab") {
-          intercept();
-          const focusables = [closeBtn, prevBtn, nextBtn].filter(
-            (b) => !!b && !b.hidden
-          );
-          const order = [overlay, ...focusables];
-          const current = order.indexOf(document.activeElement);
-          const nextIndex = event.shiftKey ? current <= 0 ? order.length - 1 : current - 1 : current < 0 || current >= order.length - 1 ? 0 : current + 1;
-          order[nextIndex].focus();
-        } else if (event.key === "r" || event.key === "R") {
-          intercept();
-          rot = (rot + 90) % 360;
-          applyTransform();
-        } else if (event.key === "ArrowLeft") {
-          intercept();
-          step(-1);
-        } else if (event.key === "ArrowRight") {
-          intercept();
-          step(1);
-        } else if ((event.key === "Enter" || event.key === " ") && event.target instanceof Element && overlay.contains(event.target) && event.target.closest("button")) {
-          return;
-        } else {
-          intercept();
-        }
-      },
-      true
-    );
-    document.addEventListener(
-      "keyup",
-      (event) => {
-        if (!overlay || overlay.hidden) return;
-        if (event.key !== "Enter" && event.key !== " ") return;
-        if (event.target instanceof Element && overlay.contains(event.target)) return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      },
-      true
-    );
-    window.addEventListener("popstate", () => close());
-    document.body.appendChild(overlay);
-  }
-  function open2(list, start2) {
-    ensure();
-    if (!overlay) return;
-    urls = list;
-    index = Math.max(0, Math.min(start2, list.length - 1));
-    reset();
-    show();
-    if (overlay.hidden) {
-      const active = document.activeElement;
-      restoreFocusTo = active instanceof HTMLElement && active !== document.body ? active : null;
-    }
-    overlay.hidden = false;
-    drag = null;
-    overlay.focus({ preventScroll: true });
-  }
-  function close() {
-    if (!overlay || overlay.hidden) return;
-    overlay.hidden = true;
-    drag = null;
-    const target = restoreFocusTo;
-    restoreFocusTo = null;
-    if (target && target.isConnected) {
-      try {
-        target.focus({ preventScroll: true });
-      } catch {
-      }
-    }
-  }
-  function imagesOf(article) {
-    return [
-      ...new Set(
-        postImagesOf(article).filter((img) => !isVideoPoster(img)).map((img) => withMediaName(img.src, "orig")).filter(Boolean)
-      )
-    ];
-  }
-  function isLightboxFrameClickExcluded(target) {
-    if (target.closest(
-      'button, a, [role="button"], [role="group"], [data-omx-skip-capture]'
-    )) {
-      return true;
-    }
-    const link = target.closest('[role="link"]');
-    if (!link) return false;
-    const article = target.closest(ARTICLE_SELECTOR);
-    return !article || mediaScopeOf(article, link) !== article;
-  }
-  function startLightbox() {
-    onSettingsChange((settings) => {
-      if (!settings.enabled || !settings.download.lightbox) close();
-    });
-    document.addEventListener(
-      "click",
-      (event) => {
-        const settings = getSettings();
-        if (!settings.enabled || !settings.download.lightbox) return;
-        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        const target = event.target;
-        const arrowArticle = target.closest(ARTICLE_SELECTOR);
-        if (arrowArticle && !target.closest(".omx-tweet-popup")) {
-          {
-            const dot = carouselDotAt(arrowArticle, event.clientX, event.clientY);
-            const arrow = dot ? null : carouselArrowAt(arrowArticle, event.clientX, event.clientY);
-            if (dot || arrow) {
-              const scope = mediaScopeOf(arrowArticle, (dot ?? arrow).el);
-              const paged = dot ? scrollCarouselTo(scope, dot.index) : scrollCarousel(scope, arrow.dir);
-              const control = (dot ?? arrow).el;
-              if (paged || !(target === control || control.contains(target))) {
-                event.preventDefault();
-                event.stopImmediatePropagation();
-                return;
-              }
-            }
-          }
-        }
-        if (isVideoTarget(target)) return;
-        let img = target.closest?.("img");
-        if (!img || !isPostImage(img)) {
-          if (isLightboxFrameClickExcluded(target)) return;
-          const ownLinkShell = target.closest('[role="link"]');
-          const frame = target.closest?.('.omx-media-frame, [data-testid="tweetPhoto"]') ?? (ownLinkShell && !ownLinkShell.querySelector(
-            '[data-testid="tweetText"], div[dir="auto"].text-body.font-normal'
-          ) ? ownLinkShell : null);
-          if (!frame || frame.querySelector(".x-engagement-button")) return;
-          if (frame.querySelector("video")) return;
-          const candidates = Array.from(frame.querySelectorAll("img")).filter(
-            (el) => isPostImage(el) && !isVideoPoster(el)
-          );
-          img = candidates.find((el) => {
-            const r = el.getBoundingClientRect();
-            return r.width > 0 && r.height > 0 && event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom;
-          }) ?? candidates.map((el) => {
-            const r = el.getBoundingClientRect();
-            const dx = r.left + r.width / 2 - event.clientX;
-            const dy = r.top + r.height / 2 - event.clientY;
-            return { el, dist: dx * dx + dy * dy };
-          }).sort((a, b) => a.dist - b.dist)[0]?.el ?? null;
-        }
-        if (!img || !isPostImage(img) || isVideoPoster(img)) return;
-        const anchor = img.closest("a[href]");
-        if (anchor) {
-          const href = anchor.getAttribute("href") || "";
-          if (!/\/photo\/|\/status\//.test(href)) return;
-        }
-        const article = img.closest(ARTICLE_SELECTOR);
-        if (!article) return;
-        const list = imagesOf(mediaScopeOf(article, img));
-        if (list.length === 0) return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        const start2 = Math.max(0, list.indexOf(withMediaName(img.src, "orig")));
-        open2(list, start2);
-      },
-      true
-    );
-  }
-
   // src/features/tweetReplies.ts
   var BEARER = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs=1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
   var FALLBACK_QUERY_ID = "dQDdKtt882nl-Km98FJGSQ";
@@ -13164,6 +13296,10 @@ ${handle}`.toLowerCase();
     }
     return null;
   }
+  function apiOrigin() {
+    const origin = location.origin;
+    return origin && origin !== "null" ? origin : "https://x.com";
+  }
   async function discoverTweetDetail(tweetId, excludeQueryIds = /* @__PURE__ */ new Set()) {
     if (cachedOp && !excludeQueryIds.has(cachedOp.queryId)) return cachedOp;
     if (ssrOpCache && excludeQueryIds.has(ssrOpCache.queryId)) ssrOpCache = null;
@@ -13172,7 +13308,7 @@ ${handle}`.toLowerCase();
     }
     if (!ssrOpCache) {
       try {
-        const res = await fetchWithTimeout(`https://x.com/i/web/status/${tweetId}`, {
+        const res = await fetchWithTimeout(`${apiOrigin()}/i/web/status/${tweetId}`, {
           credentials: "include"
         });
         if (res.ok) {
@@ -13603,7 +13739,8 @@ ${handle}`.toLowerCase();
     const instructions = findInstructions(data);
     const collected = [];
     const seenIds = /* @__PURE__ */ new Set();
-    let nextCursor = null;
+    let bottomCursor = null;
+    let showMoreCursor = null;
     const collect = (result, entryId) => {
       const tw = parseTweetResult(result);
       if (!tw || seenIds.has(tw.id)) return;
@@ -13624,10 +13761,15 @@ ${handle}`.toLowerCase();
         return;
       }
       const content = record.content;
-      const cursorType = record.cursorType || content?.cursorType;
-      if (cursorType === "Bottom" || cursorType === "ShowMore" || ownEntryId.startsWith("cursor-bottom-") || ownEntryId.startsWith("cursor-showMore-")) {
-        const v = record.value || content?.value;
-        if (v) nextCursor = v;
+      const cursorType = record.cursorType || content?.cursorType || ic0?.cursorType;
+      const isBottom = cursorType === "Bottom" || ownEntryId.startsWith("cursor-bottom-");
+      const isShowMore = cursorType === "ShowMore" || ownEntryId.startsWith("cursor-showMore-");
+      if (isBottom || isShowMore) {
+        const v = record.value || content?.value || ic0?.value;
+        if (v) {
+          if (isBottom) bottomCursor = v;
+          else showMoreCursor = v;
+        }
         return;
       }
       const itemContent = record.itemContent;
@@ -13652,7 +13794,12 @@ ${handle}`.toLowerCase();
         "items",
         "item",
         "content",
-        "moduleItems"
+        "moduleItems",
+        // Cursor (and only cursor) shapes nest here; a
+        // tweet_results itemContent returned above, and the key
+        // list never descends into tweet_results/result, so a
+        // quoted post inside a result still cannot be collected.
+        "itemContent"
       ]) {
         if (key in record) walk(record[key], ownEntryId, depth + 1);
       }
@@ -13694,7 +13841,7 @@ ${handle}`.toLowerCase();
     const focalMedia = focal ? focalMediaFromResult(focal.raw) : [];
     return {
       replies: replyEntries.map((c) => c.tweet),
-      nextCursor,
+      nextCursor: bottomCursor ?? showMoreCursor,
       quotedPermalink: extractQuotedPermalink(data, focalTweetId),
       focalText: focal?.tweet.text || null,
       focalVideoUrl: focalMedia.find((m) => m.type !== "photo" && m.url)?.url ?? null,
@@ -13761,7 +13908,7 @@ ${handle}`.toLowerCase();
     if (cursor) variables.cursor = cursor;
     else delete variables.cursor;
     if ("tweetId" in variables) variables.tweetId = tweetId;
-    const url = "https://x.com/i/api/graphql/" + op.queryId + "/TweetDetail?variables=" + encodeURIComponent(JSON.stringify(variables)) + "&features=" + encodeURIComponent(JSON.stringify(FEATURES)) + "&fieldToggles=" + encodeURIComponent(JSON.stringify(FIELD_TOGGLES));
+    const url = apiOrigin() + "/i/api/graphql/" + op.queryId + "/TweetDetail?variables=" + encodeURIComponent(JSON.stringify(variables)) + "&features=" + encodeURIComponent(JSON.stringify(FEATURES)) + "&fieldToggles=" + encodeURIComponent(JSON.stringify(FIELD_TOGGLES));
     const res = await fetchWithTimeout(url, {
       headers: {
         Authorization: "Bearer " + BEARER,
@@ -13773,7 +13920,7 @@ ${handle}`.toLowerCase();
     });
     if (res.status === 404) {
       const post = await fetchWithTimeout(
-        "https://x.com/i/api/graphql/" + op.queryId + "/TweetDetail",
+        apiOrigin() + "/i/api/graphql/" + op.queryId + "/TweetDetail",
         {
           method: "POST",
           headers: {
@@ -13959,6 +14106,18 @@ ${handle}`.toLowerCase();
       window.clearTimeout(pendingTimer);
       pendingTimer = null;
     }
+  }
+  var pendingArticle = null;
+  var pendingIdentity = null;
+  function cancelPendingOpen() {
+    clearPendingTimer();
+    pendingArticle = null;
+    pendingIdentity = null;
+  }
+  function safeHttpUrl(url) {
+    if (!url) return null;
+    const trimmed = url.trim();
+    return /^https?:\/\//i.test(trimmed) ? trimmed : null;
   }
   function canonicalStatusUrl(id, handle) {
     if (!id) return "https://x.com/home";
@@ -14635,6 +14794,11 @@ ${handle}`.toLowerCase();
         }
         const anchor = target.closest("a[href]");
         if (anchor) {
+          if (!safeHttpUrl(anchor.href)) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
           event.stopPropagation();
           try {
             const host = new URL(anchor.href, location.href).hostname;
@@ -14652,11 +14816,12 @@ ${handle}`.toLowerCase();
         if (target.closest('button, video, img, [role="group"], [data-omx-wired]')) return;
         const pending2 = card.hasAttribute("data-omx-quote-pending") || card.hasAttribute("data-omx-article-pending");
         const url = pending2 && currentCtx?.quotedPermalink ? currentCtx.quotedPermalink : articleCard ? card.dataset.omxArticleUrl : card.dataset.omxQuoteUrl;
-        if (!url) return;
+        const safeUrl = safeHttpUrl(url);
+        if (!safeUrl) return;
         event.preventDefault();
         event.stopPropagation();
         const link = document.createElement("a");
-        link.href = url;
+        link.href = safeUrl;
         link.target = "_blank";
         link.rel = "noopener";
         document.body.appendChild(link);
@@ -14912,10 +15077,11 @@ ${handle}`.toLowerCase();
     link.href = `https://x.com/${reply.author}/status/${reply.id}`;
     link.target = "_blank";
     link.rel = "noopener";
-    if (reply.avatarUrl) {
+    const avatarUrl = safeHttpUrl(reply.avatarUrl);
+    if (avatarUrl) {
       const avatar = document.createElement("img");
       avatar.className = "omx-tp-comment-avatar";
-      avatar.src = reply.avatarUrl;
+      avatar.src = avatarUrl;
       avatar.alt = "";
       avatar.loading = "lazy";
       link.appendChild(avatar);
@@ -15230,10 +15396,11 @@ ${handle}`.toLowerCase();
         const posterUrl = video.getAttribute("poster") || video.poster;
         const frame = video.closest(".omx-media-frame, .omx-media-shell");
         const frameHasRatio = !!frame?.style.getPropertyValue("--omx-frame-ratio-num");
-        if (posterUrl && !frameHasRatio) {
+        const safePosterUrl = safeHttpUrl(posterUrl);
+        if (safePosterUrl && !frameHasRatio) {
           const posterImg = new Image();
           posterImg.onload = () => tagCloneMediaSize(clone, video, posterImg.naturalWidth, posterImg.naturalHeight);
-          posterImg.src = posterUrl;
+          posterImg.src = safePosterUrl;
         }
       }
       video.addEventListener(
@@ -15274,7 +15441,8 @@ ${handle}`.toLowerCase();
           );
           const pending2 = !!(quoteCard?.hasAttribute("data-omx-quote-pending") || quoteCard?.hasAttribute("data-omx-article-pending"));
           const url = pending2 && currentCtx?.quotedPermalink ? currentCtx.quotedPermalink : quoteCard?.dataset.omxQuoteUrl || quoteCard?.dataset.omxArticleUrl;
-          if (url) window.open(url, "_blank", "noopener");
+          const safeUrl = safeHttpUrl(url);
+          if (safeUrl) window.open(safeUrl, "_blank", "noopener");
           return;
         }
         if (video.paused) playCloneVideo(video);
@@ -15429,7 +15597,8 @@ ${handle}`.toLowerCase();
   function makeTextAnchor(chrome, kind, display, href) {
     const a = document.createElement("a");
     const harvested = chrome.anchorByText.get(display.trim());
-    a.href = harvested?.href || href;
+    const safeHref = safeHttpUrl(harvested?.href) || safeHttpUrl(href);
+    if (safeHref) a.href = safeHref;
     a.className = harvested?.className || chrome.anchorClassByKind[kind] || "";
     a.target = "_blank";
     a.rel = "noopener";
@@ -15572,16 +15741,18 @@ ${handle}`.toLowerCase();
     if (videos.length === 0) return;
     const videoMedia = focalMedia.filter((m) => m.type !== "photo" && m.url);
     const assign = (video, media) => {
-      if (media.url && video.src !== media.url) video.src = media.url;
+      const mediaUrl = safeHttpUrl(media.url);
+      if (mediaUrl && video.src !== mediaUrl) video.src = mediaUrl;
       applyVideoKind(
         video,
         media.type === "animated_gif" ? "animated_gif" : "video"
       );
     };
     if (videoMedia.length === 0) {
-      if (focalVideoUrl && videos.length === 1) {
+      const safeFocalVideoUrl = safeHttpUrl(focalVideoUrl);
+      if (safeFocalVideoUrl && videos.length === 1) {
         const video = videos[0];
-        if (!video.src) video.src = focalVideoUrl;
+        if (!video.src) video.src = safeFocalVideoUrl;
         applyVideoKind(
           video,
           isGifVideo(video) ? "animated_gif" : "video"
@@ -15922,7 +16093,8 @@ ${handle}`.toLowerCase();
       closeTweetPopup(false);
       return true;
     }
-    window.open(fallbackUrl, "_blank", "noopener");
+    const safeFallbackUrl = safeHttpUrl(fallbackUrl);
+    if (safeFallbackUrl) window.open(safeFallbackUrl, "_blank", "noopener");
     if (tpOverlay && !tpOverlay.hidden) lockBackgroundScroll();
     return false;
   }
@@ -16452,7 +16624,7 @@ ${handle}`.toLowerCase();
   }
   function wireScopeControls(scope, ctx) {
     const { cloneRoot } = scope;
-    const statusUrlNow = () => {
+    const statusUrlNowUnchecked = () => {
       if (!scope.isQuote) return ctx.statusUrl;
       const markedEl = cloneRoot.hasAttribute("data-omx-quote-url") || cloneRoot.hasAttribute("data-omx-article-url") ? cloneRoot : cloneRoot.closest("[data-omx-quote-url], [data-omx-article-url]") || cloneRoot.querySelector("[data-omx-quote-url]");
       const marked = markedEl?.getAttribute("data-omx-quote-url") || markedEl?.getAttribute("data-omx-article-url");
@@ -16467,6 +16639,7 @@ ${handle}`.toLowerCase();
       }
       return ctx.quotedPermalink || marked || scope.statusUrl || ctx.statusUrl;
     };
+    const statusUrlNow = () => safeHttpUrl(statusUrlNowUnchecked()) || ctx.statusUrl;
     const originalRoot = () => originalAlive(ctx) && scope.originalRoot && scope.originalRoot.isConnected && (scope.originalRoot === ctx.article || ctx.article.contains(scope.originalRoot)) ? scope.originalRoot : null;
     const counterpart = (cloneEl, candidates) => {
       const origRoot = originalRoot();
@@ -16549,7 +16722,8 @@ ${handle}`.toLowerCase();
         event.stopPropagation();
         const spaceLink = el.closest('a[href*="/i/spaces/"]');
         if (kind === "space" && spaceLink?.href) {
-          window.open(spaceLink.href, "_blank", "noopener");
+          const safeSpaceUrl = safeHttpUrl(spaceLink.href);
+          if (safeSpaceUrl) window.open(safeSpaceUrl, "_blank", "noopener");
           return;
         }
         const origRoot = originalRoot();
@@ -17065,16 +17239,16 @@ ${handle}`.toLowerCase();
       ctx.restoreFocus.focus({ preventScroll: true });
     }
   }
+  function closeTweetPopupOnNavigation() {
+    if (pendingTimer === null && (!tpOverlay || tpOverlay.hidden)) {
+      return;
+    }
+    cancelPendingOpen();
+    closeTweetPopup(false);
+  }
   var popupPopstateInstalled = false;
   function startTweetPopup() {
     installPopupKeydown();
-    let pendingArticle = null;
-    let pendingIdentity = null;
-    const cancelPendingOpen = () => {
-      clearPendingTimer();
-      pendingArticle = null;
-      pendingIdentity = null;
-    };
     onSettingsChange((settings) => {
       if (!settings.enabled || !settings.popup?.enabled) {
         cancelPendingOpen();
@@ -17083,13 +17257,7 @@ ${handle}`.toLowerCase();
     });
     if (!popupPopstateInstalled) {
       popupPopstateInstalled = true;
-      window.addEventListener("popstate", () => {
-        if (pendingTimer === null && (!tpOverlay || tpOverlay.hidden)) {
-          return;
-        }
-        cancelPendingOpen();
-        closeTweetPopup(false);
-      });
+      window.addEventListener("popstate", closeTweetPopupOnNavigation);
     }
     document.addEventListener(
       "dblclick",
@@ -17214,6 +17382,391 @@ ${handle}`.toLowerCase();
         }
         cancelPendingOpen();
         openTweetPopup(article);
+      },
+      true
+    );
+  }
+
+  // src/ui/lightbox.ts
+  var overlay = null;
+  var imgEl = null;
+  var urls = [];
+  var index = 0;
+  var scale = 1;
+  var rot = 0;
+  var tx2 = 0;
+  var ty = 0;
+  var drag = null;
+  var restoreFocusTo = null;
+  var closeBtn = null;
+  var prevBtn = null;
+  var nextBtn = null;
+  var preloaded = /* @__PURE__ */ new Set();
+  var counterEl = null;
+  var lastWheelStep = 0;
+  var suppressClickUntil = 0;
+  function applyTransform() {
+    if (!imgEl) return;
+    imgEl.style.transform = `translate(${tx2}px, ${ty}px) scale(${scale}) rotate(${rot}deg)`;
+  }
+  function show() {
+    if (!imgEl || urls.length === 0) return;
+    imgEl.src = urls[index];
+    const multi = urls.length > 1;
+    if (prevBtn) prevBtn.hidden = !multi;
+    if (nextBtn) nextBtn.hidden = !multi;
+    if (counterEl) {
+      counterEl.hidden = !multi;
+      counterEl.textContent = `${index + 1} / ${urls.length}`;
+    }
+    if (multi) {
+      const n = urls.length;
+      for (const neighbour of [urls[(index + 1) % n], urls[(index - 1 + n) % n]]) {
+        if (neighbour === urls[index] || preloaded.has(neighbour)) continue;
+        preloaded.add(neighbour);
+        const warm = new Image();
+        warm.src = neighbour;
+      }
+    }
+  }
+  function reset() {
+    scale = 1;
+    rot = 0;
+    tx2 = 0;
+    ty = 0;
+    applyTransform();
+  }
+  function step(delta) {
+    if (urls.length < 2) return;
+    index = (index + delta + urls.length) % urls.length;
+    reset();
+    show();
+  }
+  function ensure() {
+    if (overlay) return;
+    overlay = document.createElement("div");
+    overlay.className = "omx-lightbox";
+    overlay.hidden = true;
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-label", "图片查看器");
+    overlay.tabIndex = -1;
+    imgEl = document.createElement("img");
+    imgEl.className = "omx-lb-img";
+    imgEl.draggable = false;
+    overlay.appendChild(imgEl);
+    const hint = document.createElement("div");
+    hint.className = "omx-lb-hint";
+    hint.textContent = "滚轮缩放 · 横滚/←/→ 切换 · 拖拽平移 · R 旋转 · Esc 关闭";
+    overlay.appendChild(hint);
+    closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "omx-lb-close";
+    closeBtn.setAttribute("aria-label", "关闭");
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    });
+    closeBtn.addEventListener("pointerdown", (event) => event.stopPropagation());
+    overlay.appendChild(closeBtn);
+    const makeNav = (cls, label, glyph, delta) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `omx-lb-nav ${cls}`;
+      btn.setAttribute("aria-label", label);
+      btn.textContent = glyph;
+      btn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        step(delta);
+      });
+      btn.addEventListener("pointerdown", (event) => event.stopPropagation());
+      overlay?.appendChild(btn);
+      return btn;
+    };
+    prevBtn = makeNav("omx-lb-prev", "上一张", "‹", -1);
+    nextBtn = makeNav("omx-lb-next", "下一张", "›", 1);
+    counterEl = document.createElement("div");
+    counterEl.className = "omx-lb-counter";
+    overlay.appendChild(counterEl);
+    overlay.addEventListener("click", (event) => {
+      if (Date.now() < suppressClickUntil) return;
+      if (event.target === overlay) close();
+    });
+    overlay.addEventListener(
+      "wheel",
+      (event) => {
+        event.preventDefault();
+        const dx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX;
+        if (urls.length > 1 && dx !== 0 && (event.shiftKey || Math.abs(dx) > Math.abs(event.deltaY))) {
+          const now = Date.now();
+          if (now - lastWheelStep >= 250) {
+            lastWheelStep = now;
+            step(dx > 0 ? 1 : -1);
+          }
+          return;
+        }
+        scale = Math.min(6, Math.max(0.3, scale + (event.deltaY < 0 ? 0.15 : -0.15)));
+        scale = Math.round(scale * 100) / 100;
+        if (Math.abs(scale - 1) < 0.01) scale = 1;
+        applyTransform();
+      },
+      { passive: false }
+    );
+    overlay.addEventListener("pointerdown", (event) => {
+      if (!imgEl) return;
+      if (event.isPrimary === false || event.button !== 0) return;
+      if (drag) return;
+      event.preventDefault();
+      drag = { x: event.clientX, y: event.clientY, tx: tx2, ty, pointerId: event.pointerId };
+      try {
+        overlay?.setPointerCapture(event.pointerId);
+      } catch {
+      }
+    });
+    const isDragPointer = (event) => !!drag && (drag.pointerId === void 0 || event.pointerId === void 0 || event.pointerId === drag.pointerId);
+    overlay.addEventListener("pointermove", (event) => {
+      if (!drag || !isDragPointer(event)) return;
+      tx2 = drag.tx + (event.clientX - drag.x);
+      ty = drag.ty + (event.clientY - drag.y);
+      applyTransform();
+    });
+    overlay.addEventListener("pointercancel", (event) => {
+      if (!isDragPointer(event)) return;
+      drag = null;
+      if (scale <= 1.01) reset();
+    });
+    overlay.addEventListener("pointerup", (event) => {
+      if (drag && !isDragPointer(event)) return;
+      if (drag && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 10) {
+        suppressClickUntil = Date.now() + 400;
+      }
+      if (drag && scale <= 1.01 && urls.length > 1) {
+        const dx = event.clientX - drag.x;
+        const dy = event.clientY - drag.y;
+        if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          drag = null;
+          suppressClickUntil = Date.now() + 400;
+          step(dx < 0 ? 1 : -1);
+          return;
+        }
+      }
+      drag = null;
+      if (scale <= 1.01) reset();
+    });
+    const focusInScriptUi = (event) => {
+      const inUi = (node) => {
+        if (!(node instanceof Element)) return false;
+        if (node.closest("#omx-top")) return true;
+        const rootEl = node.closest("#omx-root");
+        if (!rootEl) return false;
+        const panelEl = rootEl.querySelector(".omx-panel");
+        return !!panelEl && !panelEl.hidden;
+      };
+      return inUi(event.target) || inUi(document.activeElement);
+    };
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (!overlay || overlay.hidden) return;
+        if (focusInScriptUi(event)) return;
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (/^F\d{1,2}$/.test(event.key)) return;
+        const intercept = () => {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        };
+        if (event.key === "Escape") {
+          intercept();
+          close();
+        } else if (event.key === "Tab") {
+          intercept();
+          const focusables = [closeBtn, prevBtn, nextBtn].filter(
+            (b) => !!b && !b.hidden
+          );
+          const order = [overlay, ...focusables];
+          const current = order.indexOf(document.activeElement);
+          const nextIndex = event.shiftKey ? current <= 0 ? order.length - 1 : current - 1 : current < 0 || current >= order.length - 1 ? 0 : current + 1;
+          order[nextIndex].focus();
+        } else if (event.key === "r" || event.key === "R") {
+          intercept();
+          rot = (rot + 90) % 360;
+          applyTransform();
+        } else if (event.key === "ArrowLeft") {
+          intercept();
+          step(-1);
+        } else if (event.key === "ArrowRight") {
+          intercept();
+          step(1);
+        } else if ((event.key === "Enter" || event.key === " ") && event.target instanceof Element && overlay.contains(event.target) && event.target.closest("button")) {
+          return;
+        } else {
+          intercept();
+        }
+      },
+      true
+    );
+    document.addEventListener(
+      "keyup",
+      (event) => {
+        if (!overlay || overlay.hidden) return;
+        if (focusInScriptUi(event)) return;
+        if (event.key !== "Enter" && event.key !== " ") return;
+        if (event.target instanceof Element && overlay.contains(event.target)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      },
+      true
+    );
+    window.addEventListener("popstate", () => close());
+    document.body.appendChild(overlay);
+  }
+  function open2(list, start2) {
+    ensure();
+    if (!overlay) return;
+    urls = list;
+    index = Math.max(0, Math.min(start2, list.length - 1));
+    reset();
+    show();
+    if (overlay.hidden) {
+      const active = document.activeElement;
+      restoreFocusTo = active instanceof HTMLElement && active !== document.body ? active : null;
+    }
+    overlay.hidden = false;
+    drag = null;
+    overlay.focus({ preventScroll: true });
+  }
+  function close() {
+    if (!overlay || overlay.hidden) return;
+    overlay.hidden = true;
+    drag = null;
+    const target = restoreFocusTo;
+    restoreFocusTo = null;
+    if (target && target.isConnected) {
+      try {
+        target.focus({ preventScroll: true });
+      } catch {
+      }
+    }
+  }
+  function imagesOf(article) {
+    return [
+      ...new Set(
+        postImagesOf(article).filter((img) => !isVideoPoster(img)).map((img) => withMediaName(img.src, "orig")).filter(Boolean)
+      )
+    ];
+  }
+  function isLightboxFrameClickExcluded(target) {
+    if (target.closest(
+      'button, a, [role="button"], [role="group"], [data-omx-skip-capture]'
+    )) {
+      return true;
+    }
+    const link = target.closest('[role="link"]');
+    if (!link) return false;
+    const article = target.closest(ARTICLE_SELECTOR);
+    return !article || mediaScopeOf(article, link) !== article;
+  }
+  var historyNavInstalled = false;
+  function installHistoryNavClose() {
+    if (historyNavInstalled) return;
+    historyNavInstalled = true;
+    const closeModals = () => {
+      try {
+        close();
+        closeTweetPopupOnNavigation();
+        document.querySelector(".omx-inline-menu")?.remove();
+      } catch {
+      }
+    };
+    const wrap = (name) => {
+      const original = history[name];
+      if (typeof original !== "function" || original.__omxNavClose) return;
+      const wrapped = function(state, title, url) {
+        const before = location.pathname + location.search;
+        const beforePath = location.pathname;
+        const result = original.call(this, state, title, url);
+        const routeChanged = name === "pushState" ? location.pathname + location.search !== before : location.pathname !== beforePath;
+        if (routeChanged) closeModals();
+        return result;
+      };
+      wrapped.__omxNavClose = true;
+      try {
+        history[name] = wrapped;
+      } catch {
+      }
+    };
+    wrap("pushState");
+    wrap("replaceState");
+  }
+  function startLightbox() {
+    installHistoryNavClose();
+    onSettingsChange((settings) => {
+      if (!settings.enabled || !settings.download.lightbox) close();
+    });
+    document.addEventListener(
+      "click",
+      (event) => {
+        const settings = getSettings();
+        if (!settings.enabled || !settings.download.lightbox) return;
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        const target = event.target;
+        const arrowArticle = target.closest(ARTICLE_SELECTOR);
+        if (arrowArticle && !target.closest(".omx-tweet-popup")) {
+          {
+            const dot = carouselDotAt(arrowArticle, event.clientX, event.clientY);
+            const arrow = dot ? null : carouselArrowAt(arrowArticle, event.clientX, event.clientY);
+            if (dot || arrow) {
+              const scope = mediaScopeOf(arrowArticle, (dot ?? arrow).el);
+              const paged = dot ? scrollCarouselTo(scope, dot.index) : scrollCarousel(scope, arrow.dir);
+              const control = (dot ?? arrow).el;
+              if (paged || !(target === control || control.contains(target))) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                return;
+              }
+            }
+          }
+        }
+        if (isVideoTarget(target)) return;
+        let img = target.closest?.("img");
+        if (!img || !isPostImage(img)) {
+          if (isLightboxFrameClickExcluded(target)) return;
+          const ownLinkShell = target.closest('[role="link"]');
+          const frame = target.closest?.('.omx-media-frame, [data-testid="tweetPhoto"]') ?? (ownLinkShell && !ownLinkShell.querySelector(
+            '[data-testid="tweetText"], div[dir="auto"].text-body.font-normal'
+          ) ? ownLinkShell : null);
+          if (!frame || frame.querySelector(".x-engagement-button")) return;
+          if (frame.querySelector("video")) return;
+          const candidates = Array.from(frame.querySelectorAll("img")).filter(
+            (el) => isPostImage(el) && !isVideoPoster(el)
+          );
+          img = candidates.find((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom;
+          }) ?? candidates.map((el) => {
+            const r = el.getBoundingClientRect();
+            const dx = r.left + r.width / 2 - event.clientX;
+            const dy = r.top + r.height / 2 - event.clientY;
+            return { el, dist: dx * dx + dy * dy };
+          }).sort((a, b) => a.dist - b.dist)[0]?.el ?? null;
+        }
+        if (!img || !isPostImage(img) || isVideoPoster(img)) return;
+        const anchor = img.closest("a[href]");
+        if (anchor) {
+          const href = anchor.getAttribute("href") || "";
+          if (!/\/photo\/|\/status\//.test(href)) return;
+        }
+        const article = img.closest(ARTICLE_SELECTOR);
+        if (!article) return;
+        const list = imagesOf(mediaScopeOf(article, img));
+        if (list.length === 0) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const start2 = Math.max(0, list.indexOf(withMediaName(img.src, "orig")));
+        open2(list, start2);
       },
       true
     );

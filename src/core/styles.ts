@@ -764,6 +764,23 @@ const BASE_CSS = `
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.omx-tp-comment-translate {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin-top: 4px;
+  font-size: 12px;
+  opacity: .75;
+}
+.omx-tp-comment-translate-toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #1d9bf0;
+  font: inherit;
+  cursor: pointer;
+}
+.omx-tp-comment-translate-toggle:hover { text-decoration: underline; }
 .omx-tp-comment-meta {
   display: flex;
   gap: 14px;

@@ -362,6 +362,31 @@ function imagesOf(article: Element): string[] {
   ];
 }
 
+/**
+ * Is a frame-fallback click (target is a media overlay/shell,
+ * not the <img> itself) excluded from the lightbox? Buttons,
+ * anchors and control groups always are. A role="link" ancestor
+ * excludes only when it is a quoted-post scope
+ * (mediaScopeOf(article, link) !== article, i.e. isQuoteCard
+ * claimed it): the post's OWN media wrapped in a role="link"
+ * clickable shell must still open the lightbox — the old broad
+ * [role="link"] exclusion made such photos unopenable
+ * (finding 9). Exported for regression tests.
+ */
+export function isLightboxFrameClickExcluded(target: Element): boolean {
+  if (
+    target.closest(
+      'button, a, [role="button"], [role="group"], [data-omx-skip-capture]',
+    )
+  ) {
+    return true;
+  }
+  const link = target.closest('[role="link"]');
+  if (!link) return false;
+  const article = target.closest(ARTICLE_SELECTOR);
+  return !article || mediaScopeOf(article, link) !== article;
+}
+
 export function startLightbox(): void {
   // Master switch off while the lightbox is open: close it instead
   // of leaving script UI floating over a disabled script.
@@ -426,9 +451,24 @@ export function startLightbox(): void {
         // Frame fallback only for clicks on the media area itself:
         // a frame tag can wrap the whole post (article-cover
         // climb), and claiming those clicks would swallow inline
-        // buttons / body clicks inside it.
-        if (target.closest('button, a, [role="button"], [role="link"], [role="group"], [data-omx-skip-capture]')) return;
-        const frame = target.closest?.('.omx-media-frame, [data-testid="tweetPhoto"]');
+        // buttons / body clicks inside it. A role="link" ancestor
+        // excludes only quote scope; own media in a role="link"
+        // shell still opens (isLightboxFrameClickExcluded).
+        if (isLightboxFrameClickExcluded(target)) return;
+        // Own role="link" media shell with no classified frame
+        // yet: the shell itself is the frame to resolve the
+        // photo from, provided it is media-only (no body text /
+        // engagement bar — those clicks are the post's, and the
+        // engagement check below covers the bar).
+        const ownLinkShell = target.closest('[role="link"]');
+        const frame =
+          target.closest?.('.omx-media-frame, [data-testid="tweetPhoto"]') ??
+          (ownLinkShell &&
+          !ownLinkShell.querySelector(
+            '[data-testid="tweetText"], div[dir="auto"].text-body.font-normal',
+          )
+            ? ownLinkShell
+            : null);
         if (!frame || frame.querySelector('.x-engagement-button')) return;
         if (frame.querySelector('video')) return;
         // Geometry hit-test: clicking slide 3's overlay/aspect

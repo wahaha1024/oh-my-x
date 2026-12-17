@@ -776,69 +776,656 @@ const HIDDEN_REASON = new Map<HTMLElement, string>();
 // cell is collapsed, whatever CSS hides it, so expanding showed
 // an empty ~30px cell. Preserve the content nodes ourselves:
 // stash non-bar children on hide, reinsert on expand/unhide.
-const STASHED_CONTENT = new Map<HTMLElement, { key: string; nodes: ChildNode[] }>();
+//
+// Lifecycle rules (0.9.41 regression audit #3/#4 + merged list):
+//  - A stash is ONE copy of ONE post, identified by id/handle/
+//    text signature. Re-stashing never concatenates old + new
+//    copies: a React re-render replaces the stash, a clone-only
+//    collapse keeps it. Concatenation duplicated the post on
+//    the next expand.
+//  - A recycled cell (virtual-list reuse for a different post)
+//    discards the old stash/clone outright; the old post is
+//    never restored into the new post's cell.
+//  - Disconnected cells are pruned (stash, bars, hiding marks)
+//    and the stash map is capped, so infinite scroll cannot
+//    leak detached post subtrees forever.
+//  - A restored clone is watched until React takes the cell
+//    back over with a real article: React deletes the foreign
+//    clone on a later render, which left a blank cell after
+//    toggling the filter/master switch off (no observer was
+//    left running to reinsert it).
+interface PostIdentity {
+  id: string;
+  handle: string;
+  text: string;
+}
+interface StashEntry extends PostIdentity {
+  key: string;
+  nodes: ChildNode[];
+}
+const STASHED_CONTENT = new Map<HTMLElement, StashEntry>();
+const STASHED_CONTENT_CAP = 400;
 
-function stashCellContent(cell: HTMLElement, key: string): void {
-  const existing = STASHED_CONTENT.get(cell);
-  if (existing && existing.key !== key) STASHED_CONTENT.delete(cell);
-  const hasOriginal = !!existing && existing.key === key && existing.nodes.length > 0;
-  const nodes = Array.from(cell.childNodes).filter(
-    (n) => !(n instanceof HTMLElement &&
-      (n.classList.contains('omx-hidden-bar') ||
-        // Expanded clones are disposable copies ONLY while the
-        // original stash survives; after an unhide the clone is
-        // the only copy left and must be stashed on re-hide.
-        (hasOriginal && n.dataset.omxClone))),
-  );
-  if (hasOriginal) {
-    for (const n of Array.from(cell.childNodes)) {
-      if (n instanceof HTMLElement && n.dataset.omxClone) n.remove();
-    }
-  }
-  if (nodes.length === 0) return;
-  for (const n of nodes) n.remove();
-  const prev = STASHED_CONTENT.get(cell);
-  const merged = prev && prev.key === key
-    ? [...prev.nodes, ...nodes.filter((n) => !prev.nodes.includes(n))]
-    : nodes;
-  STASHED_CONTENT.set(cell, { key, nodes: merged });
+function identityOfArticle(article: Element | null | undefined): PostIdentity {
+  if (!article) return { id: '', handle: '', text: '' };
+  return {
+    id: tweetIdOf(article),
+    handle: domHandleOf(article).toLowerCase(),
+    text: (articleTextOf(article) || '').trim().slice(0, 80),
+  };
 }
 
-function restoreCellContent(cell: HTMLElement): void {
+function articleInNodes(nodes: ChildNode[]): Element | null {
+  for (const n of nodes) {
+    if (!(n instanceof Element)) continue;
+    if (n.matches(ARTICLE_SELECTOR)) return n;
+    const inner = n.querySelector(ARTICLE_SELECTOR);
+    if (inner) return inner;
+  }
+  return null;
+}
+
+/** Same post? Ids decide when both are known (text can change
+ *  under translation / show-more); otherwise handle + body
+ *  signature. Unknown fields never prove a mismatch. */
+function identitiesMismatch(a: PostIdentity, b: PostIdentity): boolean {
+  if (a.id && b.id) return a.id !== b.id;
+  if (a.handle && b.handle && a.handle !== b.handle) return true;
+  if (a.text && b.text && a.text !== b.text) return true;
+  return false;
+}
+
+function cloneChildrenOf(cell: HTMLElement): HTMLElement[] {
+  return Array.from(cell.children).filter(
+    (el): el is HTMLElement =>
+      el instanceof HTMLElement && el.dataset.omxClone !== undefined,
+  );
+}
+
+function removeCloneChildren(cell: HTMLElement): void {
+  for (const clone of cloneChildrenOf(cell)) clone.remove();
+}
+
+/** The real (React-owned) article in the cell, if any — an
+ *  article inside our clone does not count. For a thread-nested
+ *  cell that IS the article, its real content is its non-clone
+ *  children; callers handle that shape separately. */
+function realArticleIn(cell: HTMLElement): HTMLElement | null {
+  if (cell.matches(ARTICLE_SELECTOR)) return null;
+  for (const article of cell.querySelectorAll<HTMLElement>(ARTICLE_SELECTOR)) {
+    if (!article.closest('[data-omx-clone]')) return article;
+  }
+  return null;
+}
+
+function hasRealContent(cell: HTMLElement): boolean {
+  if (realArticleIn(cell)) return true;
+  if (!cell.matches(ARTICLE_SELECTOR)) return false;
+  return Array.from(cell.children).some(
+    (el) =>
+      el instanceof HTMLElement &&
+      el.dataset.omxClone === undefined &&
+      !el.classList.contains('omx-hidden-bar'),
+  );
+}
+
+/** Drop duplicate copies of the same post from a node list,
+ *  keeping the freshest (last) copy of each article id. */
+function dedupedNodes(nodes: ChildNode[]): ChildNode[] {
+  const lastAt = new Map<string, number>();
+  nodes.forEach((node, i) => {
+    const article = articleInNodes([node]);
+    const id = article ? tweetIdOf(article) : '';
+    if (id) lastAt.set(id, i);
+  });
+  return nodes.filter((node, i) => {
+    const article = articleInNodes([node]);
+    const id = article ? tweetIdOf(article) : '';
+    return !id || lastAt.get(id) === i;
+  });
+}
+
+function enforceStashCap(keepCell: HTMLElement): void {
+  while (STASHED_CONTENT.size > STASHED_CONTENT_CAP) {
+    let victim: HTMLElement | null = null;
+    for (const cell of STASHED_CONTENT.keys()) {
+      if (cell === keepCell) continue;
+      // Prefer releasing cells nobody can expand right now:
+      // disconnected, or hidden-and-collapsed (the bar stays;
+      // only the expand copy is given up under cap pressure).
+      if (!cell.isConnected || !EXPANDED_CELLS.has(cell)) {
+        victim = cell;
+        break;
+      }
+      victim ??= cell;
+    }
+    if (!victim) break;
+    STASHED_CONTENT.delete(victim);
+  }
+}
+
+function stashCellContent(
+  cell: HTMLElement,
+  key: string,
+  article?: Element | null,
+): void {
+  let existing = STASHED_CONTENT.get(cell);
+  const children = Array.from(cell.childNodes);
+  const clones = children.filter(
+    (n) => n instanceof HTMLElement && n.dataset.omxClone !== undefined,
+  );
+  const real = children.filter(
+    (n) =>
+      !(n instanceof HTMLElement && n.classList.contains('omx-hidden-bar')) &&
+      !(n instanceof HTMLElement && n.dataset.omxClone !== undefined),
+  );
+  const realArticle =
+    article && cell.contains(article) && !article.closest('[data-omx-clone]')
+      ? article
+      : realArticleIn(cell);
+  const incoming = realArticle
+    ? identityOfArticle(realArticle)
+    : article && !cell.contains(article)
+      ? identityOfArticle(article)
+      : identityOfArticle(articleInNodes(clones));
+  if (existing && identitiesMismatch(existing, incoming)) {
+    // Virtual-list reuse: the stash belongs to a different post
+    // than the one now in the cell. Discard it (and its clone)
+    // instead of merging or restoring it over the new post.
+    STASHED_CONTENT.delete(cell);
+    existing = undefined;
+    removeCloneChildren(cell);
+  }
+  const identity: PostIdentity = {
+    id: incoming.id || existing?.id || (/^\d+$/.test(key) ? key : ''),
+    handle: incoming.handle || existing?.handle || '',
+    text: incoming.text || existing?.text || '',
+  };
+  if (hasRealContent(cell) && real.length > 0) {
+    // A full real copy is in the cell (first hide, or React
+    // re-rendered the post while it was expanded/hidden): it
+    // REPLACES any previous stash. Never concatenate — the old
+    // merge kept both copies and the next expand showed the
+    // post twice.
+    for (const n of real) n.remove();
+    removeCloneChildren(cell);
+    STASHED_CONTENT.set(cell, { key, nodes: dedupedNodes(real), ...identity });
+  } else if (existing) {
+    // Only a clone and/or partial React nodes (tracking divs,
+    // spacers): the original stash is still the one full copy.
+    for (const n of real) n.remove();
+    removeCloneChildren(cell);
+    existing.key = key;
+    if (!existing.id) existing.id = identity.id;
+    if (!existing.handle) existing.handle = identity.handle;
+    if (!existing.text) existing.text = identity.text;
+  } else if (real.length > 0) {
+    for (const n of real) n.remove();
+    removeCloneChildren(cell);
+    STASHED_CONTENT.set(cell, { key, nodes: dedupedNodes(real), ...identity });
+  } else if (clones.length > 0) {
+    // Clone is the only copy left (unhide dropped the stash and
+    // the watch was evicted): stash it as the original.
+    for (const n of clones) {
+      n.remove();
+      if (n instanceof HTMLElement) delete n.dataset.omxClone;
+    }
+    STASHED_CONTENT.set(cell, { key, nodes: dedupedNodes(clones), ...identity });
+  } else {
+    return;
+  }
+  enforceStashCap(cell);
+}
+
+/** Strip every hiding mark from a clone subtree: our classes/
+ *  attrs anywhere, inline display/visibility/collapsed-height
+ *  and the `hidden` attribute (except aria-hidden decorative
+ *  subtrees, whose display:none is load-bearing). A clone that
+ *  still carried omx-cell-hidden / data-omx-hidden made
+ *  hasStaleHiding() true on every rescan, so the observer
+ *  re-restored (removed + reinserted) it in a loop. Nested
+ *  placeholder bars and our own inline buttons are dead copies
+ *  and are removed outright. */
+function stripCloneMarks(root: HTMLElement, removeDeadUi = true): void {
+  if (removeDeadUi) root
+    .querySelectorAll(
+      '.omx-hidden-bar, .omx-inline-btn, .omx-inline-menu, ' +
+        '[data-omx-copytext], [data-omx-more], [data-omx-download]',
+    )
+    .forEach((el) => el.remove());
+  const els = [root, ...Array.from(root.querySelectorAll<HTMLElement>('*'))];
+  for (const el of els) {
+    el.classList.remove(
+      'omx-cell-hidden',
+      'omx-cell-merged-away',
+      'omx-bar-merged-away',
+      EXPANDED_MARKER_CLASS,
+    );
+    el.removeAttribute(HIDDEN_ATTR);
+    el.removeAttribute('data-omx-expanded');
+    if (el !== root) el.removeAttribute('data-omx-clone');
+    // X wraps promoted posts in placementTracking and its
+    // stylesheet forces it display:none !important (probe
+    // phaseAJ3: removing the testid renders h=678).
+    if (el.matches('[data-testid="placementTracking"]')) {
+      el.removeAttribute('data-testid');
+    }
+    if (el.getAttribute('aria-hidden') === 'true') continue;
+    el.removeAttribute('hidden');
+    if (el.style.display === 'none') el.style.removeProperty('display');
+    if (el.style.visibility === 'hidden' || el.style.visibility === 'collapse') {
+      el.style.removeProperty('visibility');
+    }
+    if (isCollapsedInlineHeight(el.style.height)) el.style.removeProperty('height');
+    if (isCollapsedInlineHeight(el.style.maxHeight)) {
+      el.style.removeProperty('max-height');
+    }
+  }
+}
+
+function statusUrlFor(id: string): string {
+  if (!id) return '';
+  const origin = location.origin && location.origin !== 'null'
+    ? location.origin
+    : 'https://x.com';
+  return `${origin}/i/status/${id}`;
+}
+
+/** Clone controls (like/reply/retweet/bookmark/menu…) have no
+ *  React handlers — clicks were dead. Fall back to opening the
+ *  original post (detail) in a new tab, clearly titled; with
+ *  no resolvable id, degrade visibly (dimmed, aria-disabled)
+ *  instead of looking live. Real anchors inside the clone
+ *  (author, timestamp, media, quoted status) keep working.
+ *  Blob/MSE video cannot play in a clone: swap it for its
+ *  poster (linked to the original) or a labelled placeholder;
+ *  plain mp4 video gets native controls so it actually plays. */
+function prepareClone(root: HTMLElement, id: string, fresh = true): void {
+  stripCloneMarks(root, fresh);
+  const statusUrl = statusUrlFor(id);
+  const videos: HTMLVideoElement[] = [
+    ...(root instanceof HTMLVideoElement ? [root] : []),
+    ...Array.from(root.querySelectorAll('video')),
+  ];
+  for (const video of videos) {
+    const sources = Array.from(video.querySelectorAll('source'));
+    const blob =
+      (video.getAttribute('src') || '').startsWith('blob:') ||
+      sources.some((s) => (s.getAttribute('src') || '').startsWith('blob:'));
+    if (blob) {
+      const poster = video.getAttribute('poster') || '';
+      const fallback = document.createElement(statusUrl ? 'a' : 'div');
+      fallback.dataset.omxCloneVideoFallback = '1';
+      fallback.title = t('posts.open');
+      if (fallback instanceof HTMLAnchorElement) {
+        fallback.href = statusUrl;
+        fallback.target = '_blank';
+        fallback.rel = 'noopener noreferrer';
+      } else {
+        fallback.setAttribute('aria-disabled', 'true');
+      }
+      if (poster) {
+        const img = document.createElement('img');
+        img.src = poster;
+        img.alt = t('posts.open');
+        img.style.maxWidth = '100%';
+        img.style.display = 'block';
+        fallback.appendChild(img);
+      } else {
+        fallback.textContent = `▶ ${t('posts.open')}`;
+        fallback.style.display = 'block';
+        fallback.style.padding = '24px';
+        fallback.style.textAlign = 'center';
+      }
+      if (video.parentNode) video.replaceWith(fallback);
+      else {
+        video.removeAttribute('src');
+        video.controls = false;
+        video.dataset.omxCloneVideoFallback = '1';
+        video.title = t('posts.open');
+      }
+    } else if (video.getAttribute('src') || sources.length > 0) {
+      video.removeAttribute('autoplay');
+      video.controls = true;
+      if (!video.getAttribute('preload')) video.preload = 'metadata';
+    }
+  }
+  for (const control of root.querySelectorAll<HTMLElement>(
+    'button, [role="button"], [role="link"]',
+  )) {
+    control.dataset.omxCloneControl = '1';
+    if (!control.title) control.title = t('posts.open');
+    if (statusUrl) {
+      control.style.cursor = 'pointer';
+    } else {
+      control.setAttribute('aria-disabled', 'true');
+      control.style.opacity = '0.55';
+      control.style.cursor = 'default';
+    }
+  }
+  if (root.dataset.omxClonePrepared) return;
+  root.dataset.omxClonePrepared = '1';
+  const activate = (event: Event): void => {
+    const target = event.target as Element | null;
+    if (!target?.closest) return;
+    // A real anchor (author/time/media/quote link) navigates
+    // natively; only handler-less controls need the fallback.
+    if (target.closest('a[href]')) return;
+    const control = target.closest<HTMLElement>(
+      'button, [role="button"], [role="link"], video',
+    );
+    if (!control || !root.contains(control)) return;
+    // Native-controls video handles its own clicks.
+    if (control instanceof HTMLVideoElement && control.controls) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const innerStatus =
+      control.querySelector<HTMLAnchorElement>('a[href*="/status/"]') ||
+      control
+        .closest('[role="link"]')
+        ?.querySelector<HTMLAnchorElement>('a[href*="/status/"]');
+    const url = innerStatus?.href || statusUrl;
+    if (url) window.open(url, '_blank', 'noopener,noreferrer');
+  };
+  root.addEventListener('click', activate);
+  root.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const target = event.target as Element | null;
+    // Native buttons fire click on Enter/Space themselves.
+    if (!target?.closest?.('[role="button"], [role="link"]')) return;
+    if (target.closest('button, a[href]')) return;
+    activate(event);
+  });
+}
+
+// --- Clone watch: keep a restored clone alive until React
+// takes the cell over with a real article (or the cell is
+// recycled / re-hidden / pruned). Independent of the filter
+// observer, which disconnects when the filter/master switch
+// turns off — exactly when the unhide clone needs watching.
+interface CloneWatch {
+  entry: StashEntry;
+  mode: 'expanded' | 'unhidden';
+  reinserts: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+const CLONE_WATCH = new Map<HTMLElement, CloneWatch>();
+const CLONE_WATCH_CAP = 100;
+const CLONE_WATCH_MAX_REINSERTS = 200;
+let cloneWatchObserver: MutationObserver | null = null;
+
+function stopCloneWatch(cell: HTMLElement): void {
+  const watch = CLONE_WATCH.get(cell);
+  if (watch?.timer) clearTimeout(watch.timer);
+  CLONE_WATCH.delete(cell);
+  if (CLONE_WATCH.size === 0) cloneWatchObserver?.disconnect();
+}
+
+function startCloneWatch(
+  cell: HTMLElement,
+  entry: StashEntry,
+  mode: 'expanded' | 'unhidden',
+): void {
+  const existing = CLONE_WATCH.get(cell);
+  if (existing && existing.entry === entry) {
+    existing.mode = mode;
+  } else {
+    if (existing?.timer) clearTimeout(existing.timer);
+    CLONE_WATCH.set(cell, { entry, mode, reinserts: 0, timer: null });
+    while (CLONE_WATCH.size > CLONE_WATCH_CAP) {
+      const oldest = CLONE_WATCH.keys().next().value;
+      if (oldest === undefined || oldest === cell) break;
+      stopCloneWatch(oldest);
+    }
+  }
+  if (!cloneWatchObserver) {
+    cloneWatchObserver = new MutationObserver((mutations) => {
+      const cells = new Set<HTMLElement>();
+      for (const m of mutations) {
+        for (const cell of CLONE_WATCH.keys()) {
+          if (cell === m.target || cell.contains(m.target as Node)) {
+            cells.add(cell);
+          }
+        }
+      }
+      for (const cell of cells) checkCloneWatch(cell);
+    });
+  }
+  cloneWatchObserver.observe(cell, { childList: true, subtree: true });
+}
+
+function checkCloneWatch(cell: HTMLElement): void {
+  const watch = CLONE_WATCH.get(cell);
+  if (!watch) return;
+  // Disconnected: keep watching the subtree (virtual-list reuse
+  // mutates inside the cell and is caught below); prune/scan
+  // releases it for good when the filter is active, and the
+  // cap bounds it when it is not.
+  if (!cell.isConnected) return;
+  if (
+    (watch.mode === 'expanded' && cell.classList.contains('omx-cell-hidden')) ||
+    (watch.mode === 'unhidden' && HIDDEN_CELLS.has(cell))
+  ) {
+    stopCloneWatch(cell);
+    return;
+  }
+  const real = realArticleIn(cell);
+  if (real || hasRealContent(cell)) {
+    // React takeover (same post re-rendered) or recycle (new
+    // post): either way the clone must go, never duplicate.
+    const mismatch = real
+      ? identitiesMismatch(watch.entry, identityOfArticle(real))
+      : false;
+    removeCloneChildren(cell);
+    stopCloneWatch(cell);
+    if (mismatch) {
+      STASHED_CONTENT.delete(cell);
+      deleteExpandedEntries(cell);
+      removeExpandedMarker(cell);
+    }
+    return;
+  }
+  const clones = cloneChildrenOf(cell);
+  if (clones.length > 0) {
+    for (const extra of clones.slice(1)) extra.remove();
+    // Only re-strip when a mark actually reappeared (React
+    // re-render touching the clone); otherwise every mutation
+    // inside the clone would walk its whole subtree.
+    if (
+      hasHidingMark(clones[0]) ||
+      clones[0].querySelector(
+        '.omx-cell-hidden, .omx-cell-merged-away, [data-omx-hidden]',
+      )
+    ) {
+      stripCloneMarks(clones[0], false);
+    }
+    return;
+  }
+  // Clone deleted by React and nothing real in its place:
+  // reinsert (debounced + capped so a delete/reinsert ping-pong
+  // with React cannot spin).
+  if (watch.timer || watch.reinserts >= CLONE_WATCH_MAX_REINSERTS) return;
+  watch.timer = setTimeout(() => {
+    watch.timer = null;
+    if (CLONE_WATCH.get(cell) !== watch || !cell.isConnected) return;
+    if (realArticleIn(cell) || hasRealContent(cell)) {
+      checkCloneWatch(cell);
+      return;
+    }
+    if (cloneChildrenOf(cell).length > 0) return;
+    watch.reinserts += 1;
+    restoreFromEntry(cell, watch.entry, watch.mode);
+  }, 60);
+}
+
+/** Discard stash/watch/clone state that belongs to a different
+ *  post than `identity` (virtual-list reuse). Returns true when
+ *  anything was purged. */
+function purgeRecycledIdentity(
+  cell: HTMLElement,
+  identity: PostIdentity,
+): boolean {
+  let purged = false;
   const stash = STASHED_CONTENT.get(cell);
-  if (!stash) return;
-  // Keep the stash record: React deletes the restored foreign
-  // node again on its next render (real X phaseAJ3: restored=1,
-  // gone 1.5s later); the observer recheck reinserts it while
-  // the cell stays expanded. Collapse/unhide re-stash or drop it.
+  if (stash && identitiesMismatch(stash, identity)) {
+    STASHED_CONTENT.delete(cell);
+    purged = true;
+  }
+  const watch = CLONE_WATCH.get(cell);
+  if (watch && identitiesMismatch(watch.entry, identity)) {
+    stopCloneWatch(cell);
+    purged = true;
+  }
+  const cloneArticle = articleInNodes(cloneChildrenOf(cell));
+  if (
+    cloneArticle &&
+    identitiesMismatch(identityOfArticle(cloneArticle), identity)
+  ) {
+    purged = true;
+  }
+  if (purged) {
+    removeCloneChildren(cell);
+    deleteExpandedEntries(cell);
+    for (const el of Array.from(CLEARED_HIDING.keys())) {
+      if (el === cell || el.contains(cell) || cell.contains(el)) {
+        CLEARED_HIDING.delete(el);
+      }
+    }
+    removeExpandedMarker(cell);
+  }
+  return purged;
+}
+
+/** Insert (or keep) the clone copy of a stash entry. No-ops
+ *  when React already re-rendered the real post into the cell,
+ *  and refuses to restore into a cell recycled for another
+ *  post. Starts the clone watch for the inserted clone. */
+function restoreFromEntry(
+  cell: HTMLElement,
+  entry: StashEntry,
+  mode?: 'expanded' | 'unhidden',
+): void {
+  const real = realArticleIn(cell);
+  if (real && identitiesMismatch(entry, identityOfArticle(real))) {
+    if (STASHED_CONTENT.get(cell) === entry) STASHED_CONTENT.delete(cell);
+    removeCloneChildren(cell);
+    stopCloneWatch(cell);
+    return;
+  }
+  if (real || hasRealContent(cell)) {
+    // React takeover: the real post is showing; a clone beside
+    // it would duplicate the post.
+    removeCloneChildren(cell);
+    stopCloneWatch(cell);
+    return;
+  }
+  const watchMode = mode ?? (HIDDEN_CELLS.has(cell) ? 'expanded' : 'unhidden');
+  const existingClones = cloneChildrenOf(cell);
+  if (existingClones.length > 0) {
+    for (const extra of existingClones.slice(1)) extra.remove();
+    prepareClone(existingClones[0], entry.id, false);
+    startCloneWatch(cell, entry, watchMode);
+    return;
+  }
   const bar = HIDDEN_BARS.get(cell);
   const anchor = bar && bar.parentNode === cell ? bar.nextSibling : null;
   // Insert CLONES, not the stashed originals: React removes its
   // own unmounted node on the next render (and reinserting it
   // ping-pongs into an OOM mutation loop), while foreign nodes
   // like our bar survive in the cell.
-  for (const n of Array.from(cell.childNodes)) {
-    if (n instanceof HTMLElement && n.dataset.omxClone) n.remove();
-  }
-  for (const n of stash.nodes) {
+  let inserted = 0;
+  for (const n of dedupedNodes(entry.nodes)) {
+    if (
+      n instanceof HTMLElement &&
+      n.classList.contains('omx-hidden-bar')
+    ) {
+      continue;
+    }
     const clone = n.cloneNode(true);
     if (clone instanceof HTMLElement) {
       clone.dataset.omxClone = '1';
-      // X wraps promoted posts in placementTracking and flips it
-      // to display:none while the cell is collapsed; the clone
-      // would stay invisible (h=1) without this.
-      // X's stylesheet forces [data-testid="placementTracking"]
-      // display:none !important (probe phaseAJ3: inline
-      // block !important loses, removing the testid renders
-      // h=678) — strip it from the clone.
-      clone.querySelectorAll<HTMLElement>('[data-testid="placementTracking"]')
-        .forEach((el) => el.removeAttribute('data-testid'));
-      if (clone.matches('[data-testid="placementTracking"]')) {
-        clone.removeAttribute('data-testid');
-      }
+      prepareClone(clone, entry.id);
     }
     cell.insertBefore(clone, anchor);
+    inserted += 1;
   }
+  if (inserted > 0) startCloneWatch(cell, entry, watchMode);
+}
+
+function restoreCellContent(cell: HTMLElement): void {
+  const stash = STASHED_CONTENT.get(cell);
+  if (!stash) return;
+  // Keep the stash record while expanded: React deletes the
+  // restored foreign node again on its next render (real X
+  // phaseAJ3: restored=1, gone 1.5s later); the clone watch
+  // reinserts it until React takes over. Collapse re-stashes,
+  // unhide drops the record but the watch keeps the entry.
+  restoreFromEntry(cell, stash);
+}
+
+/** Release every record for a cell and strip our hiding marks
+ *  from its subtree, so a disconnected cell the virtual list
+ *  later reuses carries no stale class/attr/inline hiding, no
+ *  clone of the old post, and no stash to restore from. */
+function releaseCellState(cell: HTMLElement): void {
+  stopCloneWatch(cell);
+  STASHED_CONTENT.delete(cell);
+  HIDDEN_CELLS.delete(cell);
+  removeBar(cell);
+  removeCloneChildren(cell);
+  const marked = [
+    cell,
+    ...Array.from(
+      cell.querySelectorAll<HTMLElement>(
+        '.omx-cell-hidden, .omx-cell-merged-away, .omx-bar-merged-away, ' +
+          `[${HIDDEN_ATTR}], [data-omx-expanded], .${EXPANDED_MARKER_CLASS}`,
+      ),
+    ),
+  ];
+  for (const el of marked) {
+    el.classList.remove(
+      'omx-cell-hidden',
+      'omx-cell-merged-away',
+      'omx-bar-merged-away',
+      EXPANDED_MARKER_CLASS,
+    );
+    el.removeAttribute(HIDDEN_ATTR);
+    el.removeAttribute('data-omx-expanded');
+    el.removeAttribute('hidden');
+    if (el.style.display === 'none') el.style.removeProperty('display');
+    if (el.style.visibility === 'hidden' || el.style.visibility === 'collapse') {
+      el.style.removeProperty('visibility');
+    }
+    if (isCollapsedInlineHeight(el.style.height)) el.style.removeProperty('height');
+    if (isCollapsedInlineHeight(el.style.maxHeight)) {
+      el.style.removeProperty('max-height');
+    }
+  }
+}
+
+/** Prune every disconnected cell from all filter maps. The old
+ *  prune only dropped HIDDEN_CELLS + bar, leaking the stash
+ *  (strong ref to a detached subtree) and leaving hiding marks
+ *  that made a recycled cell restore the old post. */
+function pruneDisconnectedCells(): number {
+  const cells = new Set<HTMLElement>([
+    ...HIDDEN_CELLS.keys(),
+    ...STASHED_CONTENT.keys(),
+    ...HIDDEN_BARS.keys(),
+    ...GROUP_BARS.keys(),
+    ...EXPANDED_CELLS.keys(),
+    ...CLEARED_HIDING.keys(),
+    ...EXPANDED_GROUPS,
+    ...CLONE_WATCH.keys(),
+  ]);
+  let pruned = 0;
+  for (const cell of cells) {
+    if (!cell.isConnected) {
+      releaseCellState(cell);
+      pruned += 1;
+    }
+  }
+  return pruned;
 }
 
 function barLabel(reason: string, expanded: boolean, detail = ''): string {
@@ -873,6 +1460,9 @@ function ensureBar(cell: HTMLElement, reason: string, id: string, detail = ''): 
         removeExpandedMarker(cell);
         restoreClearedHiding(cell);
         cell.classList.add('omx-cell-hidden');
+        // Stop the clone watch before stashing removes the
+        // clone, or it would reinsert it into the collapsed cell.
+        stopCloneWatch(cell);
         stashCellContent(cell, key);
         bar!.textContent = barLabel(cellReason, false, detail);
       } else {
@@ -1086,7 +1676,21 @@ function scheduleRegroup(): void {
   }, 60);
 }
 
-function hideCell(cell: HTMLElement, reason: string, id = '', detail = ''): void {
+function hideCell(
+  cell: HTMLElement,
+  reason: string,
+  id = '',
+  detail = '',
+  article?: Element | null,
+): void {
+  // Virtual-list reuse: state belonging to a different post
+  // (stash, clone, expanded record) is discarded before it can
+  // be restored into, or merged with, this post.
+  if (article && !article.closest('[data-omx-clone]')) {
+    purgeRecycledIdentity(cell, identityOfArticle(article));
+  } else if (id) {
+    purgeRecycledIdentity(cell, { id, handle: '', text: '' });
+  }
   const prev = HIDDEN_CELLS.get(cell);
   const prevReason = HIDDEN_REASON.get(cell);
   // Expanded via this cell OR a nested/ancestor element recorded
@@ -1107,9 +1711,14 @@ function hideCell(cell: HTMLElement, reason: string, id = '', detail = ''): void
     cell.getAttribute(HIDDEN_ATTR) === reason &&
     (expanded
       // Expanded is only settled when no stale nested/ancestor
-      // hiding remains and the expanded marker is in place;
-      // otherwise fall through and clear/mark again.
-      ? !hasStaleHiding(cell) && cell.classList.contains(EXPANDED_MARKER_CLASS)
+      // hiding remains, the expanded marker is in place, and
+      // the post is actually showing (real article or clone);
+      // otherwise fall through and clear/mark/restore again.
+      ? !hasStaleHiding(cell) &&
+        cell.classList.contains(EXPANDED_MARKER_CLASS) &&
+        (hasRealContent(cell) ||
+          cloneChildrenOf(cell).length > 0 ||
+          !STASHED_CONTENT.has(cell))
       : cell.classList.contains('omx-cell-hidden')) &&
     HIDDEN_BARS.get(cell)?.parentNode === cell
   ) return;
@@ -1128,10 +1737,21 @@ function hideCell(cell: HTMLElement, reason: string, id = '', detail = ''): void
     removeExpandedMarker(cell);
     cell.style.removeProperty('display');
     cell.classList.add('omx-cell-hidden');
+    // Re-hiding an unhidden clone: the watch entry still holds
+    // the original stash nodes — hand them back so stashing
+    // keeps the original copy, then stop watching before the
+    // clone is removed (or it would be reinserted collapsed).
+    const watch = CLONE_WATCH.get(cell);
+    if (watch) {
+      if (!STASHED_CONTENT.has(cell)) {
+        STASHED_CONTENT.set(cell, watch.entry);
+      }
+      stopCloneWatch(cell);
+    }
   }
   ensureBar(cell, reason, id, detail);
   if (expanded) restoreCellContent(cell);
-  else stashCellContent(cell, expandedKey(cell, id, reason, detail));
+  else stashCellContent(cell, expandedKey(cell, id, reason, detail), article);
   if (prev === undefined || prev !== id) {
     // Newly hidden post (a recycled cell hiding a different post
     // counts too; the old post's count stands).
@@ -1144,28 +1764,77 @@ function hideCell(cell: HTMLElement, reason: string, id = '', detail = ''): void
   scheduleRegroup();
 }
 
-function unhideCell(cell: HTMLElement): void {
+/** Any hiding mark on one element: our classes/attrs, the
+ *  `hidden` attribute, or inline display/visibility/collapsed
+ *  height. Used by unhideCell's fast path, which previously
+ *  only checked ancestor classes and so returned early while
+ *  an ancestor still carried data-omx-hidden / display:none
+ *  (audit #10), leaving the post invisible after filter-off. */
+function hasHidingMark(el: HTMLElement): boolean {
+  return (
+    el.classList.contains('omx-cell-hidden') ||
+    el.classList.contains('omx-cell-merged-away') ||
+    el.classList.contains('omx-bar-merged-away') ||
+    el.classList.contains(EXPANDED_MARKER_CLASS) ||
+    el.hasAttribute(HIDDEN_ATTR) ||
+    el.hasAttribute('data-omx-expanded') ||
+    el.hasAttribute('hidden') ||
+    el.style.display === 'none' ||
+    el.style.visibility === 'hidden' ||
+    el.style.visibility === 'collapse' ||
+    isCollapsedInlineHeight(el.style.height) ||
+    isCollapsedInlineHeight(el.style.maxHeight)
+  );
+}
+
+function unhideCell(cell: HTMLElement, article?: Element | null): void {
+  // Recycled for a different post: discard the old stash/clone
+  // first so unhiding can never restore the old post over the
+  // new one (audit #3). The article argument is authoritative;
+  // otherwise infer from a real article already in the cell.
+  const current =
+    article && !article.closest('[data-omx-clone]')
+      ? article
+      : realArticleIn(cell);
+  if (current) purgeRecycledIdentity(cell, identityOfArticle(current));
   // Fast path (called for every judged post with no verdict):
   // nothing recorded on the cell, an ancestor in the <li>, or a
-  // descendant means there is nothing to restore.
+  // descendant means there is nothing to restore. Ancestors are
+  // checked for ALL hiding marks (attr/inline included) and
+  // for records keyed on the ancestor itself.
   let ancestorMarked = false;
-  for (let p = cell.parentElement; p; p = p.parentElement) {
-    if (
-      p.classList.contains('omx-cell-hidden') ||
-      p.classList.contains(EXPANDED_MARKER_CLASS)
-    ) {
-      ancestorMarked = true;
+  // Ancestors up to the <li> (a stale duplicate hide lives in
+  // that chain); a cell that IS the <li> has no per-post
+  // ancestor above it, and walking to <html> would trip on
+  // unrelated page chrome. Depth-capped for li-less contexts.
+  if (cell.tagName !== 'LI') {
+    let depth = 0;
+    for (let p = cell.parentElement; p && depth < 6; p = p.parentElement) {
+      depth += 1;
+      if (
+        hasHidingMark(p) ||
+        HIDDEN_CELLS.has(p) ||
+        STASHED_CONTENT.has(p) ||
+        HIDDEN_BARS.has(p) ||
+        GROUP_BARS.has(p) ||
+        EXPANDED_CELLS.has(p)
+      ) {
+        ancestorMarked = true;
+      }
+      if (p.tagName === 'LI') break;
     }
-    if (p.tagName === 'LI') break;
   }
   if (
     !HIDDEN_CELLS.has(cell) &&
+    !STASHED_CONTENT.has(cell) &&
+    !HIDDEN_BARS.has(cell) &&
+    !GROUP_BARS.has(cell) &&
+    !EXPANDED_CELLS.has(cell) &&
     !ancestorMarked &&
-    !cell.classList.contains('omx-cell-hidden') &&
-    !cell.classList.contains(EXPANDED_MARKER_CLASS) &&
+    !hasHidingMark(cell) &&
     !cell.querySelector(
       '.omx-cell-hidden, .omx-cell-merged-away, [data-omx-hidden], ' +
-        `.${EXPANDED_MARKER_CLASS}`,
+        `.${EXPANDED_MARKER_CLASS}, .omx-hidden-bar`,
     )
   ) {
     return;
@@ -1180,19 +1849,45 @@ function unhideCell(cell: HTMLElement): void {
   );
   const scope = hidingScopeElements(cell);
   const hasMarker = scope.some((el) => el.classList.contains(EXPANDED_MARKER_CLASS));
-  if (related.length === 0 && !hasMarker && !hasStaleHiding(cell)) return;
+  const hasStash =
+    STASHED_CONTENT.has(cell) ||
+    related.some((el) => STASHED_CONTENT.has(el)) ||
+    scope.some((el) => STASHED_CONTENT.has(el));
+  if (
+    related.length === 0 &&
+    !hasMarker &&
+    !hasStash &&
+    !HIDDEN_BARS.has(cell) &&
+    !GROUP_BARS.has(cell) &&
+    !hasStaleHiding(cell) &&
+    !hasHidingMark(cell)
+  ) {
+    return;
+  }
+  if (current) {
+    for (const el of related) {
+      if (el !== cell) purgeRecycledIdentity(el, identityOfArticle(current));
+    }
+  }
   for (const el of related) {
     HIDDEN_CELLS.delete(el);
     el.removeAttribute(HIDDEN_ATTR);
   }
   cell.removeAttribute(HIDDEN_ATTR);
+  // clearStaleHiding clears the whole scope: cell, descendants
+  // with marks, and ancestors in the <li> (attr/inline too).
   clearStaleHiding(cell, false);
   for (const el of related) {
     if (el !== cell) clearStaleHiding(el, false);
   }
+  // Restore the clone (watched until React takes over, so
+  // toggling the filter/master switch off cannot leave a blank
+  // cell when React deletes the foreign clone), then drop the
+  // stash record — the watch entry keeps the nodes alive.
   restoreCellContent(cell);
   STASHED_CONTENT.delete(cell);
   for (const el of related) {
+    if (el === cell) continue;
     restoreCellContent(el);
     STASHED_CONTENT.delete(el);
   }
@@ -1200,6 +1895,13 @@ function unhideCell(cell: HTMLElement): void {
   for (const el of related) removeExpandedMarker(el);
   for (const el of related) removeBar(el);
   if (!related.includes(cell)) removeBar(cell);
+  // Bars recorded on a scope ancestor (duplicate hide) would
+  // otherwise linger as a stray placeholder over the post.
+  for (const el of scope) {
+    if (el !== cell && (HIDDEN_BARS.has(el) || GROUP_BARS.has(el))) {
+      removeBar(el);
+    }
+  }
   scheduleRegroup();
 }
 
@@ -1428,7 +2130,12 @@ function scanArticles(articles: Iterable<HTMLElement>): void {
       article.querySelector(ARTICLE_SELECTOR) &&
       tweetIdOf(article) === '' &&
       Array.from(article.querySelectorAll<HTMLElement>(ARTICLE_SELECTOR)).some(
-        (inner) => tweetIdOf(inner) !== '' && isThreadNested(inner),
+        // No tweetId requirement on the inner post: a hidden
+        // nested focal post has its content stashed out, so its
+        // id reads '' — requiring it made the container itself
+        // get judged (and unhide the nested cell) right after
+        // the network verdict hid the focal post.
+        (inner) => isThreadNested(inner),
       )
     ) continue;
     // A quoted post nested inside a post with its own id is not
@@ -1445,41 +2152,39 @@ function scanArticles(articles: Iterable<HTMLElement>): void {
     // the timeline whose node SPA navigation reused here. The
     // cached verdict stays, so returning to the timeline re-hides.
     if (isFilterExcludedContext(article)) {
-      unhideCell(cell);
+      unhideCell(cell, article);
       continue;
     }
+    // Hidden + stashed + no real content in the cell: there is
+    // nothing to judge — the article shell reads empty (no id,
+    // no text), so shouldHide would return '' and unhide the
+    // post we just hid. Our own stash removal queues exactly
+    // this scan via the in-place-recycle observer path.
+    // Settings changes re-judge the stash in scanAll; a real
+    // React re-render/recycle brings real content back and is
+    // judged normally.
+    if (
+      HIDDEN_CELLS.has(cell) &&
+      STASHED_CONTENT.has(cell) &&
+      !isExpandedCell(cell) &&
+      !hasRealContent(cell)
+    ) continue;
     const verdict = shouldHide(article);
     if (verdict) {
       const { reason, detail } = splitVerdict(verdict);
-      hideCell(cell, reason, tweetIdOf(article), detail);
+      hideCell(cell, reason, tweetIdOf(article), detail, article);
     } else {
-      // Cell recycled for a different post while the old one is
-      // stashed: drop the stash instead of restoring the old
-      // post over the new one.
-      const hiddenId = HIDDEN_CELLS.get(cell);
-      if (
-        hiddenId !== undefined &&
-        tweetIdOf(article) !== '' && hiddenId !== tweetIdOf(article) &&
-        article !== cell && cell.contains(article) &&
-        STASHED_CONTENT.has(cell) &&
-        !STASHED_CONTENT.get(cell)!.nodes.some(
-          (n) => n instanceof Element && (n === article || n.contains(article)),
-        )
-      ) {
-        STASHED_CONTENT.delete(cell);
-      }
-      // Filter turned off / threshold lowered / node recycled for
-      // a different post: restore instead of staying hidden.
-      unhideCell(cell);
+      // Filter turned off / threshold lowered / node recycled
+      // for a different post: restore instead of staying
+      // hidden. unhideCell discards a recycled cell's old
+      // stash/clone by identity before restoring anything.
+      unhideCell(cell, article);
     }
   }
-  // Prune cells no longer in the document so the maps stay bounded.
-  for (const cell of Array.from(HIDDEN_CELLS.keys())) {
-    if (!cell.isConnected) {
-      HIDDEN_CELLS.delete(cell);
-      removeBar(cell);
-    }
-  }
+  // Prune disconnected cells from every map (stash, bars,
+  // hiding marks included) so the maps stay bounded and a
+  // reused node cannot resurrect the old post.
+  pruneDisconnectedCells();
   scheduleRegroup();
 }
 
@@ -1499,12 +2204,55 @@ function scanAll(): void {
         ? [n, ...Array.from(n.querySelectorAll(ARTICLE_SELECTOR))]
         : [])
       .find((el) => el.matches(ARTICLE_SELECTOR));
-    if (!article) continue;
-    const verdict = shouldHide(article as HTMLElement);
-    if (!verdict) unhideCell(cell);
+    if (article) {
+      const verdict = shouldHide(article as HTMLElement);
+      if (!verdict) unhideCell(cell, article as HTMLElement);
+      else {
+        const { reason, detail } = splitVerdict(verdict);
+        hideCell(cell, reason, tweetIdOf(article), detail, article as HTMLElement);
+      }
+      continue;
+    }
+    // Cell-is-article shape (thread-nested focal/reply): the
+    // stash holds the article's content children, no article
+    // element to judge. Re-judge from the stash identity —
+    // network inputs by id, text rules by stashed text — and
+    // keep structural reasons (ad/retweet/quote/low-engagement)
+    // while their switch is still on. Skipping here left the
+    // post hidden forever after toggling the filter off.
+    const settings = getSettings();
+    let verdict = '';
+    if (settings.enabled) {
+      if (stash.id && NETWORK_META.has(stash.id)) {
+        verdict = syncFilteredId(stash.id, stash.handle);
+      }
+      if (!verdict) {
+        const word = matchedBlockWord(stash.text, stash.handle);
+        if (word) verdict = `custom-word\t命中「${word}」`;
+      }
+      if (!verdict && settings.filter.adultSpam) {
+        const detail = domAdultSpamDetail(stash.text, stash.handle);
+        if (detail) verdict = `adult-spam\t${detail}`;
+      }
+      if (!verdict) {
+        const prevReason = HIDDEN_REASON.get(cell) || '';
+        const f = settings.filter;
+        const structuralOn =
+          (prevReason === 'ad' && f.ads) ||
+          (prevReason === 'grok' && f.hideGrokTweets) ||
+          (prevReason === 'retweet' && f.retweets === 'hide') ||
+          (prevReason === 'quote' && f.quoteTweets === 'hide') ||
+          (prevReason === 'low-engagement' && f.minEngagement > 0);
+        if (structuralOn) {
+          const detail = HIDDEN_DETAIL.get(cell) || '';
+          verdict = detail ? `${prevReason}\t${detail}` : prevReason;
+        }
+      }
+    }
+    if (!verdict) unhideCell(cell, cell);
     else {
       const { reason, detail } = splitVerdict(verdict);
-      hideCell(cell, reason, tweetIdOf(article), detail);
+      hideCell(cell, reason, stash.id, detail);
     }
   }
   // Network-verdict posts restored as clones (unhide) may not be
@@ -1564,6 +2312,11 @@ export function startFiltering(): void {
 
   if (observer) observer.disconnect();
   observer = new MutationObserver((mutations) => {
+    // Release disconnected cells (stash/bars/marks) on every
+    // batch: scroll-driven virtual-list removal may produce no
+    // dirty article to scan, and the old prune-in-scanArticles
+    // alone left stashes leaking until the next scan.
+    if (pruneDisconnectedCells() > 0) scheduleRegroup();
     // React can wipe our hidden class/attr on a hidden cell
     // without a mutation inside that cell; on any batch, recheck
     // ONLY the cells whose omx-cell-hidden class, hidden attr or
@@ -1633,6 +2386,20 @@ export function startFiltering(): void {
       }
     }
     for (const m of mutations) {
+      if (m.type === 'childList' && m.target instanceof Element) {
+        // In-place virtual-list recycle: React rewrites the
+        // article's text/links without adding an article node.
+        // Re-judge hidden cells whose article changed inside, so
+        // identity purge / unhide sees the new post.
+        const changed = m.target.closest<HTMLElement>(ARTICLE_SELECTOR);
+        if (changed) {
+          const changedCell = cellForArticle(changed);
+          if (changedCell && HIDDEN_CELLS.has(changedCell)) {
+            dirty.add(changed);
+            flush();
+          }
+        }
+      }
       if (m.type === 'attributes') {
         // href change = virtual-list cell recycled for a new post.
         queueArticle(m.target as Element);
@@ -1816,7 +2583,7 @@ function flushHideById(): void {
   for (const [id, { reason, detail }] of approved) {
     for (const article of byId.get(id) ?? []) {
       const cell = cellForArticle(article);
-      if (cell) hideCell(cell, reason, id, detail);
+      if (cell) hideCell(cell, reason, id, detail, article);
     }
   }
 }
@@ -1829,6 +2596,9 @@ function hideById(id: string, reason: string, detail = '', handle = ''): void {
 }
 
 export function stopFiltering(): void {
+  for (const cell of Array.from(CLONE_WATCH.keys())) stopCloneWatch(cell);
+  cloneWatchObserver?.disconnect();
+  cloneWatchObserver = null;
   observer?.disconnect();
   observer = null;
   observing = false;

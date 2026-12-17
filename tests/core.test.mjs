@@ -317,3 +317,314 @@ test('isNativeInteractiveClick: slider/menu/tab/switch/card regions native, body
   assert.equal(native('body'), false, 'post body opens popup');
   assert.equal(native('gap'), false, 'engagement gap opens popup');
 });
+
+// --- 0.9.41 regression audit findings 1/7/8/9: quote scope,
+// quote frame, carousel controls, lightbox role=link ---
+// dom.ts / mediaFrames.ts / lightbox.ts are bundled on their own
+// (scripts/test.mjs only bundles utils/network for this file).
+import * as esbuild from 'esbuild';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const quoteScopeModule = (async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'omx-quote-scope-'));
+  const outfile = join(dir, 'quote-scope.mjs');
+  await esbuild.build({
+    stdin: {
+      contents: [
+        "export * from './src/core/dom.ts';",
+        "export { isQuoteFrame } from './src/features/mediaFrames.ts';",
+        "export { isLightboxFrameClickExcluded } from './src/ui/lightbox.ts';",
+      ].join('\n'),
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'ts',
+    },
+    outfile,
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    target: 'node20',
+    logLevel: 'error',
+  });
+  return import(outfile);
+})();
+
+function quoteDom(inner) {
+  const dom = new JSDOM(
+    `<!doctype html><body><main>
+      <div role="article"><article role="none">
+        <div><a href="/alice"><span>Alice</span></a>
+        <a href="/alice/status/111"><time>1h</time></a></div>
+        ${inner}
+        <div role="group" aria-label="1 回复、2 点赞">
+          <button class="x-engagement-button">like</button>
+        </div>
+      </article></div>
+    </main></body>`,
+    { url: 'https://x.com/home' },
+  );
+  const { window } = dom;
+  globalThis.document = window.document;
+  globalThis.Element = window.Element;
+  globalThis.HTMLElement = window.HTMLElement;
+  globalThis.Node = window.Node;
+  globalThis.getComputedStyle = window.getComputedStyle;
+  globalThis.location = { href: 'https://x.com/home' };
+  return {
+    window,
+    doc: window.document,
+    article: window.document.querySelector('[role="article"]'),
+  };
+}
+
+const QUOTE_HEAD =
+  '<div><a href="/bob"><span>Bob</span></a>' +
+  '<a href="/bob/status/222"><time>2h</time></a></div>';
+const POST_TEXT = (text) =>
+  `<div dir="auto" class="text-body font-normal">${text}</div>`;
+const MEDIA_IMG = (name) =>
+  `<img src="https://pbs.twimg.com/media/${name}.jpg">`;
+
+test('finding 1: media-only outer post quoting a text post keeps quote scope', async () => {
+  const m = await quoteScopeModule;
+  const { doc, article } = quoteDom(`
+    ${MEDIA_IMG('own')}
+    <div role="link" class="quote-card">
+      ${QUOTE_HEAD}
+      ${POST_TEXT('quoted body')}
+      ${MEDIA_IMG('quoted')}
+    </div>`);
+  const card = doc.querySelector('.quote-card');
+  const quotedImg = doc.querySelector('img[src*="quoted"]');
+  assert.equal(m.isQuoteCard(article, card), true, 'quote card recognised');
+  assert.ok(m.quotedRegionsOf(article).includes(card), 'quote region listed');
+  assert.equal(m.mediaScopeOf(article, quotedImg), card, 'quoted media scoped to card');
+  assert.equal(m.isOwnPostNode(article, quotedImg), false);
+  assert.deepEqual(
+    m.postImagesOf(article).map((img) => img.getAttribute('src')),
+    ['https://pbs.twimg.com/media/own.jpg'],
+    'download/lightbox own images exclude quoted photo',
+  );
+  assert.equal(m.articleTextOf(article), '', 'outer post has no body of its own');
+  assert.match(m.statusLinkOf(article).getAttribute('href'), /\/status\/111$/,
+    'own status link, not the quoted one');
+});
+
+test('finding 1: outer text + quote text, and bare own body wrapper', async () => {
+  const m = await quoteScopeModule;
+  const withText = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="quote-card">${QUOTE_HEAD}${POST_TEXT('quoted body')}</div>`);
+  assert.equal(
+    m.isQuoteCard(withText.article, withText.doc.querySelector('.quote-card')),
+    true,
+  );
+  assert.equal(m.articleTextOf(withText.article), 'outer body');
+
+  // Own clickable body+media wrapper: no quoted-post chrome, the
+  // header/engagement sit outside it. Not a quote region.
+  const own = quoteDom(`
+    <div role="link" class="own-wrap">${POST_TEXT('own body')}${MEDIA_IMG('own')}</div>`);
+  const wrap = own.doc.querySelector('.own-wrap');
+  assert.equal(m.isQuoteCard(own.article, wrap), false, 'own body wrapper not a quote');
+  assert.equal(m.mediaScopeOf(own.article, own.doc.querySelector('img')), own.article);
+  assert.equal(m.articleTextOf(own.article), 'own body');
+  assert.deepEqual(m.quotedRegionsOf(own.article), []);
+});
+
+test('finding 7: pure-media quote frame recognised; time-only / link card not', async () => {
+  const m = await quoteScopeModule;
+  // Pure-media quote: author/time chrome + media, no body text.
+  const pure = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="quote-card">
+      ${QUOTE_HEAD}
+      <div class="thumb"><div class="frame relative overflow-hidden">${MEDIA_IMG('quoted')}</div></div>
+    </div>`);
+  const pureCard = pure.doc.querySelector('.quote-card');
+  assert.equal(m.isQuoteCard(pure.article, pureCard), true, 'pure-media quote card');
+  assert.equal(m.isQuoteFrame(pure.doc.querySelector('.frame')), true,
+    'pure-media quote frame (jsdom: no geometry, tag kept)');
+
+  // Nested quoted article: frame scoped via the outer post.
+  const nested = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div role="link"><div role="article"><article role="none">
+      ${QUOTE_HEAD}${POST_TEXT('quoted body')}
+      <div class="frame relative overflow-hidden">${MEDIA_IMG('quoted')}</div>
+    </article></div></div>`);
+  assert.equal(m.isQuoteFrame(nested.doc.querySelector('.frame')), true,
+    'nested-article quote frame');
+  // Condensed nested quote: the nested article IS the 216px
+  // thumb column inside a 900px quote card. The geometry ratio
+  // must be judged against the card, not the thumb column
+  // itself, or the tag could never apply.
+  const nestedFrame = nested.doc.querySelector('.frame');
+  const stubWidth = (el, width) => {
+    el.getBoundingClientRect = () => ({ width, height: 100, left: 0, right: width, top: 0, bottom: 100 });
+  };
+  stubWidth(nested.doc.querySelector('[role="link"]'), 900);
+  stubWidth(nested.doc.querySelectorAll('[role="article"]')[1], 216);
+  stubWidth(nestedFrame.parentElement, 216);
+  assert.equal(m.isQuoteFrame(nestedFrame), true,
+    'condensed nested-article quote frame at real geometry');
+
+  // Time-only card: the post's own timestamp wrapper.
+  const timeOnly = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="time-card"><a href="/alice/status/111"><time>1h</time></a></div>
+    <div class="frame relative overflow-hidden">${MEDIA_IMG('own')}</div>`);
+  assert.equal(
+    m.isQuoteCard(timeOnly.article, timeOnly.doc.querySelector('.time-card')),
+    false,
+    'time-only card is own chrome',
+  );
+  assert.equal(m.isQuoteFrame(timeOnly.doc.querySelector('.frame')), false,
+    'own frame beside a time-only card is not a quote frame');
+
+  // Link card: external anchor + card cover + title matching
+  // POST_TEXT, no quoted-post chrome.
+  const link = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="link-card">
+      <a href="https://example.com/story">
+        <div class="frame relative overflow-hidden">
+          <img src="https://pbs.twimg.com/card_img/9.jpg">
+        </div>
+        ${POST_TEXT('A link card title')}
+      </a>
+    </div>`);
+  const linkCard = link.doc.querySelector('.link-card');
+  assert.equal(m.isQuoteCard(link.article, linkCard), false, 'link card not a quote');
+  assert.equal(m.isQuoteFrame(link.doc.querySelector('.frame')), false,
+    'link-card cover is not a quote frame');
+  assert.equal(m.mediaScopeOf(link.article, link.doc.querySelector('img')), link.article);
+});
+
+test('finding 8: carousel arrows need exact label or a real container', async () => {
+  const m = await quoteScopeModule;
+  const carousel = (buttons) => `
+    ${POST_TEXT('multi photo')}
+    <div class="shell"><div class="car" style="overflow-x:auto">
+      ${MEDIA_IMG('p1')}${MEDIA_IMG('p2')}${MEDIA_IMG('p3')}
+    </div>${buttons}</div>`;
+  const real = quoteDom(carousel(`
+    <button aria-label="上一个">‹</button>
+    <button aria-label="下一步">›</button>
+    <button aria-label="Next slide please">›</button>`));
+  assert.deepEqual(
+    m.carouselArrowsOf(real.article).map((a) => a.dir),
+    [-1, 1, 1],
+    'exact labels, plus prefix label backed by a real container',
+  );
+
+  // No carousel: prefix-labelled playlist/card controls and an
+  // exact-labelled player control are not carousel arrows.
+  const none = quoteDom(`
+    ${POST_TEXT('single video')}
+    ${MEDIA_IMG('own')}
+    <button aria-label="Next video">next</button>
+    <button aria-label="Previous episode">prev</button>
+    <button aria-label="下一步：设置">next</button>
+    <div role="group"><video src="https://video.twimg.com/v.mp4"></video>
+      <button aria-label="Next">next</button>
+    </div>`);
+  assert.deepEqual(m.carouselArrowsOf(none.article), [],
+    'no carousel container/slides: prefix and player controls unclaimed');
+});
+
+test('finding 8: structural dots exclude player controls and off-frame rows', async () => {
+  const m = await quoteScopeModule;
+  const mixed = quoteDom(`
+    ${POST_TEXT('mixed media')}
+    <div class="omx-media-frame">
+      <div class="car" style="overflow-x:auto">
+        <div role="group" class="player">
+          <video src="https://video.twimg.com/v1.mp4"></video>
+          <div class="player-controls">
+            <button aria-label="静音"></button>
+            <button aria-label="全屏"></button>
+            <button aria-label="设置"></button>
+          </div>
+        </div>
+        ${MEDIA_IMG('p2')}${MEDIA_IMG('p3')}
+      </div>
+      <div data-testid="videoPlayer"><div class="vp-controls">
+        <button></button><button></button><button></button>
+      </div></div>
+      <div class="dots"><button></button><button></button><button></button></div>
+    </div>`);
+  const dots = m.carouselDotsOf(mixed.article);
+  assert.deepEqual(dots.map((d) => d.index), [0, 1, 2]);
+  assert.ok(
+    dots.every((d) => d.el.parentElement.classList.contains('dots')),
+    'dot row claimed, player control rows (same size) not',
+  );
+
+  // Empty-button row elsewhere in the post column, away from the
+  // frame/container shell: not dots even at slide count.
+  const offFrame = quoteDom(`
+    ${POST_TEXT('multi photo')}
+    <div class="shell"><div class="car" style="overflow-x:auto">
+      ${MEDIA_IMG('p1')}${MEDIA_IMG('p2')}${MEDIA_IMG('p3')}
+    </div></div>
+    <div class="card-actions"><button></button><button></button><button></button></div>`);
+  assert.deepEqual(m.carouselDotsOf(offFrame.article), [],
+    'off-frame empty-button row is not a dot row');
+
+  // Labelled dots still recognised beside the container with no
+  // classified frame yet (popup clone before classify).
+  const labelled = quoteDom(`
+    ${POST_TEXT('multi photo')}
+    <div class="shell"><div class="car" style="overflow-x:auto">
+      ${MEDIA_IMG('p1')}${MEDIA_IMG('p2')}${MEDIA_IMG('p3')}
+    </div>
+    <div class="dots">
+      <button aria-label="转到第 1 张幻灯片"></button>
+      <button aria-label="转到第 2 张幻灯片"></button>
+      <button aria-label="转到第 3 张幻灯片"></button>
+    </div></div>`);
+  assert.deepEqual(
+    m.carouselDotsOf(labelled.article).map((d) => d.index),
+    [0, 1, 2],
+    'labelled dots recognised',
+  );
+});
+
+test('finding 9: lightbox frame exclusion is quote-scope only', async () => {
+  const m = await quoteScopeModule;
+  const own = quoteDom(`
+    ${POST_TEXT('outer body')}
+    <div role="link" class="own-media">
+      <div class="overlay"></div>${MEDIA_IMG('own')}
+    </div>
+    <button class="plain">x</button>`);
+  assert.equal(
+    m.isLightboxFrameClickExcluded(own.doc.querySelector('.overlay')),
+    false,
+    'own media in a role=link shell still opens the lightbox',
+  );
+  assert.equal(
+    m.isLightboxFrameClickExcluded(own.doc.querySelector('img')),
+    false,
+  );
+  assert.equal(
+    m.isLightboxFrameClickExcluded(own.doc.querySelector('.plain')),
+    true,
+    'buttons stay excluded',
+  );
+
+  const quoted = quoteDom(`
+    ${MEDIA_IMG('own')}
+    <div role="link" class="quote-card">
+      ${QUOTE_HEAD}${POST_TEXT('quoted body')}
+      <div class="overlay"></div>${MEDIA_IMG('quoted')}
+    </div>`);
+  assert.equal(
+    m.isLightboxFrameClickExcluded(quoted.doc.querySelector('.overlay')),
+    true,
+    'quote-scope role=link overlay excluded (media-only outer post)',
+  );
+});

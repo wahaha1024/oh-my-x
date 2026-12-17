@@ -1,7 +1,7 @@
 import { getSettings, onSettingsChange } from '../core/config';
 import { t } from '../core/i18n';
 import { formatRelativeTime, isNativeInteractiveClick } from '../core/utils';
-import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselDotAt, carouselDotsOf, handleOf, isPostImage, mediaScopeOf, isVideoTarget, scrollCarousel, scrollCarouselTo, tweetIdOf } from '../core/dom';
+import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselContainerOf, carouselDotAt, carouselDotsOf, handleOf, isPostImage, mediaScopeOf, isVideoTarget, quotedRegionsOf, scrollCarousel, scrollCarouselTo, tweetIdOf } from '../core/dom';
 import {
   clearRepliesCache,
   fetchTweetReplies,
@@ -34,7 +34,6 @@ let tpModal: HTMLElement | null = null;
 let tpBody: HTMLElement | null = null;
 let tpTitle: HTMLElement | null = null;
 let tpOpenBtn: HTMLAnchorElement | null = null;
-let tpCloseBtn: HTMLButtonElement | null = null;
 
 // One open request's context. `gen` is bumped on every open/close
 // so late timers and TweetDetail responses from a superseded
@@ -43,6 +42,10 @@ interface PopupCtx {
   gen: number;
   article: Element;
   id: string;
+  /** Stable identity captured at open; forwarding re-validates it
+   *  so a virtual-list-recycled node is never clicked for the
+   *  post the popup was opened on (also when id === ''). */
+  identity: PostIdentity;
   statusUrl: string;
   clone: Element | null;
   focalText: string | null;
@@ -68,21 +71,133 @@ function isCurrent(ctx: PopupCtx): boolean {
   return ctx.gen === openGen && currentCtx === ctx;
 }
 
-/** Identity of the clicked post, captured at click time. The
+/** Identity of the clicked post, captured at click/open time. The
  *  250ms double-click window (and the 120ms show-more wait) is
  *  long enough for the virtual list to unmount/recycle the node:
  *  opening then clones a detached or different post and the
- *  footer link falls back to /home (audit P2-2). */
-function postSignature(article: Element): string {
-  const id = tweetIdOf(article);
-  if (id) return `${id}|${handleOf(article)}`;
-  // No status id (ad/compact): fall back to handle + body prefix.
-  const text = article.querySelector(POST_TEXT_SELECTOR)?.textContent || '';
-  return `|${handleOf(article)}|${text.slice(0, 80)}`;
+ *  footer link falls back to /home (audit P2-2). The same identity
+ *  guards forwarding for the popup's whole life: with no status
+ *  id (ad/compact/DOM drift) there is nothing else to tell the
+ *  original post from whatever the node was recycled into, and
+ *  forwarding a like/bookmark/menu click to that new post is the
+ *  worst outcome here — degrade/open instead (audit 0.9.41 #6).
+ *  Fields are focal-scope only: a quoted post's handle/text/time
+ *  must not stand in for the outer post's. */
+interface PostIdentity {
+  id: string;
+  handle: string;
+  /** <time datetime> when present (precise), else its text. */
+  time: string;
+  timePrecise: boolean;
+  /** Focal body-text prefix (stable across show-more expansion). */
+  text: string;
+  /** Focal media srcs/posters, first two. */
+  media: string;
 }
 
-function stillSamePost(article: Element, signature: string): boolean {
-  return article.isConnected && postSignature(article) === signature;
+function postIdentity(article: Element): PostIdentity {
+  const isLocal = scopeChecker(article);
+  const local = <T extends Element>(selector: string): T | null =>
+    Array.from(article.querySelectorAll<T>(selector)).find((el) =>
+      isLocal(el),
+    ) ?? null;
+  const authorLink = Array.from(
+    article.querySelectorAll<HTMLAnchorElement>('a[href^="/"]'),
+  ).find((a) => {
+    if (!isLocal(a)) return false;
+    const path = a.getAttribute('href') || '';
+    return /^\/[A-Za-z0-9_]+\/?$/.test(path) && path !== '/home';
+  });
+  const handle =
+    authorLink?.getAttribute('href')?.replace(/\//g, '') ||
+    handleOf(article);
+  const timeEl = local<HTMLTimeElement>('time');
+  const datetime = timeEl?.getAttribute('datetime') || '';
+  const text = (local(POST_TEXT_SELECTOR)?.textContent || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  const media = Array.from(
+    article.querySelectorAll<HTMLImageElement | HTMLVideoElement>(
+      'img[src*="pbs.twimg.com/media/"], video',
+    ),
+  )
+    .filter((el) => isLocal(el))
+    .slice(0, 2)
+    .map((el) =>
+      el.tagName === 'VIDEO'
+        ? (el as HTMLVideoElement).getAttribute('poster') || ''
+        : (el as HTMLImageElement).src || '',
+    )
+    .filter(Boolean)
+    .join('|');
+  return {
+    id: tweetIdOf(article),
+    handle: handle.replace(/^@/, ''),
+    time: datetime || (timeEl?.textContent || '').trim(),
+    timePrecise: !!datetime,
+    text,
+    media,
+  };
+}
+
+/** Does `article` still render the captured post? With an id the
+ *  id decides. Without one, require a positive match (body-text
+ *  prefix, media, or handle + precise timestamp) and no
+ *  contradiction in handle/time; a text change alone is allowed
+ *  when handle+precise-time or media still match (translate
+ *  toggle / sensitive reveal re-render the same post). No stable
+ *  field captured at all means identity cannot be proven, so
+ *  forwarding must degrade rather than guess. */
+function identityMatches(captured: PostIdentity, article: Element): boolean {
+  if (!article.isConnected) return false;
+  const now = postIdentity(article);
+  if (captured.id) return now.id === captured.id;
+  if (captured.handle && now.handle && captured.handle !== now.handle) {
+    return false;
+  }
+  if (captured.time && now.time && captured.time !== now.time) return false;
+  const prefix = (s: string): string => s.slice(0, 40);
+  const textMatch = !!(
+    captured.text &&
+    now.text &&
+    (now.text.startsWith(prefix(captured.text)) ||
+      captured.text.startsWith(prefix(now.text)))
+  );
+  const mediaMatch = !!(
+    captured.media && now.media && captured.media === now.media
+  );
+  const handleTimeMatch = !!(
+    captured.handle &&
+    captured.timePrecise &&
+    captured.handle === now.handle &&
+    captured.time === now.time
+  );
+  if (!textMatch && !mediaMatch && !handleTimeMatch) return false;
+  // Changed body text with only a coarse (relative) time or a
+  // handle in common is a different post by the same author;
+  // identical media only excuses it for the same author
+  // (translated media post), never on its own (reposted media).
+  const sameHandle = !!(
+    captured.handle && captured.handle === now.handle
+  );
+  if (
+    captured.text &&
+    now.text &&
+    !textMatch &&
+    !handleTimeMatch &&
+    !(mediaMatch && sameHandle)
+  ) {
+    return false;
+  }
+  if (captured.media && now.media && !mediaMatch && !textMatch && !handleTimeMatch) {
+    return false;
+  }
+  return true;
+}
+
+function stillSamePost(article: Element, identity: PostIdentity): boolean {
+  return identityMatches(identity, article);
 }
 
 function clearPendingTimer(): void {
@@ -179,8 +294,98 @@ function isAbovePopupSurface(target: EventTarget | null): boolean {
  *  stranded open over the popup. Our own surfaces are excluded:
  *  the popup modal itself is role="dialog", settings live in
  *  #omx-root, the lightbox/inline menu have their own classes.
- *  Visibility is judged by hidden/aria/computed style, not
- *  geometry, so a just-mounted menu counts before layout. */
+ *  Presence alone is not enough: X leaves dismissed layers in
+ *  the DOM at opacity 0 / pointer-events none / zero size /
+ *  parked offscreen, and counting those blocked every popup
+ *  open forever. A candidate must be actually visible and
+ *  hit-testable — non-zero box (its own, or a child's for a
+ *  display:contents-style wrapper) intersecting the viewport,
+ *  opacity above zero on itself and its ancestors, and
+ *  pointer-events not none on the whole subtree (a pe-none
+ *  layer wrapper whose menu items re-enable pe still counts).
+ *  getBoundingClientRect forces layout, so a just-mounted menu
+ *  is measured at its real size, not a pre-layout zero. */
+function nativeOverlayVisible(el: Element): boolean {
+  if ((el as HTMLElement).hidden) return false;
+  if (el.getAttribute('aria-hidden') === 'true') return false;
+  let pointerEventsNone = false;
+  try {
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      const cs = getComputedStyle(node);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      const opacity = parseFloat(cs.opacity);
+      if (Number.isFinite(opacity) && opacity <= 0.01) return false;
+      if (node === el && cs.pointerEvents === 'none') {
+        pointerEventsNone = true;
+      }
+      if (node === document.body) break;
+    }
+  } catch {
+    /* style unavailable: geometry below still decides */
+  }
+  const rectOf = (node: Element): DOMRect | null => {
+    try {
+      const rect = node.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 ? rect : null;
+    } catch {
+      return null;
+    }
+  };
+  const vw = window.innerWidth || document.documentElement.clientWidth;
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+  const intersectsViewport = (rect: DOMRect): boolean =>
+    !(vw > 0 && vh > 0) ||
+    !(
+      rect.right <= 0 ||
+      rect.bottom <= 0 ||
+      rect.left >= vw ||
+      rect.top >= vh
+    );
+  // Own box, or — for a wrapper with no box of its own — any
+  // sized descendant (capped; a real menu's items come first).
+  // At least one must intersect the viewport: a layer parked
+  // wholly offscreen is a dismissed leftover, not an overlay.
+  let sized = false;
+  let onscreen = false;
+  const ownRect = rectOf(el);
+  if (ownRect) {
+    sized = true;
+    onscreen = intersectsViewport(ownRect);
+  }
+  if (!onscreen) {
+    const descendants = el.querySelectorAll('*');
+    for (let i = 0; i < Math.min(descendants.length, 100); i++) {
+      const rect = rectOf(descendants[i]);
+      if (!rect) continue;
+      sized = true;
+      if (intersectsViewport(rect)) {
+        onscreen = true;
+        break;
+      }
+    }
+  }
+  if (!sized || !onscreen) return false;
+  if (pointerEventsNone) {
+    // Click-through shell: only an overlay if some descendant
+    // re-enables hit-testing (menu items inside a pe-none layer).
+    let hitTestable = false;
+    const descendants = el.querySelectorAll('*');
+    for (let i = 0; i < Math.min(descendants.length, 200); i++) {
+      try {
+        if (getComputedStyle(descendants[i]).pointerEvents !== 'none') {
+          hitTestable = true;
+          break;
+        }
+      } catch {
+        hitTestable = true;
+        break;
+      }
+    }
+    if (!hitTestable) return false;
+  }
+  return true;
+}
+
 function nativeOverlayOpen(): boolean {
   const candidates = document.querySelectorAll(
     '[role="menu"], [role="dialog"], [role="listbox"], ' +
@@ -199,15 +404,7 @@ function nativeOverlayOpen(): boolean {
     // mount in a layer outside the article. Counting inline ones
     // would block every body click on such a post forever.
     if (el.closest(ARTICLE_SELECTOR)) continue;
-    if ((el as HTMLElement).hidden) continue;
-    if (el.getAttribute('aria-hidden') === 'true') continue;
-    try {
-      const cs = getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-    } catch {
-      /* style unavailable: presence still counts */
-    }
-    return true;
+    if (nativeOverlayVisible(el)) return true;
   }
   return false;
 }
@@ -288,10 +485,19 @@ function installPopupKeydown(): void {
         return;
       }
       if (event.key.length === 1 || POPUP_SCROLL_KEYS.has(event.key)) {
+        // Space on a popup video toggles playback on keydown
+        // (below); the native keyup activation must not toggle
+        // it straight back, and must not scroll the popup body.
+        const videoSpace =
+          event.key === ' ' &&
+          event.target instanceof Element &&
+          !!tpBody?.contains(event.target) &&
+          !!event.target.closest('video');
         const nativeActivation =
+          !videoSpace &&
           (event.key === ' ' || event.key === 'Enter') &&
           isNativeKeyTarget(event.target);
-        if (!nativeActivation && event.type === 'keypress') {
+        if (videoSpace || (!nativeActivation && event.type === 'keypress')) {
           event.preventDefault();
         }
         event.stopPropagation();
@@ -332,7 +538,7 @@ function installPopupKeydown(): void {
       const last = focusables[focusables.length - 1];
       const active = document.activeElement;
       const inside = active instanceof Element && tpModal.contains(active);
-      if (event.shiftKey && (!inside || active === first)) {
+      if (event.shiftKey && (!inside || active === first || active === tpModal)) {
         event.preventDefault();
         last.focus({ preventScroll: true });
       } else if (!event.shiftKey && (!inside || active === last)) {
@@ -349,15 +555,33 @@ function installPopupKeydown(): void {
       event.stopImmediatePropagation();
       return;
     }
-    // Popup video keys: f = fullscreen, m = mute (X's native
-    // player shortcuts, which the generic printable-key swallow
-    // below used to eat). Acts on the video under the target when
-    // there is one, else the playing / first playable clone video.
-    // A layer above the popup (settings/native dialog) keeps its
-    // keys; with no popup video, f/m fall through to the swallow.
+    // Popup video keys: f = fullscreen, m = mute, Space/k =
+    // play/pause toggle (X's native player shortcuts, which the
+    // generic printable-key swallow / scroll-key handling below
+    // used to eat — Space scrolled the popup body instead of
+    // pausing). Acts on the video under the target when there is
+    // one, else the playing / first playable clone video. A layer
+    // above the popup (settings/native dialog) keeps its keys;
+    // with no popup video, f/m/k fall through to the swallow and
+    // Space to body scrolling. Space on a focused button/link/
+    // slider still activates that control — only a video target
+    // or a non-interactive target toggles playback, and
+    // Shift+Space keeps its scroll-up meaning.
+    const spaceOnControl =
+      event.key === ' ' &&
+      event.target instanceof Element &&
+      !event.target.closest('video') &&
+      !!event.target.closest(
+        'button, a[href], input, textarea, select, ' +
+          '[contenteditable="true"], [role="button"], [role="link"], ' +
+          '[role="radio"], [role="slider"], [role="tab"], ' +
+          '[role="menuitem"], [role="option"]',
+      );
     if (
       (event.key === 'f' || event.key === 'F' ||
-        event.key === 'm' || event.key === 'M') &&
+        event.key === 'm' || event.key === 'M' ||
+        event.key === 'k' || event.key === 'K' ||
+        (event.key === ' ' && !event.shiftKey && !spaceOnControl)) &&
       !isAbovePopupSurface(event.target) &&
       tpBody
     ) {
@@ -382,6 +606,11 @@ function installPopupKeydown(): void {
         if (event.key === 'm' || event.key === 'M') {
           video.muted = !video.muted;
           if (!video.muted && video.volume === 0) video.volume = 1;
+        } else if (
+          event.key === 'k' || event.key === 'K' || event.key === ' '
+        ) {
+          if (video.paused || video.ended) playCloneVideo(video);
+          else video.pause();
         } else if (document.fullscreenElement) {
           try {
             const exited = document.exitFullscreen() as
@@ -487,6 +716,10 @@ function ensureTweetPopup(): void {
   tpModal.setAttribute('role', 'dialog');
   tpModal.setAttribute('aria-modal', 'true');
   tpModal.setAttribute('aria-labelledby', 'omx-tp-title');
+  // Programmatically focusable (not in Tab order): initial focus
+  // lands on the modal, not the close button, so Space pauses a
+  // popup video instead of activating "close" (real X phaseAL).
+  tpModal.tabIndex = -1;
   const head = document.createElement('div');
   head.className = 'omx-tp-head';
   tpTitle = document.createElement('div');
@@ -498,7 +731,6 @@ function ensureTweetPopup(): void {
   closeBtn.textContent = '×';
   closeBtn.setAttribute('aria-label', t('settings.popup.close'));
   closeBtn.addEventListener('click', () => closeTweetPopup());
-  tpCloseBtn = closeBtn;
   head.append(tpTitle, closeBtn);
   tpBody = document.createElement('div');
   tpBody.className = 'omx-tp-body';
@@ -631,14 +863,19 @@ function ensureTweetPopup(): void {
           ? carouselArrowsOf(root).find((a) => a.el === arrowBtn)
           : undefined;
       if (root && arrow && arrowBtn) {
-        event.preventDefault();
-        event.stopPropagation();
-        carouselPointerBtn = arrowBtn;
-        carouselPointerUntil = Date.now() + 700;
         // Own vs quoted carousel: page the arrow's media scope,
-        // not the whole clone (first carousel won before).
-        scrollCarousel(mediaScopeOf(root, arrowBtn), arrow.dir);
-        return;
+        // not the whole clone (first carousel won before). Claim
+        // the press only when paging actually happens: an
+        // aria-label prefix match ("Next video", …) with no
+        // carousel behind it must keep its native behaviour
+        // instead of becoming a dead button (audit 0.9.41 #8).
+        if (scrollCarousel(mediaScopeOf(root, arrowBtn), arrow.dir)) {
+          event.preventDefault();
+          event.stopPropagation();
+          carouselPointerBtn = arrowBtn;
+          carouselPointerUntil = Date.now() + 700;
+          return;
+        }
       }
       // Carousel dots: pointer-events:none at rest, so the press
       // lands on the media under the dot — geometry-hit-test.
@@ -653,11 +890,12 @@ function ensureTweetPopup(): void {
       if (travelled) return;
       const dot = carouselDotAt(root, event.clientX, event.clientY);
       if (!dot) return;
-      event.preventDefault();
-      event.stopPropagation();
-      carouselPointerBtn = dot.el;
-      carouselPointerUntil = Date.now() + 700;
-      scrollCarouselTo(mediaScopeOf(root, dot.el), dot.index);
+      if (scrollCarouselTo(mediaScopeOf(root, dot.el), dot.index)) {
+        event.preventDefault();
+        event.stopPropagation();
+        carouselPointerBtn = dot.el;
+        carouselPointerUntil = Date.now() + 700;
+      }
     },
     true,
   );
@@ -683,6 +921,10 @@ function ensureTweetPopup(): void {
     (event) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
+      // Comment translation toggle owns its click (preventDefault
+      // in its own handler); the capture shield below would
+      // stopPropagation before it ever runs.
+      if (target.closest('.omx-tp-comment-translate-toggle')) return;
       // Drag-select guard: selecting text inside a quoted card,
       // article card or reply row must not navigate on mouseup.
       // Both signals are checked — a live non-collapsed selection
@@ -752,10 +994,13 @@ function ensureTweetPopup(): void {
         const arrow = root
           ? carouselArrowsOf(root).find((a) => a.el === arrowBtn)
           : undefined;
-        if (root && arrow) {
+        if (
+          root &&
+          arrow &&
+          scrollCarousel(mediaScopeOf(root, arrowBtn), arrow.dir)
+        ) {
           event.preventDefault();
           event.stopPropagation();
-          scrollCarousel(mediaScopeOf(root, arrowBtn), arrow.dir);
           return;
         }
       }
@@ -777,13 +1022,17 @@ function ensureTweetPopup(): void {
             carouselPointerBtn === dot.el &&
             Date.now() < carouselPointerUntil
           ) {
+            // Trailing click of a pointerup-paged dot: swallow.
             carouselPointerBtn = null;
-          } else {
-            scrollCarouselTo(mediaScopeOf(root, dot.el), dot.index);
+            event.preventDefault();
+            event.stopPropagation();
+            return;
           }
-          event.preventDefault();
-          event.stopPropagation();
-          return;
+          if (scrollCarouselTo(mediaScopeOf(root, dot.el), dot.index)) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
         }
       }
       const anchor = target.closest<HTMLAnchorElement>('a[href]');
@@ -806,7 +1055,19 @@ function ensureTweetPopup(): void {
       // Media keeps the lightbox / native player; wired/dead
       // buttons handle (or swallow) their own clicks.
       if (target.closest('button, video, img, [role="group"], [data-omx-wired]')) return;
-      const url = articleCard ? card.dataset.omxArticleUrl : card.dataset.omxQuoteUrl;
+      // Resolve at click time: a pending card still carrying the
+      // outer permalink placeholder must open the quoted post
+      // once TweetDetail has supplied it, even if the attribute
+      // update was missed (reclone race).
+      const pending =
+        card.hasAttribute('data-omx-quote-pending') ||
+        card.hasAttribute('data-omx-article-pending');
+      const url =
+        pending && currentCtx?.quotedPermalink
+          ? currentCtx.quotedPermalink
+          : articleCard
+            ? card.dataset.omxArticleUrl
+            : card.dataset.omxQuoteUrl;
       if (!url) return;
       event.preventDefault();
       event.stopPropagation();
@@ -841,6 +1102,7 @@ function openTweetPopup(article: Element): void {
     gen: ++openGen,
     article,
     id,
+    identity: postIdentity(article),
     statusUrl,
     clone: null,
     focalText: null,
@@ -889,11 +1151,16 @@ function openTweetPopup(article: Element): void {
   // the expanded text is in the DOM. If there is no such button,
   // clone immediately. The wait is cancellable: Esc or a newer
   // open bumps the generation and this show() becomes a no-op.
-  const signature = postSignature(article);
   const show = (): void => {
     pendingTimer = null;
     if (!tpBody || !tpOverlay || !isCurrent(ctx)) return;
-    if (!stillSamePost(article, signature)) return;
+    if (!stillSamePost(article, ctx.identity)) return;
+    // A native menu/dialog may have opened during the pending
+    // (250ms double-click / 120ms show-more) window, after the
+    // timeline click already passed the overlay check: opening
+    // now would strand it over the popup, so re-check at show
+    // time and drop this open instead.
+    if (nativeOverlayOpen()) return;
     const clone = cloneArticleIntoPopup(ctx, tpBody);
     ctx.clone = clone;
     attachComments(ctx, tpBody);
@@ -903,7 +1170,7 @@ function openTweetPopup(article: Element): void {
     // opens at the previous popup's scroll position with the
     // author/body offscreen (live 2026-12-15, 5/7 popups).
     tpBody.scrollTop = 0;
-    tpCloseBtn?.focus({ preventScroll: true });
+    tpModal?.focus({ preventScroll: true });
   };
   // Auto-expand clicks X's own control before cloning (default on
   // since 0.9.36; saved opt-out respected — the TweetDetail full
@@ -1066,6 +1333,23 @@ function attachComments(ctx: PopupCtx, body: HTMLElement): void {
   loadFirst();
 }
 
+const LANGUAGE_NAMES: Record<string, string> = {
+  en: '英语', ja: '日语', ko: '韩语', zh: '中文', es: '西班牙语',
+  fr: '法语', de: '德语', pt: '葡萄牙语', ru: '俄语', ar: '阿拉伯语',
+  hi: '印地语', id: '印尼语', tr: '土耳其语', it: '意大利语',
+  nl: '荷兰语', pl: '波兰语', uk: '乌克兰语', th: '泰语',
+  vi: '越南语', fa: '波斯语', ur: '乌尔都语', bn: '孟加拉语',
+  ta: '泰米尔语', te: '泰卢固语', mr: '马拉地语', he: '希伯来语',
+  el: '希腊语', sv: '瑞典语', da: '丹麦语', fi: '芬兰语',
+  no: '挪威语', cs: '捷克语', hu: '匈牙利语', ro: '罗马尼亚语',
+  ms: '马来语', tl: '菲律宾语',
+};
+
+function languageName(code: string | undefined): string {
+  if (!code) return '';
+  return LANGUAGE_NAMES[code.toLowerCase()] || code;
+}
+
 // Render one reply as a link to its status page (opens in a new
 // tab). All user text goes through textContent, never innerHTML.
 function renderReply(reply: ReplyTweet): HTMLElement {
@@ -1107,8 +1391,46 @@ function renderReply(reply: ReplyTweet): HTMLElement {
   main.appendChild(head);
   const text = document.createElement('div');
   text.className = 'omx-tp-comment-text';
-  text.textContent = reply.text;
+  // Native detail auto-shows X's Grok translation for foreign
+  // replies (翻译自 英语 / 显示原文); popup comments rendered from
+  // TweetDetail used to always show the original text with no
+  // toggle (phaseAM live check). Default to the translation,
+  // toggle back to the original in place.
+  const hasTranslation = Boolean(
+    reply.translatedText && reply.translatedText !== reply.text,
+  );
+  let showingTranslated = hasTranslation;
+  text.textContent = showingTranslated
+    ? (reply.translatedText as string)
+    : reply.text;
   main.appendChild(text);
+  if (hasTranslation) {
+    const chrome = document.createElement('div');
+    chrome.className = 'omx-tp-comment-translate';
+    const from = document.createElement('span');
+    from.textContent = t('settings.popup.translatedFrom', {
+      lang: languageName(reply.sourceLanguage),
+    });
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'omx-tp-comment-translate-toggle';
+    toggle.textContent = t('settings.popup.showOriginal');
+    toggle.addEventListener('click', (event) => {
+      // Inside the comment <a>: never navigate on toggle.
+      event.preventDefault();
+      event.stopPropagation();
+      showingTranslated = !showingTranslated;
+      text.textContent = showingTranslated
+        ? (reply.translatedText as string)
+        : reply.text;
+      from.hidden = !showingTranslated;
+      toggle.textContent = showingTranslated
+        ? t('settings.popup.showOriginal')
+        : t('settings.popup.showTranslation');
+    });
+    chrome.append(from, toggle);
+    main.appendChild(chrome);
+  }
   const counts: Array<[string, number | undefined]> = [
     [t('settings.popup.commentsCountReplies'), reply.replies],
     [t('settings.popup.commentsCountRetweets'), reply.retweets],
@@ -1585,8 +1907,18 @@ function prepareCloneMedia(clone: Element): void {
         const quoteCard = video.closest<HTMLElement>(
           '[data-omx-quote-url], [data-omx-article-url]',
         );
+        // Fresh at click time, like the card handler: a pending
+        // placeholder must not open the outer post once the
+        // quoted permalink is known.
+        const pending = !!(
+          quoteCard?.hasAttribute('data-omx-quote-pending') ||
+          quoteCard?.hasAttribute('data-omx-article-pending')
+        );
         const url =
-          quoteCard?.dataset.omxQuoteUrl || quoteCard?.dataset.omxArticleUrl;
+          pending && currentCtx?.quotedPermalink
+            ? currentCtx.quotedPermalink
+            : quoteCard?.dataset.omxQuoteUrl ||
+              quoteCard?.dataset.omxArticleUrl;
         if (url) window.open(url, '_blank', 'noopener');
         return;
       }
@@ -1680,20 +2012,27 @@ function translationStateOf(root: Element): TranslationState {
 // True when el belongs to `root`'s own post, not a nested quoted
 // post / quote card inside root. Works for the focal clone, a
 // quoted scope inside it, and the original article (whose quote
-// card carries no data-omx-* marking, so the quoted subtree found
-// by findQuotedCard is excluded explicitly). The checker computes
-// the quoted subtree once; isLocalToScope is the one-off form.
+// card carries no data-omx-* marking, so the quoted regions are
+// excluded explicitly). The regions come from the one shared
+// determination (quotedRegionsForPopup: core quotedRegionsOf/isQuoteCard,
+// pure-media quotes included, plus the legacy plain-block card),
+// so focal media/controls can never claim the quote's — and the
+// quote's controls are wired in their own scope, not as outer
+// controls (audit 0.9.41 #2). The checker computes the regions
+// once per root.
 function scopeChecker(root: Element): (el: Element) => boolean {
-  let quoted: Element | null = null;
+  let quoted: Element[] = [];
   try {
-    quoted = findQuotedCard(root);
+    quoted = quotedRegionsForPopup(root);
   } catch {
-    quoted = null;
+    quoted = [];
   }
   return (el: Element): boolean => {
     if (el === root) return true;
     if (!root.contains(el)) return false;
-    if (quoted && quoted !== root && quoted.contains(el)) return false;
+    if (quoted.some((region) => region !== root && region.contains(el))) {
+      return false;
+    }
     let node = el.parentElement;
     while (node && node !== root) {
       if (
@@ -2238,11 +2577,12 @@ function markWired(el: HTMLElement): void {
 }
 
 // The original post is only a safe forwarding target while it is
-// still in the document and still renders the same tweet.
+// still in the document and still renders the same tweet —
+// validated against the identity captured at open, including
+// when ctx.id === '' (previously the id check was skipped and a
+// recycled node received the forwarded click for its new post).
 function originalAlive(ctx: PopupCtx): boolean {
-  if (!ctx.article.isConnected) return false;
-  if (ctx.id && tweetIdOf(ctx.article) !== ctx.id) return false;
-  return true;
+  return identityMatches(ctx.identity, ctx.article);
 }
 
 // Forward a click the way a real press arrives: pointerdown,
@@ -3028,17 +3368,32 @@ function cloneScopes(clone: Element, ctx: PopupCtx): CloneScope[] {
   ).filter((el) => el !== ctx.article);
   const originalCard = findQuotedCard(ctx.article);
   const quoteUrlOf = (el: Element): string | null => {
+    const markedEl =
+      el.hasAttribute('data-omx-quote-url') ||
+      el.hasAttribute('data-omx-article-url')
+        ? el
+        : el.closest('[data-omx-quote-url], [data-omx-article-url]');
     const marked =
-      el.getAttribute('data-omx-quote-url') ||
-      el.getAttribute('data-omx-article-url') ||
-      el.closest('[data-omx-quote-url]')?.getAttribute('data-omx-quote-url');
-    if (marked) return marked;
+      markedEl?.getAttribute('data-omx-quote-url') ||
+      markedEl?.getAttribute('data-omx-article-url');
+    const pending = !!(
+      markedEl?.hasAttribute('data-omx-quote-pending') ||
+      markedEl?.hasAttribute('data-omx-article-pending')
+    );
+    // A pending mark still carries the outer permalink as a
+    // placeholder; once TweetDetail has supplied the quoted
+    // permalink it wins, at clone time and (via statusUrlNow in
+    // wireScopeControls) at click time alike.
+    if (ctx.quotedPermalink && (pending || !marked || marked === ctx.statusUrl)) {
+      return ctx.quotedPermalink;
+    }
+    if (marked && marked !== ctx.statusUrl) return marked;
     const id = tweetIdOf(el);
     if (id && id !== ctx.id) {
       // Rebuilt bare permalink, never a /photo|/video raw href.
       return canonicalStatusUrl(id, handleOf(el));
     }
-    return ctx.quotedPermalink;
+    return ctx.quotedPermalink || marked || null;
   };
   const originalFor = (cloneRoot: Element): Element | null => {
     const url = quoteUrlOf(cloneRoot);
@@ -3051,6 +3406,18 @@ function cloneScopes(clone: Element, ctx: PopupCtx): CloneScope[] {
     if (cloneId && cloneId !== ctx.id) {
       const byId = originalNested.find((el) => tweetIdOf(el) === cloneId);
       if (byId) return byId;
+    }
+    // No id to match on (pure-media quote): map by shape — a
+    // nested-article clone scope forwards into the original's
+    // nested article, a card clone scope into the original card.
+    // Returning the card for a nested scope would hide the
+    // nested controls from scopeButtons(card) and strand them.
+    if (cloneRoot.matches(ARTICLE_SELECTOR)) {
+      const nestedInCard = originalCard
+        ? originalNested.filter((el) => originalCard.contains(el))
+        : [];
+      if (nestedInCard.length === 1) return nestedInCard[0];
+      return originalNested.length === 1 ? originalNested[0] : null;
     }
     if (originalCard && originalCard !== ctx.article) return originalCard;
     return originalNested.length === 1 ? originalNested[0] : null;
@@ -3069,15 +3436,56 @@ function cloneScopes(clone: Element, ctx: PopupCtx): CloneScope[] {
   // Nested quoted article first (its controls are local to it),
   // then the quote card itself (controls sitting in the card but
   // outside the nested article: follow/poll/translate/show-more).
+  // Same region determination as scopeChecker/markQuotedCard —
+  // pure-media role="link" quotes get a scope too — plus any
+  // card markArticleCards tagged as quoted.
   for (const nested of clone.querySelectorAll(ARTICLE_SELECTOR)) {
     if (nested !== clone) addScope(nested);
   }
-  addScope(findQuotedCard(clone));
+  for (const region of quotedRegionsForPopup(clone)) addScope(region);
+  for (const marked of clone.querySelectorAll('[data-omx-quote-url]')) {
+    addScope(marked);
+  }
   return scopes;
 }
 
 function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
-  const { cloneRoot, statusUrl } = scope;
+  const { cloneRoot } = scope;
+  // Resolved at click time, never captured at clone time: a
+  // quote card cloned while its permalink was still pending
+  // carries the outer URL as placeholder, and the TweetDetail
+  // answer (ctx.quotedPermalink + updatePendingCardUrls writing
+  // data-omx-quote-url) lands after wiring. The stale closure
+  // opened the OUTER post from quote controls with no original
+  // counterpart (audit 0.9.41 #5).
+  const statusUrlNow = (): string => {
+    if (!scope.isQuote) return ctx.statusUrl;
+    const markedEl =
+      cloneRoot.hasAttribute('data-omx-quote-url') ||
+      cloneRoot.hasAttribute('data-omx-article-url')
+        ? cloneRoot
+        : cloneRoot.closest('[data-omx-quote-url], [data-omx-article-url]') ||
+          cloneRoot.querySelector('[data-omx-quote-url]');
+    const marked =
+      markedEl?.getAttribute('data-omx-quote-url') ||
+      markedEl?.getAttribute('data-omx-article-url');
+    const pending = !!(
+      markedEl?.hasAttribute('data-omx-quote-pending') ||
+      markedEl?.hasAttribute('data-omx-article-pending')
+    );
+    if (
+      ctx.quotedPermalink &&
+      (pending || !marked || marked === ctx.statusUrl)
+    ) {
+      return ctx.quotedPermalink;
+    }
+    if (marked && marked !== ctx.statusUrl) return marked;
+    const id = tweetIdOf(cloneRoot);
+    if (id && id !== ctx.id) {
+      return canonicalStatusUrl(id, handleOf(cloneRoot));
+    }
+    return ctx.quotedPermalink || marked || scope.statusUrl || ctx.statusUrl;
+  };
   const originalRoot = (): Element | null =>
     originalAlive(ctx) &&
     scope.originalRoot &&
@@ -3111,7 +3519,7 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
       const origRoot = originalRoot();
       const orig = origRoot ? findShowMoreControl(origRoot) : null;
       if (!orig) {
-        window.open(statusUrl, '_blank', 'noopener');
+        window.open(statusUrlNow(), '_blank', 'noopener');
         return;
       }
       watchOriginalThenReclone(ctx, () => scopeSignature(originalRoot()));
@@ -3131,7 +3539,7 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
       const origRoot = originalRoot();
       const orig = origRoot ? translationStateOf(origRoot).toggle : null;
       if (!orig) {
-        window.open(statusUrl, '_blank', 'noopener');
+        window.open(statusUrlNow(), '_blank', 'noopener');
         return;
       }
       watchOriginalThenReclone(ctx, () => scopeSignature(originalRoot()));
@@ -3157,7 +3565,7 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
           scopeButtons(origRoot).find((el) => isCaretControl(el)) ||
           null
         : null;
-      forwardMenuControl(ctx, orig, statusUrl);
+      forwardMenuControl(ctx, orig, statusUrlNow());
     });
   }
 
@@ -3176,7 +3584,7 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
             scopeButtons(origRoot).filter((el) => isGrokControl(el)),
           )
         : null;
-      forwardMenuControl(ctx, orig, statusUrl);
+      forwardMenuControl(ctx, orig, statusUrlNow());
     });
   }
 
@@ -3209,7 +3617,7 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
         : null;
       if (kind === 'sensitive') {
         if (!orig) {
-          window.open(statusUrl, '_blank', 'noopener');
+          window.open(statusUrlNow(), '_blank', 'noopener');
           return;
         }
         watchOriginalThenReclone(ctx, () => scopeSignature(originalRoot()));
@@ -3218,7 +3626,7 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
       }
       // ALT / Space / community note open portal UI anchored to
       // the original: into view, forward, close.
-      forwardMenuControl(ctx, orig, statusUrl);
+      forwardMenuControl(ctx, orig, statusUrlNow());
     });
   }
 
@@ -3233,11 +3641,11 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
       const origRoot = originalRoot();
       const orig = origRoot ? followButtonOf(origRoot) : null;
       if (!orig) {
-        window.open(statusUrl, '_blank', 'noopener');
+        window.open(statusUrlNow(), '_blank', 'noopener');
         return;
       }
       if (isFollowingButton(follow)) {
-        forwardMenuControl(ctx, orig, statusUrl);
+        forwardMenuControl(ctx, orig, statusUrlNow());
       } else {
         forwardClick(orig);
         syncButtonLater(ctx, follow, () => {
@@ -3262,7 +3670,7 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
         ? counterpart(option, pollOptionsOf(origRoot))
         : null;
       if (!orig) {
-        window.open(statusUrl, '_blank', 'noopener');
+        window.open(statusUrlNow(), '_blank', 'noopener');
         return;
       }
       watchOriginalThenReclone(ctx, () => scopeSignature(originalRoot()));
@@ -3288,7 +3696,7 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
         event.preventDefault();
         event.stopPropagation();
         if (kind === 'reply') {
-          window.open(statusUrl, '_blank', 'noopener');
+          window.open(statusUrlNow(), '_blank', 'noopener');
           return;
         }
         const origRoot = originalRoot();
@@ -3304,9 +3712,9 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
             )
           : null;
         if (kind === 'menu') {
-          forwardMenuControl(ctx, orig, statusUrl);
+          forwardMenuControl(ctx, orig, statusUrlNow());
         } else if (!orig) {
-          window.open(statusUrl, '_blank', 'noopener');
+          window.open(statusUrlNow(), '_blank', 'noopener');
         } else {
           forwardClick(orig);
           syncButtonLater(ctx, btn, () => {
@@ -3330,35 +3738,61 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
 }
 
 function wireCloneControls(clone: Element, ctx: PopupCtx): void {
-  // Multi-photo carousel arrows: page the clone's own snap
+  // Multi-photo carousel arrows/dots: page the clone's own snap
   // container locally (forwarding would scroll the timeline post
-  // behind the popup). Arrows are pointer-events:none at rest in
-  // X's CSS, so force them clickable in the clone; horizontal /
-  // shift wheel already scrolls the cloned container natively.
-  for (const { el, dir } of carouselArrowsOf(clone)) {
-    markWired(el);
-    el.style.pointerEvents = 'auto';
+  // behind the popup). Arrows/dots are pointer-events:none at
+  // rest in X's CSS, so genuine ones are forced clickable in the
+  // clone and marked wired (the dead sweep must not degrade
+  // them); the overlay pointerup/click capture also
+  // geometry-hit-tests dots for presses whose target is the
+  // media under the dot or that never produce a click on real X.
+  //
+  // Candidate recognition is loose (aria-label prefix for
+  // arrows, empty-button-group structure for dots), so a button
+  // is only marked wired when its media scope actually has a
+  // carousel container, and its click is only claimed when
+  // scrolling succeeds. A non-carousel "Next …" button or a
+  // video-control group mistaken for dots is neither wired nor
+  // dead-swept: scope wiring below may still forward it, and
+  // otherwise its click passes through unclaimed instead of
+  // being swallowed (audit 0.9.41 #8).
+  const arrowCandidates = carouselArrowsOf(clone);
+  for (const { el, dir } of arrowCandidates) {
+    if (carouselContainerOf(mediaScopeOf(clone, el))) {
+      markWired(el);
+      el.style.pointerEvents = 'auto';
+    }
     el.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      scrollCarousel(mediaScopeOf(clone, el), dir);
+      if (scrollCarousel(mediaScopeOf(clone, el), dir)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     });
   }
-
-  // Carousel indicator dots: page the clone locally like the
-  // arrows. Dots are pointer-events:none at rest, so force them
-  // clickable and mark wired — the dead sweep below must not
-  // degrade them. The overlay pointerup/click capture also
-  // geometry-hit-tests dots (carouselDotAt) for presses whose
-  // target is the media under the dot or that never produce a
-  // click on real X (same lesson as the arrows).
-  for (const { el, index } of carouselDotsOf(clone)) {
-    markWired(el);
-    el.style.pointerEvents = 'auto';
+  const dotCandidates: Array<{ el: HTMLElement; index: number }> = [];
+  {
+    const seenDots = new Set<HTMLElement>();
+    // Own scope plus quoted scopes: carouselDotsOf(clone) counts
+    // only focal slides, so a quoted carousel's dots would
+    // otherwise be dead-swept.
+    for (const scopeRoot of [clone, ...quotedRegionsForPopup(clone)]) {
+      for (const dot of carouselDotsOf(scopeRoot)) {
+        if (seenDots.has(dot.el)) continue;
+        seenDots.add(dot.el);
+        dotCandidates.push(dot);
+      }
+    }
+  }
+  for (const { el, index } of dotCandidates) {
+    if (carouselContainerOf(mediaScopeOf(clone, el))) {
+      markWired(el);
+      el.style.pointerEvents = 'auto';
+    }
     el.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      scrollCarouselTo(mediaScopeOf(clone, el), index);
+      if (scrollCarouselTo(mediaScopeOf(clone, el), index)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     });
   }
 
@@ -3372,12 +3806,19 @@ function wireCloneControls(clone: Element, ctx: PopupCtx): void {
   // copy/download buttons arrive after cloning with live handlers
   // (inline.ts) and are left alone; the overflow button is hidden
   // by CSS (its menu would render under the popup).
-  const dotEls = new Set(carouselDotsOf(clone).map((d) => d.el));
+  // Carousel candidates are exempt even when not marked wired
+  // (no container yet / not really a carousel): degrading them
+  // would make a possibly-native button look dead and swallow
+  // its click in the overlay handler.
+  const carouselEls = new Set<HTMLElement>([
+    ...arrowCandidates.map((a) => a.el),
+    ...dotCandidates.map((d) => d.el),
+  ]);
   clone
     .querySelectorAll<HTMLElement>('button, [role="button"], [role="radio"], [role="tab"]')
     .forEach((el) => {
       if (el.hasAttribute('data-omx-wired') || el.hasAttribute('data-omx-dead')) return;
-      if (dotEls.has(el)) return;
+      if (carouselEls.has(el)) return;
       if (el.hasAttribute('data-omx-skip-capture')) return;
       if (el.closest('a[href]')) return;
       degradeControl(el);
@@ -3709,13 +4150,36 @@ function updatePendingCardUrls(clone: Element, quotedPermalink: string | null): 
 // popup clone sits outside React's root, so the cloned card is
 // dead. Tag the card with the quoted post's URL; the overlay click
 // handler above turns a click on it into a default navigation.
-// The card is the nested post element when there is one, else the
-// highest block around the second body-text element (the quoted
-// text) that contains neither the main text nor the action bar —
-// the same shape hasQuote() in features/filter.ts relies on.
+//
+// Region determination is the shared core one —
+// quotedRegionsOf/isQuoteCard via quotedRegionsForPopup — for
+// marking, scopeChecker, cloneScopes and focal-media exclusion
+// alike. The popup previously used its own text-only heuristic
+// (a second POST_TEXT element was required), so a pure-media
+// quoted post (role="link" card, author/time chrome + media, no
+// body text) was treated as part of the outer post: unmarked
+// (click dead), its controls wired as outer controls, its media
+// claimed as focal (audit 0.9.41 #2). The legacy plain-block
+// shape (old DOM quote with no role="link" and no nested
+// article) remains as a fallback only when the core
+// determination finds nothing.
+function quotedRegionsForPopup(root: Element): Element[] {
+  const regions = quotedRegionsOf(root).filter(
+    (region) => region !== root && root.contains(region),
+  );
+  if (regions.length > 0) return regions;
+  const legacy = legacyQuotedCard(root);
+  return legacy && legacy !== root ? [legacy] : [];
+}
+
 function findQuotedCard(clone: Element): Element | null {
-  const nested = clone.querySelector(ARTICLE_SELECTOR);
-  if (nested && nested !== clone) return nested;
+  return quotedRegionsForPopup(clone)[0] ?? null;
+}
+
+// Legacy plain-block quote card: the highest block around the
+// second body-text element (the quoted text) that contains
+// neither the main text nor the action bar.
+function legacyQuotedCard(clone: Element): Element | null {
   const texts = clone.querySelectorAll(POST_TEXT_SELECTOR);
   const mainText = texts[0] ?? null;
   const quotedText = texts.length > 1 ? texts[1] : null;
@@ -3746,16 +4210,16 @@ function markQuotedCard(clone: Element, mainId: string, statusUrl: string): void
   if (!card || card === clone) return;
   // Article marking already unified this region (quoted article).
   if (card.hasAttribute('data-omx-article-url')) return;
-  // Prefer a status link inside the card itself; a status link
-  // embedded in the main text must not become the card's target.
-  const scopes: Element[] = [card, clone];
-  for (const scope of scopes) {
-    for (const link of scope.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]')) {
-      const url = statusUrlFromString(link.href, mainId);
-      if (!url) continue;
-      card.setAttribute('data-omx-quote-url', url);
-      return;
-    }
+  if (card.hasAttribute('data-omx-quote-url')) return;
+  // Only a status link inside the card itself counts; a status
+  // link embedded in the focal text (or anywhere else in the
+  // clone) must not become the card's target — with no anchor in
+  // the card the pending/TweetDetail path below resolves it.
+  for (const link of card.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]')) {
+    const url = statusUrlFromString(link.href, mainId);
+    if (!url) continue;
+    card.setAttribute('data-omx-quote-url', url);
+    return;
   }
   // No quoted anchor in the DOM (quoted article / new-DOM quote):
   // mark pending with the outer permalink as placeholder; the
@@ -3830,11 +4294,11 @@ export function startTweetPopup(): void {
   // keyboard clicks (detail=0) cannot be half of a double-click
   // and open immediately.
   let pendingArticle: Element | null = null;
-  let pendingSignature = '';
+  let pendingIdentity: PostIdentity | null = null;
   const cancelPendingOpen = (): void => {
     clearPendingTimer();
     pendingArticle = null;
-    pendingSignature = '';
+    pendingIdentity = null;
   };
   // Master switch (or popup switch) turned off while the popup is
   // open: close it and drop any pending open, instead of leaving
@@ -4041,14 +4505,24 @@ export function startTweetPopup(): void {
       if (event.detail === 1) {
         cancelPendingOpen();
         pendingArticle = article;
-        pendingSignature = postSignature(article);
+        pendingIdentity = postIdentity(article);
         pendingTimer = window.setTimeout(() => {
           pendingTimer = null;
           const pending = pendingArticle;
-          const signature = pendingSignature;
+          const identity = pendingIdentity;
           pendingArticle = null;
-          pendingSignature = '';
-          if (pending && stillSamePost(pending, signature)) {
+          pendingIdentity = null;
+          // Re-check at fire time, not just click time: the node
+          // may have been recycled, and a native menu/dialog may
+          // have opened during the double-click window (opening
+          // over it would strand it; show() re-checks again for
+          // the show-more wait).
+          if (
+            pending &&
+            identity &&
+            stillSamePost(pending, identity) &&
+            !nativeOverlayOpen()
+          ) {
             openTweetPopup(pending);
           }
         }, 250);

@@ -96,3 +96,275 @@ test('adult spam: unknown follower/age fields give no bonus', () => {
   // Same text, known low-follower young account: bonus applies.
   assert.ok(adultSpamReason(fakeTweet(text, 5, 10), text, 'someone').length > 0);
 });
+
+// --- Filter stash/clone lifecycle regressions (0.9.41 audit
+// #3/#4/#10 + merged list). These drive the built bundle in
+// jsdom like tests/dom.test.mjs; scripts/test.mjs builds
+// dist/oh-my-x.user.js before running the suite, so a targeted
+// run of this file needs a current bundle first:
+//   npm run build && node --test --test-force-exit tests/spam.test.mjs
+import { readFile } from 'node:fs/promises';
+import { JSDOM } from 'jsdom';
+import { indexedDB } from 'fake-indexeddb';
+
+// Lazy: a top-level await here would sit after the pure-logic
+// tests above are registered, and the runner can finish those
+// and force-exit before the tests below ever register.
+let bundlePromise = null;
+const loadBundle = () => {
+  bundlePromise ??= readFile(new URL('../dist/oh-my-x.user.js', import.meta.url), 'utf8');
+  return bundlePromise;
+};
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(fn, label, timeout = 3000) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (fn()) return;
+    await wait(40);
+  }
+  assert.ok(fn(), label);
+}
+
+function makeFilterDom(bodyHtml) {
+  const dom = new JSDOM(
+    `<!doctype html><html><head></head><body>${bodyHtml}</body></html>`,
+    { url: 'https://x.com/home', runScripts: 'outside-only', pretendToBeVisual: true },
+  );
+  const { window } = dom;
+  const store = new Map([
+    ['ohmyx.settings.v1', { customJs: { enabled: true }, filter: { ads: true } }],
+  ]);
+  window.GM_getValue = (key, fallback) => (store.has(key) ? store.get(key) : fallback);
+  window.GM_setValue = (key, value) => store.set(key, value);
+  window.GM_addStyle = (css) => {
+    const style = window.document.createElement('style');
+    style.textContent = css;
+    window.document.head.appendChild(style);
+    return style;
+  };
+  window.GM_registerMenuCommand = () => {};
+  window.GM_xmlhttpRequest = (d) => {
+    if (String(d.url).includes('placeholder.json')) {
+      d.onload?.({ status: 200, responseText: JSON.stringify({ TweetDetail: { queryId: 'qid12345' } }) });
+    } else d.onerror?.(new Error('unexpected GM ' + d.url));
+    return { abort() {} };
+  };
+  window.GM_info = { script: { version: '0.1.0' } };
+  window.unsafeWindow = window;
+  window.matchMedia = () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} });
+  window.indexedDB = indexedDB;
+  return dom;
+}
+
+const postHtml = (id, body, { ad = false, extra = '' } = {}) => `
+  <div role="article"><article role="none">
+    <div><a href="/alice"><span>Alice</span></a><a href="/alice/status/${id}"><time>1h</time></a>${ad ? '<span>广告</span>' : ''}</div>
+    <div dir="auto" class="text-body font-normal">${body}</div>
+    ${extra}
+    <div role="group" aria-label="1 回复、2 点赞"><button class="x-engagement-button">like</button></div>
+  </article></div>`;
+const cellHtml = (id, body, opts) => `<li id="cell${id}">${postHtml(id, body, opts)}</li>`;
+const bodyCount = (root, body) =>
+  [...root.querySelectorAll('div[dir="auto"]')].filter((el) => el.textContent === body).length;
+const click = (window, el) =>
+  el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+
+async function bootHiddenAd(bodyHtml, cellId) {
+  const dom = makeFilterDom(bodyHtml);
+  const { window } = dom;
+  window.eval(await loadBundle());
+  const doc = window.document;
+  await waitFor(
+    () => doc.getElementById(cellId)?.classList.contains('omx-cell-hidden'),
+    'ad cell hidden on boot',
+  );
+  return { dom, window, doc, cell: doc.getElementById(cellId) };
+}
+
+test('filter stash: virtual-list reuse in place never restores old post', async () => {
+  const { window, doc, cell } = await bootHiddenAd(
+    `<main><ul>${cellHtml(8001, 'OLD AD BODY', { ad: true })}</ul></main>`,
+    'cell8001',
+  );
+  // React recycles the connected cell for a normal post: the new
+  // article is inserted while our bar/stash for the ad remain.
+  const fresh = doc.createElement('div');
+  fresh.innerHTML = postHtml(8002, 'NEW NORMAL BODY');
+  cell.appendChild(fresh.firstElementChild);
+  await waitFor(
+    () => !cell.classList.contains('omx-cell-hidden') && cell.textContent.includes('NEW NORMAL BODY'),
+    'recycled cell shows the new post',
+  );
+  await wait(300);
+  assert.ok(!cell.textContent.includes('OLD AD BODY'), 'old stash not restored over new post');
+  assert.equal(cell.querySelector('[data-omx-clone]'), null, 'no old clone left in recycled cell');
+  assert.equal(cell.querySelector('.omx-hidden-bar'), null, 'placeholder bar removed');
+  assert.equal(cell.getAttribute('data-omx-hidden'), null, 'hidden attr cleared');
+  window.close();
+});
+
+test('filter stash: prune releases disconnected cell stash and marks', async () => {
+  const { window, doc, cell } = await bootHiddenAd(
+    `<main><ul>${cellHtml(8011, 'PRUNED AD BODY', { ad: true })}</ul></main>`,
+    'cell8011',
+  );
+  const ul = doc.querySelector('ul');
+  cell.remove();
+  // A mutation batch with no dirty article still prunes.
+  doc.body.appendChild(doc.createElement('div'));
+  await wait(400);
+  assert.ok(!cell.classList.contains('omx-cell-hidden'), 'prune strips hidden class');
+  assert.equal(cell.getAttribute('data-omx-hidden'), null, 'prune strips hidden attr');
+  assert.equal(cell.querySelector('.omx-hidden-bar'), null, 'prune removes bar');
+  assert.equal(cell.querySelector('[data-omx-clone]'), null, 'prune removes clone');
+  // Reinserting the released cell must not resurrect the stash.
+  ul.appendChild(cell);
+  await wait(400);
+  assert.ok(!cell.textContent.includes('PRUNED AD BODY'), 'pruned stash is gone, not restored');
+  assert.equal(cell.querySelector('.omx-hidden-bar'), null, 'no bar resurrected');
+  window.close();
+});
+
+test('filter stash: expand, React rerender, collapse, expand has no duplicates', async () => {
+  const { window, doc, cell } = await bootHiddenAd(
+    `<main><ul>${cellHtml(8021, 'EXPAND BODY', { ad: true })}</ul></main>`,
+    'cell8021',
+  );
+  const bar = cell.querySelector('.omx-hidden-bar');
+  click(window, bar);
+  await waitFor(() => cell.querySelector('[data-omx-clone]'), 'expand inserts clone');
+  assert.equal(bodyCount(cell, 'EXPAND BODY'), 1, 'one copy while expanded');
+  // React re-renders the real post beside the clone, then the
+  // user collapses before the watch/scan settles: stashing must
+  // replace, never concatenate old stash + new nodes.
+  const fresh = doc.createElement('div');
+  fresh.innerHTML = postHtml(8021, 'EXPAND BODY', { ad: true });
+  cell.appendChild(fresh.firstElementChild);
+  click(window, bar);
+  await wait(300);
+  assert.ok(cell.classList.contains('omx-cell-hidden'), 'collapsed again');
+  assert.equal(bodyCount(cell, 'EXPAND BODY'), 0, 'content stashed out while collapsed');
+  click(window, bar);
+  await waitFor(() => bodyCount(cell, 'EXPAND BODY') >= 1, 're-expand shows post');
+  await wait(300);
+  assert.equal(bodyCount(cell, 'EXPAND BODY'), 1, 're-expand shows exactly one copy');
+  window.close();
+});
+
+test('filter stash: unhide clone watch reinserts until React takeover', async () => {
+  const { window, doc, cell } = await bootHiddenAd(
+    `<main><ul>${cellHtml(8031, 'UNHIDE BODY', { ad: true })}</ul></main>`,
+    'cell8031',
+  );
+  await waitFor(() => window.__omx, 'debug handle ready');
+  window.__omx.patchSection('filter', { ads: false });
+  await waitFor(
+    () => cell.querySelector('[data-omx-clone]') && !cell.classList.contains('omx-cell-hidden'),
+    'filter off unhides via clone',
+  );
+  assert.equal(cell.querySelector('.omx-hidden-bar'), null, 'bar removed on unhide');
+  // React deletes the foreign clone on its next render: the
+  // watch reinserts it instead of leaving a blank cell (the
+  // filter observer is disconnected while the filter is off).
+  cell.querySelector('[data-omx-clone]').remove();
+  await waitFor(
+    () => cell.querySelector('[data-omx-clone]') && cell.textContent.includes('UNHIDE BODY'),
+    'clone reinserted after React deletion',
+  );
+  // React takeover with the real post ends the watch and drops
+  // the clone so the post is not duplicated.
+  const fresh = doc.createElement('div');
+  fresh.innerHTML = postHtml(8031, 'UNHIDE BODY', { ad: true });
+  cell.appendChild(fresh.firstElementChild);
+  await waitFor(() => !cell.querySelector('[data-omx-clone]'), 'takeover removes clone');
+  assert.equal(bodyCount(cell, 'UNHIDE BODY'), 1, 'one copy after takeover');
+  window.close();
+});
+
+test('filter stash: master off unhide clone is watched too', async () => {
+  const { window, cell } = await bootHiddenAd(
+    `<main><ul>${cellHtml(8041, 'MASTER OFF BODY', { ad: true })}</ul></main>`,
+    'cell8041',
+  );
+  await waitFor(() => window.__omx, 'debug handle ready');
+  window.__omx.updateSettings({ enabled: false });
+  await waitFor(
+    () => cell.querySelector('[data-omx-clone]') && !cell.classList.contains('omx-cell-hidden'),
+    'master off unhides via clone',
+  );
+  cell.querySelector('[data-omx-clone]').remove();
+  await waitFor(
+    () => cell.textContent.includes('MASTER OFF BODY'),
+    'clone reinserted with master off',
+  );
+  window.close();
+});
+
+test('filter stash: expanded clone strips hiding marks, controls fall back, blob video degrades', async () => {
+  const extra = `
+    <div class="omx-cell-hidden" data-omx-hidden="ad" style="display:none;height:30px">MARKED PART</div>
+    <video src="blob:https://x.com/abc" poster="https://pbs.twimg.com/media/poster.jpg"></video>`;
+  const { window, cell } = await bootHiddenAd(
+    `<main><ul>${cellHtml(8051, 'CLONE BODY', { ad: true, extra })}</ul></main>`,
+    'cell8051',
+  );
+  click(window, cell.querySelector('.omx-hidden-bar'));
+  await waitFor(() => cell.querySelector('[data-omx-clone]'), 'expand inserts clone');
+  const clone = cell.querySelector('[data-omx-clone]');
+  assert.equal(
+    clone.querySelector('.omx-cell-hidden, .omx-cell-merged-away, [data-omx-hidden]'),
+    null,
+    'clone carries no hiding marks',
+  );
+  const marked = [...clone.querySelectorAll('div')].find((el) => el.textContent === 'MARKED PART');
+  assert.ok(marked, 'marked part present in clone');
+  assert.notEqual(marked.style.display, 'none', 'inline display:none stripped from clone');
+  assert.equal(clone.querySelector('video'), null, 'blob video not left dead in clone');
+  const fallback = clone.querySelector('[data-omx-clone-video-fallback]');
+  assert.ok(fallback, 'blob video replaced by fallback');
+  assert.ok(fallback.querySelector('img')?.src.includes('poster.jpg'), 'fallback shows poster');
+  // Dead clone controls open the original post instead of
+  // doing nothing.
+  const opened = [];
+  window.open = (...args) => { opened.push(args); return null; };
+  const like = clone.querySelector('button.x-engagement-button');
+  assert.ok(like, 'like button in clone');
+  click(window, like);
+  assert.equal(opened.length, 1, 'clone like falls back to opening original');
+  assert.match(String(opened[0][0]), /\/i\/status\/8051$/, 'fallback opens the post detail');
+  window.close();
+});
+
+test('filter stash: unhide clears ancestor hiding marks after prune and reuse', async () => {
+  const dom = makeFilterDom(`<main><ul><li id="ancestor-cell">
+    <div data-testid="cellInnerDiv">${postHtml(8061, 'ANCESTOR AD BODY', { ad: true })}</div>
+  </li></ul></main>`);
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(await loadBundle());
+  const li = doc.getElementById('ancestor-cell');
+  await waitFor(
+    () => li.querySelector('[data-testid="cellInnerDiv"]')?.classList.contains('omx-cell-hidden'),
+    'ad hidden in cellInnerDiv',
+  );
+  // Stale duplicate-hide marks on the ancestor <li>, then the
+  // cell is pruned while disconnected and reused for a normal
+  // post: unhide's fast path must not skip the ancestor marks.
+  li.setAttribute('data-omx-hidden', 'ad');
+  li.style.display = 'none';
+  li.style.height = '30px';
+  li.remove();
+  doc.body.appendChild(doc.createElement('div'));
+  await wait(400);
+  li.innerHTML = `<div data-testid="cellInnerDiv">${postHtml(8062, 'ANCESTOR NEW BODY')}</div>`;
+  doc.querySelector('ul').appendChild(li);
+  await waitFor(
+    () => li.textContent.includes('ANCESTOR NEW BODY') && li.style.display !== 'none',
+    'reused cell visible with new post',
+  );
+  await wait(300);
+  assert.equal(li.getAttribute('data-omx-hidden'), null, 'ancestor hidden attr cleared');
+  assert.notEqual(li.style.height, '30px', 'ancestor collapsed height cleared');
+  assert.ok(!li.textContent.includes('ANCESTOR AD BODY'), 'old post not restored');
+  window.close();
+});

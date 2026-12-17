@@ -566,6 +566,36 @@ ${post(410, 'quotePort', `<div role="link" class="quote-card">
       </div>
     </div>
   </div>`)}
+${post(416, 'quotePure', `<div role="link" class="quote-card" style="display:flex">
+    <div style="flex:1">
+      <div><a href="/bob"><span>Bob</span></a>
+      <a href="/bob/status/4161"><time>2h</time></a></div>
+    </div>
+    <div style="width:216px;flex:none">
+      <div class="quotePure-frame relative w-full overflow-hidden" style="aspect-ratio: 9/16">
+        <div class="absolute inset-0">
+          <img class="quotePure-poster absolute inset-0 w-full h-full" alt="嵌入式视频"
+            data-nw="1080" data-nh="1920" src="${thumb}">
+          <video class="quotePure-video absolute inset-0 w-full h-full"
+            data-w="1080" data-h="1920" poster="${thumb}"></video>
+        </div>
+      </div>
+    </div>
+  </div>`)}
+${post(417, 'linkCard', `<div role="link" class="link-card">
+    <a href="https://example.com/story">
+      <div class="linkCard-frame relative w-full overflow-hidden" style="aspect-ratio: 16/9">
+        <img class="linkCard-img absolute inset-0 w-full h-full" alt=""
+          data-nw="1200" data-nh="675"
+          src="https://pbs.twimg.com/card_img/417.jpg">
+      </div>
+      <div dir="auto" class="text-body font-normal">A link card title</div>
+    </a>
+  </div>`)}
+${post(418, 'timeOnly', `<div role="link" class="time-card">
+    <a href="/alice/status/418"><time>1h</time></a>
+  </div>
+  ${videoCase('timeOnly', '16/9', 1920, 1080, thumb)}`)}
 </main>
 <div id="result">pending</div>
 <script>
@@ -646,6 +676,14 @@ ${post(410, 'quotePort', `<div role="link" class="quote-card">
       controls: box(document.querySelector('.oldDom-controls')),
     };
     cases.multiGridCell = box(document.querySelector('.multiGrid-cell'));
+    // Quote-frame scope sync (finding 7): pure-media quote thumb
+    // is tagged, link-card cover and own frame beside a
+    // time-only card are not.
+    cases.quoteFrameTags = {
+      quotePure: !!document.querySelector('[data-case="quotePure"] .omx-quote-frame'),
+      linkCard: !!document.querySelector('[data-case="linkCard"] .omx-quote-frame'),
+      timeOnly: !!document.querySelector('[data-case="timeOnly"] .omx-quote-frame'),
+    };
     // Popup clone: portrait frame must shrink to 52vh * ratio
     // instead of the fixed 680x52vh letterbox box; GIF poster
     // gets contain/max-height like the video.
@@ -796,6 +834,12 @@ test('video geometry: aspect-synced frames, no letterbox, wide column short view
       `${name} quoteImposed cover-tagged (${r.cases.quoteImposed.frame.cls})`);
     assert.equal(r.cases.quoteImposed.videoFit, 'cover', `${name} quoteImposed video cover`);
     assert.equal(r.cases.quoteWide.videoFit, 'contain', `${name} quoteWide synced contain`);
+    assert.equal(r.cases.quoteFrameTags.quotePure, true,
+      `${name} pure-media quote frame tagged omx-quote-frame`);
+    assert.equal(r.cases.quoteFrameTags.linkCard, false,
+      `${name} link-card cover not a quote frame`);
+    assert.equal(r.cases.quoteFrameTags.timeOnly, false,
+      `${name} own frame beside time-only card not a quote frame`);
     // Carousel still scrolls horizontally inside the shrunk frame.
     assert.equal(r.cases.multiTrack.overflowX, 'auto', `${name} track overflow-x auto`);
     assert.ok(r.cases.multiTrack.scrollWidth > r.cases.multiTrack.clientWidth,

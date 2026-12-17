@@ -727,6 +727,53 @@ test('comments: module instructions and pin entry shapes parse', async () => {
   assert.doesNotMatch(popup.textContent, /暂无评论/);
 });
 
+test('comments: foreign reply shows Grok translation with original toggle', async () => {
+  const reply = tweetResult('222', 'bob', 'This just worked for me, thank you so much!',
+    { lang: 'en', in_reply_to_status_id_str: '111' });
+  reply.grok_translated_post_with_availability = {
+    is_available: true,
+    data: {
+      translation: '这个方法刚刚对我管用了，非常感谢！',
+      preview_translation: '这个方法刚刚对我管用了',
+      source_language: 'en',
+      destination_language: 'zh',
+      entities: { hashtags: [], symbols: [], urls: [], user_mentions: [] },
+    },
+  };
+  const plain = tweetResult('333', 'carol', 'short reply',
+    { lang: 'en', in_reply_to_status_id_str: '111' });
+  plain.grok_translated_post_with_availability = { is_available: false };
+  const payload = detailPayload([
+    tweetEntry('111', tweetResult('111', 'alice', 'main text')),
+    tweetEntry('222', reply),
+    tweetEntry('333', plain),
+  ]);
+  const { window, popup } = await openPopupWithFetch(() => payload);
+  await new Promise((r) => setTimeout(r, 250));
+  const comments = [...popup.querySelectorAll('.omx-tp-comment')];
+  assert.equal(comments.length, 2, 'both replies render');
+  const textOf = (c) => c.querySelector('.omx-tp-comment-text').textContent;
+  assert.equal(textOf(comments[0]), '这个方法刚刚对我管用了，非常感谢！',
+    'translated text shown by default like native detail');
+  assert.match(comments[0].textContent, /翻译自 英语/);
+  const toggle = comments[0].querySelector('.omx-tp-comment-translate-toggle');
+  assert.ok(toggle, 'toggle present');
+  assert.equal(toggle.textContent, '显示原文');
+  const ev = new window.MouseEvent('click', { bubbles: true, cancelable: true });
+  toggle.dispatchEvent(ev);
+  assert.equal(ev.defaultPrevented, true, 'toggle does not navigate the comment link');
+  assert.equal(textOf(comments[0]), 'This just worked for me, thank you so much!',
+    'toggle shows original');
+  assert.equal(toggle.textContent, '显示翻译');
+  toggle.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.equal(textOf(comments[0]), '这个方法刚刚对我管用了，非常感谢！',
+    'toggle back to translation');
+  assert.equal(textOf(comments[1]), 'short reply', 'unavailable translation stays original');
+  assert.equal(comments[1].querySelector('.omx-tp-comment-translate-toggle'), null,
+    'no toggle without translation');
+  window.close();
+});
+
 test('comments: focal absent still yields replies, ancestors dropped', async () => {
   const payload = detailPayload([
     tweetEntry('100', tweetResult('100', 'zoe', 'ancestor post')),
@@ -1170,7 +1217,10 @@ test('download button only on posts with media', async () => {
   const dom = makeDom(postFixture('<img src="https://pbs.twimg.com/media/abc.jpg">'));
   const { window } = dom;
   window.eval(bundle);
-  await wait(60);
+  // Inline injection is rAF/observer-driven; 60ms races under load.
+  for (let i = 0; i < 20 && !window.document.querySelector('[data-omx-download]'); i++) {
+    await wait(50);
+  }
   assert.ok(window.document.querySelector('[data-omx-download]'), 'image post gets download button');
   assert.ok(window.document.querySelector('[data-omx-more]'));
 });
@@ -1909,6 +1959,8 @@ test('v0.9.36 popup: scroll reset, full text, promoted comments filtered, nested
   await new Promise((r) => setTimeout(r, 300));
   const popup = doc.querySelector('.omx-tweet-popup');
   assert.ok(popup && !popup.hidden, 'popup opens');
+  assert.equal(doc.activeElement, popup.querySelector('.omx-tp-modal'),
+    'initial focus is the modal, not the close button (Space must pause, not close)');
   const body = popup.querySelector('.omx-tp-body');
   assert.match(body.textContent, /FULL TAIL/, 'full text swapped in');
   assert.doesNotMatch(body.textContent, /显示更多/, 'dead show-more removed');
@@ -2516,7 +2568,7 @@ test('popup race/focus: dialog attrs, focus trap + restore, Esc swallowed and ca
   const modal = popup.querySelector('.omx-tp-modal');
   assert.equal(modal.getAttribute('role'), 'dialog');
   assert.equal(modal.getAttribute('aria-modal'), 'true');
-  assert.equal(doc.activeElement, popup.querySelector('.omx-tp-close'), 'focus moves into dialog');
+  assert.equal(doc.activeElement, modal, 'focus moves into dialog (modal, not close btn)');
 
   // Tab from last focusable wraps to first.
   const focusables = [...modal.querySelectorAll('a[href], button:not([disabled])')]
@@ -4540,6 +4592,10 @@ test('0.9.41: native menu open -> timeline click not hijacked', async () => {
   const menu = doc.createElement('div');
   menu.setAttribute('role', 'menu');
   menu.textContent = 'native menu';
+  // Actually visible geometry: an invisible leftover layer must
+  // not count (see the geometry regression below).
+  menu.getBoundingClientRect = () =>
+    ({ left: 10, top: 10, right: 210, bottom: 110, width: 200, height: 100 });
   doc.body.appendChild(menu);
   const ev = new window.MouseEvent('click', { bubbles: true, cancelable: true });
   doc.querySelector('.text-body').dispatchEvent(ev);
@@ -4599,5 +4655,336 @@ test('0.9.41 P2: placeholder expand clears nested stale hiding', async () => {
   assert.ok(cell.textContent.includes('direct ad expand me'),
     'expanded content actually present');
   assert.ok(cell.classList.contains('omx-cell-expanded'), 'expanded marker');
+  window.close();
+});
+
+// --- Regression batch: Claude Code audit 0.9.37-0.9.41 findings
+// 2/5/6/8 + popup video keys / native-overlay geometry. ---
+
+test('audit0941 #2: pure-media quote card marked, controls scoped, focal media excludes quote', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time datetime="2026-12-17T00:00:00Z">1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">main text</div>
+      <div class="omx-media-frame"><video class="outer-video" src="blob:https://x.com/a" poster="https://pbs.twimg.com/amplify_video_thumb/VID1/img/a.jpg"></video></div>
+      <div role="link" class="quote-card">
+        <div><a href="/bob"><span>Bob</span></a>
+        <a href="/bob/status/222"><time>2h</time></a></div>
+        <div class="omx-media-frame"><video class="quote-video" src="blob:https://x.com/b" poster="https://pbs.twimg.com/amplify_video_thumb/VID2/img/b.jpg"></video></div>
+        <div role="group"><button class="quote-like" data-testid="like" aria-label="喜欢">like</button></div>
+      </div>
+      <div role="group"><button class="outer-like x-engagement-button" data-testid="like" aria-label="喜欢">like</button></div>
+    </article></div>
+  </main>`, { popup: { enabled: true, autoExpandShowMore: false } });
+  const { window } = dom;
+  const doc = window.document;
+  const hits = { outer: 0, quote: 0 };
+  doc.querySelector('main .outer-like').addEventListener('click', () => hits.outer++);
+  doc.querySelector('main .quote-like').addEventListener('click', () => hits.quote++);
+  popupFetchMock(window, () => ({
+    data: { threaded_conversation_with_injections_v2: { instructions: [
+      { type: 'TimelineAddEntries', entries: [
+        { entryId: 'tweet-111', content: { itemContent: { tweet_results: { result: {
+          rest_id: '111',
+          core: { user_results: { result: { core: { screen_name: 'alice', name: 'alice' } } } },
+          legacy: {
+            full_text: 'main text', reply_count: 0,
+            extended_entities: { media: [{
+              media_key: 'm1', type: 'video',
+              media_url_https: 'https://pbs.twimg.com/amplify_video_thumb/VID1/img/a.jpg',
+              video_info: { variants: [
+                { content_type: 'video/mp4', bitrate: 900, url: 'https://video.twimg.com/v1.mp4' },
+              ] },
+            }] },
+          },
+        } } } } },
+      ] },
+    ] } },
+  }));
+  window.eval(bundle);
+  await sleepMs(60);
+  clickEl(window, doc.querySelector('main .text-body'));
+  await sleepMs(350);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  // No POST_TEXT inside the quote: the old text-only
+  // findQuotedCard returned null and left the card unmarked.
+  const card = popup.querySelector('.quote-card');
+  assert.equal(card.dataset.omxQuoteUrl, 'https://x.com/bob/status/222',
+    'pure-media quote card tagged with quoted permalink');
+  // Focal mp4 goes to the focal video only; the quoted video is
+  // not focal media and keeps no playable source.
+  assert.equal(popup.querySelector('.outer-video').src,
+    'https://video.twimg.com/v1.mp4', 'focal video gets focal mp4');
+  assert.equal(popup.querySelector('.quote-video').src, '',
+    'quoted video does not receive focal mp4');
+  // Quote controls are wired in the quote scope, not treated as
+  // outer controls or dead-swept.
+  const cloneQuoteLike = popup.querySelector('.quote-card .quote-like');
+  assert.equal(cloneQuoteLike.hasAttribute('data-omx-wired'), true,
+    'quote like wired');
+  assert.equal(cloneQuoteLike.hasAttribute('data-omx-dead'), false,
+    'quote like not dead');
+  clickEl(window, cloneQuoteLike);
+  assert.deepEqual(hits, { outer: 0, quote: 1 },
+    'quote like forwards to original quote like only');
+  const navigations = captureCardNavigation(window, popup);
+  clickEl(window, card);
+  assert.deepEqual(navigations, ['https://x.com/bob/status/222'],
+    'pure-media quote card click navigates to quoted post');
+  window.close();
+});
+
+test('audit0941 #5: pending quote URL resolved fresh at click time', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">main text</div>
+      <div role="link" class="quote-card">
+        <div><span>Bob</span><span>@bob</span>
+        <button class="quote-caret" data-testid="caret" aria-label="更多">…</button></div>
+        <div dir="auto" class="text-body font-normal">quoted text</div>
+      </div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`, { popup: { enabled: true, autoExpandShowMore: false } });
+  const { window } = dom;
+  const doc = window.document;
+  popupFetchMock(window, () => ({
+    data: { threaded_conversation_with_injections_v2: { instructions: [
+      { type: 'TimelineAddEntries', entries: [
+        { entryId: 'tweet-111', content: { itemContent: { tweet_results: { result: {
+          rest_id: '111',
+          core: { user_results: { result: { core: { screen_name: 'alice', name: 'alice' } } } },
+          legacy: {
+            full_text: 'main text', reply_count: 0,
+            quoted_status_permalink: { expanded: 'https://twitter.com/bob/status/222' },
+          },
+        } } } } },
+      ] },
+    ] } },
+  }));
+  window.eval(bundle);
+  await sleepMs(60);
+  clickEl(window, doc.querySelector('main .text-body'));
+  await sleepMs(350);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const card = popup.querySelector('.quote-card');
+  assert.equal(card.dataset.omxQuoteUrl, 'https://x.com/bob/status/222',
+    'pending card URL updated by TweetDetail');
+  assert.equal(card.hasAttribute('data-omx-quote-pending'), false);
+  // No original counterpart at click time: the fallback must
+  // open the quoted post, not the outer URL captured at clone
+  // time while the permalink was still pending.
+  doc.querySelector('main .quote-caret').remove();
+  const opened = [];
+  window.open = (url) => { opened.push(url); return null; };
+  clickEl(window, popup.querySelector('.quote-card .quote-caret'));
+  assert.deepEqual(opened, ['https://x.com/bob/status/222'],
+    'quote caret fallback opens quoted post, not outer post');
+  window.close();
+});
+
+test('audit0941 #6: id-less post forwarding validates identity, recycled node not clicked', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a class="author" href="/alice"><span>Alice</span></a>
+      <time datetime="2026-12-17T00:00:00Z">1h</time></div>
+      <div dir="auto" class="text-body font-normal">original idless post</div>
+      <div role="group"><button class="like-btn" data-testid="like" aria-label="喜欢">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  let likeHits = 0;
+  doc.querySelector('main .like-btn').addEventListener('click', () => likeHits++);
+  window.eval(bundle);
+  await sleepMs(60);
+  clickEl(window, doc.querySelector('main .text-body'));
+  await sleepMs(60);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens for id-less post');
+  const opened = [];
+  window.open = (url) => { opened.push(url); return null; };
+  const cloneLike = popup.querySelector('.like-btn');
+  clickEl(window, cloneLike);
+  assert.equal(likeHits, 1, 'forwarding works while identity matches');
+  // Virtual list recycles the same node for a different post
+  // (still no status id): forwarding must degrade/open instead
+  // of clicking the new post's like button.
+  const author = doc.querySelector('main .author');
+  author.setAttribute('href', '/carol');
+  author.textContent = 'Carol';
+  const time = doc.querySelector('main time');
+  time.setAttribute('datetime', '2026-12-17T01:00:00Z');
+  time.textContent = '2h';
+  doc.querySelector('main .text-body').textContent = 'recycled different post';
+  clickEl(window, cloneLike);
+  assert.equal(likeHits, 1, 'recycled node like button not clicked');
+  assert.deepEqual(opened, ['https://x.com/home'],
+    'degrades to fallback instead of forwarding to new post');
+  window.close();
+});
+
+test('popup video Space/k toggles playback without scrolling popup body', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">video post</div>
+      <div class="omx-media-frame"><video src="https://video.twimg.com/v1.mp4" poster="https://pbs.twimg.com/amplify_video_thumb/VID1/img/a.jpg"></video></div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await sleepMs(60);
+  clickEl(window, doc.querySelector('main .text-body'));
+  await sleepMs(60);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  assert.equal(doc.activeElement, popup.querySelector('.omx-tp-modal'),
+    'initial focus is the modal, not the close button (Space must pause, not close)');
+  const body = popup.querySelector('.omx-tp-body');
+  Object.defineProperty(body, 'clientHeight', { value: 400, configurable: true });
+  Object.defineProperty(body, 'scrollHeight', { value: 2000, configurable: true });
+  body.scrollTop = 0;
+  const video = popup.querySelector('video');
+  let paused = false;
+  let plays = 0;
+  let pauses = 0;
+  Object.defineProperty(video, 'paused', { get: () => paused, configurable: true });
+  video.play = () => { paused = false; plays++; return Promise.resolve(); };
+  video.pause = () => { paused = true; pauses++; };
+  const key = (target, k, type = 'keydown') => {
+    const ev = new window.KeyboardEvent(type,
+      { key: k, bubbles: true, cancelable: true });
+    target.dispatchEvent(ev);
+    return ev;
+  };
+  const space = key(video, ' ');
+  assert.equal(space.defaultPrevented, true, 'Space claimed by video');
+  assert.equal(pauses, 1, 'Space pauses playing video');
+  assert.equal(body.scrollTop, 0, 'Space does not scroll popup body');
+  const spaceUp = key(video, ' ', 'keyup');
+  assert.equal(spaceUp.defaultPrevented, true,
+    'Space keyup does not re-toggle via native activation');
+  assert.equal(pauses, 1, 'still paused after keyup');
+  const kEv = key(body, 'k');
+  assert.equal(kEv.defaultPrevented, true, 'k claimed by video');
+  assert.equal(plays, 1, 'k resumes video');
+  assert.equal(body.scrollTop, 0, 'k does not scroll popup body');
+  key(body, 'K');
+  assert.equal(pauses, 2, 'K pauses again');
+  // Space on a focused button still activates the button.
+  const btnSpace = key(popup.querySelector('.omx-tp-close'), ' ');
+  assert.equal(btnSpace.defaultPrevented, false,
+    'Space on button not hijacked by video');
+  assert.equal(pauses, 2, 'button Space does not toggle video');
+  window.close();
+});
+
+test('native overlay geometry: invisible leftovers do not block, pending open rechecked', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">geometry post</div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await sleepMs(80);
+  const menu = doc.createElement('div');
+  menu.setAttribute('role', 'menu');
+  menu.textContent = 'leftover menu';
+  let rect = { left: 10, top: 10, right: 210, bottom: 110, width: 200, height: 100 };
+  menu.getBoundingClientRect = () => rect;
+  doc.body.appendChild(menu);
+  const openAndClose = async (label) => {
+    clickEl(window, doc.querySelector('main .text-body'));
+    await sleepMs(60);
+    const popup = doc.querySelector('.omx-tweet-popup');
+    assert.ok(popup && !popup.hidden, label);
+    clickEl(window, popup.querySelector('.omx-tp-close'));
+    assert.equal(popup.hidden, true, 'popup closes');
+  };
+  menu.style.opacity = '0';
+  await openAndClose('opacity-0 leftover menu does not block popup');
+  menu.style.opacity = '1';
+  menu.style.pointerEvents = 'none';
+  await openAndClose('pointer-events-none leftover menu does not block popup');
+  menu.style.pointerEvents = 'auto';
+  rect = { left: 2000, top: 10, right: 2200, bottom: 110, width: 200, height: 100 };
+  await openAndClose('offscreen leftover menu does not block popup');
+  rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  await openAndClose('zero-size leftover menu does not block popup');
+  // Pending open: menu appears during the 250ms double-click
+  // window, after the click passed the overlay check.
+  rect = { left: 10, top: 10, right: 210, bottom: 110, width: 200, height: 100 };
+  menu.style.display = 'none';
+  clickEl(window, doc.querySelector('main .text-body'), { detail: 1 });
+  menu.style.display = '';
+  await sleepMs(450);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(!popup || popup.hidden,
+    'pending open dropped when native menu appears in window');
+  window.close();
+});
+
+test('audit0941 #8: non-carousel Next/dot buttons neither wired nor dead, click unclaimed', async () => {
+  const dom = makeDom(`<main>
+    <div role="article"><article role="none">
+      <div><a href="/alice"><span>Alice</span></a>
+      <a href="/alice/status/111"><time>1h</time></a></div>
+      <div dir="auto" class="text-body font-normal">not a carousel post</div>
+      <button class="next-video" aria-label="Next">Next</button>
+      <div class="omx-media-frame">
+        <img src="https://pbs.twimg.com/media/p1.jpg">
+        <div class="fake-dots"><button class="fake-dot"></button><button class="fake-dot"></button></div>
+      </div>
+      <div class="omx-media-frame">
+        <img src="https://pbs.twimg.com/media/p2.jpg">
+      </div>
+      <div role="group"><button class="x-engagement-button">like</button></div>
+    </article></div>
+  </main>`);
+  const { window } = dom;
+  const doc = window.document;
+  window.eval(bundle);
+  await sleepMs(80);
+  clickEl(window, doc.querySelector('main .text-body'));
+  await sleepMs(60);
+  const popup = doc.querySelector('.omx-tweet-popup');
+  assert.ok(popup && !popup.hidden, 'popup opens');
+  const next = popup.querySelector('.next-video');
+  assert.equal(next.hasAttribute('data-omx-wired'), false,
+    'non-carousel Next button not marked wired');
+  assert.equal(next.hasAttribute('data-omx-dead'), false,
+    'non-carousel Next button not dead-swept');
+  const nextClick = new window.MouseEvent('click',
+    { bubbles: true, cancelable: true });
+  next.dispatchEvent(nextClick);
+  assert.equal(nextClick.defaultPrevented, false,
+    'non-carousel Next click not swallowed');
+  const dots = [...popup.querySelectorAll('.fake-dot')];
+  assert.equal(dots.length, 2, 'fake dots cloned');
+  for (const dot of dots) {
+    assert.equal(dot.hasAttribute('data-omx-wired'), false,
+      'non-carousel dot not marked wired');
+    assert.equal(dot.hasAttribute('data-omx-dead'), false,
+      'non-carousel dot not dead-swept');
+  }
+  const dotClick = new window.MouseEvent('click',
+    { bubbles: true, cancelable: true });
+  dots[1].dispatchEvent(dotClick);
+  assert.equal(dotClick.defaultPrevented, false,
+    'non-carousel dot click not swallowed');
   window.close();
 });

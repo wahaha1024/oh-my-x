@@ -44,6 +44,12 @@ export interface ReplyTweet {
   authorName: string;
   avatarUrl: string;
   text: string;
+  /** X's own Grok translation (grok_translated_post_with_availability)
+   *  when the payload carries one — native detail auto-shows it, so
+   *  popup comments must too instead of always rendering the
+   *  original-language full_text (phaseAM live check). */
+  translatedText?: string;
+  sourceLanguage?: string;
   createdAtMs: number | null;
   likes: number | undefined;
   retweets: number | undefined;
@@ -490,6 +496,13 @@ function parseTweetResult(result: unknown): ReplyTweet | null {
   )?.note_tweet_results?.result?.text;
   const replyTo = tw.reply_to_results as { rest_id?: string } | undefined;
   const avatar = userAvatarUrl(userResult);
+  const grok = asRec(tw.grok_translated_post_with_availability);
+  const grokData = grok && grok.is_available !== false ? asRec(grok.data) : null;
+  const translatedText = grokData ? asStr(grokData.translation) : null;
+  const sourceLanguage = grokData ? asStr(grokData.source_language) : null;
+  const destinationLanguage = grokData
+    ? asStr(grokData.destination_language)
+    : null;
   return {
     id: restId,
     author:
@@ -506,6 +519,11 @@ function parseTweetResult(result: unknown): ReplyTweet | null {
       (details.full_text as string | undefined) ||
       (legacy.full_text as string | undefined) ||
       '',
+    ...(translatedText &&
+    sourceLanguage &&
+    sourceLanguage !== destinationLanguage
+      ? { translatedText, sourceLanguage }
+      : {}),
     createdAtMs:
       (details.created_at_ms as number | undefined) ??
       (typeof legacy.created_at === 'string'

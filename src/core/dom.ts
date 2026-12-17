@@ -71,8 +71,33 @@ export function postElements(root: ParentNode = document): HTMLElement[] {
 export function isQuoteCard(article: Element, card: Element): boolean {
   if (card === article || !article.contains(card)) return false;
   if (card.querySelector('.x-engagement-button')) return false;
-  const mainText = article.querySelector(POST_TEXT_SELECTOR);
-  if (mainText && card.contains(mainText)) return false;
+  // A card wrapping the post's own header block (and more) is a
+  // whole-post clickable wrapper, never a quote card: a quote
+  // card cannot contain the outer author/time header.
+  const head = contentRootOf(article).firstElementChild;
+  if (head && head !== card && card.contains(head)) return false;
+  // The OUTER post's body text: the first POST_TEXT that is not
+  // inside the candidate card, not inside any other role="link"
+  // region and not inside a nested (quoted/reply) article. The
+  // old first-match test inverted the verdict for a media-only
+  // outer post quoting a text post: the first POST_TEXT was the
+  // quoted body inside the card, so the card was dismissed as
+  // "holding the main text" and the whole quote scope (download,
+  // lightbox, carousel, filter hasQuote) collapsed (audit
+  // 2026-12-17 finding 1). quotedRegionsOf cannot be consulted
+  // here — it calls back into isQuoteCard — so the exclusion is
+  // structural: any role="link" ancestor inside the article
+  // disqualifies a text node as proven outer body.
+  const outerText = Array.from(
+    article.querySelectorAll(POST_TEXT_SELECTOR),
+  ).find((el) => {
+    if (card.contains(el)) return false;
+    const owner = el.closest(ARTICLE_SELECTOR);
+    if (owner && owner !== article && article.contains(owner)) return false;
+    const link = el.closest('[role="link"]');
+    if (link && article.contains(link)) return false;
+    return true;
+  });
   const statusIdIn = (href: string): string =>
     href.match(/\/status\/(\d+)(?:\/|$|[?#])/)?.[1] ?? '';
   const cardStatusIds = [
@@ -97,7 +122,6 @@ export function isQuoteCard(article: Element, card: Element): boolean {
   // a clear score: when the own timestamp is inside the card, the
   // only outside <time> link may be the quoted post's, and taking
   // it as "own" would invert the verdict.
-  const head = contentRootOf(article).firstElementChild;
   let ownId = '';
   let ownScore = 2; // require >= 3
   for (const a of article.querySelectorAll<HTMLAnchorElement>(
@@ -125,7 +149,48 @@ export function isQuoteCard(article: Element, card: Element): boolean {
   ) {
     return false;
   }
-  if (card.querySelector(POST_TEXT_SELECTOR)) return true;
+  // Author/status chrome a quoted post carries beside its body
+  // or media: nested post element, permalink, profile link,
+  // avatar, author block or timestamp. (A status link pointing
+  // only at the outer post was already excluded above.)
+  const hasQuoteChrome = !!card.querySelector(
+    `${ARTICLE_SELECTOR}, [data-testid="User-Name"], ` +
+      'img[src*="profile_images/"], a[href*="/status/"], ' +
+      'a[href^="/"]:not([href*="/status/"]):not([href*="/photo/"]), time',
+  );
+  // Link/article card, not a quote: an external (or /i/article/)
+  // anchor or a card_img cover with no quoted-post chrome. Its
+  // title can match POST_TEXT_SELECTOR, which used to make the
+  // card a quote region — media scope and the quote-frame style
+  // then claimed the card cover (finding 7). A real quote card
+  // that merely links out from its body keeps its chrome and
+  // stays a quote.
+  if (!hasQuoteChrome) {
+    const hasCardCover = !!card.querySelector('img[src*="card_img/"]');
+    const hasExternalAnchor = [
+      ...(card.matches('a[href]') ? [card as HTMLAnchorElement] : []),
+      ...Array.from(card.querySelectorAll<HTMLAnchorElement>('a[href]')),
+    ].some((a) => {
+      const href = a.getAttribute('href') || '';
+      if (/^\/i\/article\//.test(href)) return true;
+      return (
+        /^https?:\/\//i.test(href) &&
+        !/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)(?:\/|$)/i.test(href)
+      );
+    });
+    if (hasCardCover || hasExternalAnchor) return false;
+  }
+  if (card.querySelector(POST_TEXT_SELECTOR)) {
+    // Outer body exists outside the card: card text is a second
+    // body — the quoted post's.
+    if (outerText) return true;
+    // No outer body (media-only outer post quoting a text post,
+    // finding 1): the card text is the quoted body only when
+    // quoted-post chrome sits beside it. A bare text+media
+    // role="link" with the header/engagement outside it is the
+    // outer post's own clickable body wrapper, not a quote.
+    return hasQuoteChrome;
+  }
   const hasMedia = !!card.querySelector('img, video');
   if (card.querySelector('a[href*="/status/"] time')) {
     // Time-only link card: nothing but the timestamp (plus
@@ -291,12 +356,21 @@ export function handleOf(article: Element): string {
  * :not(.font-semibold) fallback covers a weight-class rename.
  */
 export function articleTextNodeOf(article: Element): HTMLElement | null {
-  const direct =
-    article.querySelector<HTMLElement>('[data-testid="tweetText"]') ||
-    article.querySelector<HTMLElement>('div[dir="auto"].text-body.font-normal') ||
-    article.querySelector<HTMLElement>('div[dir="auto"][class~="whitespace-pre-wrap"].font-normal') ||
-    article.querySelector<HTMLElement>('div[dir="auto"].text-body:not(.font-semibold)');
-  if (direct) return direct;
+  // Own-scope candidates only: a media-only outer post quoting a
+  // text post has no body of its own, and the first POST_TEXT in
+  // DOM order is the quoted body — returning it made filter /
+  // copy / popup treat the quoted text as the outer post's
+  // (finding 1, same scope rule as isQuoteCard/mediaScopeOf).
+  for (const selector of [
+    '[data-testid="tweetText"]',
+    'div[dir="auto"].text-body.font-normal',
+    'div[dir="auto"][class~="whitespace-pre-wrap"].font-normal',
+    'div[dir="auto"].text-body:not(.font-semibold)',
+  ]) {
+    for (const el of article.querySelectorAll<HTMLElement>(selector)) {
+      if (mediaScopeOf(article, el) === article) return el;
+    }
+  }
   // Structural fallback (v0.9.32): if X renames the Tailwind
   // classes, the selectors above return nothing and filtering /
   // popup / copy silently die while the badge still shows. The
@@ -309,7 +383,7 @@ export function articleTextNodeOf(article: Element): HTMLElement | null {
   let best: HTMLElement | null = null;
   let bestLen = 0;
   for (const el of article.querySelectorAll<HTMLElement>('div[dir="auto"]')) {
-    if (el.closest(ARTICLE_SELECTOR) !== article) continue;
+    if (mediaScopeOf(article, el) !== article) continue;
     if (head && head.contains(el)) continue;
     if (bar && bar.contains(el)) continue;
     if (el.classList.contains('font-semibold') || el.classList.contains('truncate')) continue;
@@ -394,18 +468,78 @@ const CAROUSEL_PREV_RE =
   /^(上一个|上一個|上一张|上一張|上一张幻灯片|previous|prev|前へ|이전|anterior|précédent|zurück|precedente|назад|السابق|önceki)/i;
 const CAROUSEL_NEXT_RE =
   /^(下一个|下一個|下一步|下一张|下一張|下一张幻灯片|next|次へ|다음|siguiente|próximo|suivant|weiter|successivo|далее|التالي|sonraki)/i;
+// Exact arrow labels (whole aria-label, optionally with a
+// slide/photo noun). Real X zh-CN is 上一个 / 下一步 (verified
+// 2026-12-16). A mere prefix ("Next video", "下一步：设置",
+// "Previous episode") is a playlist/card/player control until a
+// real carousel container in its media scope proves otherwise —
+// claiming it in the popup clone swallowed its click and left a
+// dead control (finding 8).
+const CAROUSEL_PREV_EXACT_RE =
+  /^(?:上一个|上一個|上一张|上一張|上一张幻灯片|上一張幻燈片|previous|prev|前へ|이전|anterior|précédent|zurück|precedente|назад|السابق|önceki)(?:\s*(?:slide|photo|image|item|幻灯片|幻燈片|照片|图片|圖片))?$/i;
+const CAROUSEL_NEXT_EXACT_RE =
+  /^(?:下一个|下一個|下一步|下一张|下一張|下一张幻灯片|下一張幻燈片|next|次へ|다음|siguiente|próximo|suivant|weiter|successivo|далее|التالي|sonraki)(?:\s*(?:slide|photo|image|item|幻灯片|幻燈片|照片|图片|圖片))?$/i;
 
 export interface CarouselArrow {
   el: HTMLElement;
   dir: -1 | 1;
 }
 
+/** Inside a video-player control container (old-DOM testids) or
+ *  the engagement bar: never a carousel arrow/dot, whatever its
+ *  label says. A role="group" holding the whole carousel (video
+ *  slide + photo slides) is not a player group — it contains at
+ *  least two slides when `slides` is known. */
+function isPlayerOrEngagementControl(
+  el: Element,
+  slides?: readonly Element[],
+): boolean {
+  if (el.classList.contains('x-engagement-button')) return true;
+  if (el.closest('[data-testid="videoPlayer"], [data-testid="videoComponent"]')) {
+    return true;
+  }
+  const group = el.closest('[role="group"]');
+  if (!group) return false;
+  if (group.querySelector('.x-engagement-button')) return true;
+  if (!group.querySelector('video')) return false;
+  // Player chrome wraps one video slide; a carousel group holds
+  // the photo slides beside it too.
+  if (slides) return slides.filter((s) => group.contains(s)).length < 2;
+  if (group.querySelector('img[src*="pbs.twimg.com/media/"]')) return false;
+  return group.querySelectorAll('video').length < 2;
+}
+
 export function carouselArrowsOf(root: Element): CarouselArrow[] {
   const out: CarouselArrow[] = [];
+  // Container verdict per media scope (own vs quoted carousel),
+  // computed lazily: exact labels — the real-X common case —
+  // never pay the slide/container scan.
+  const containerByScope = new Map<Element, boolean>();
+  const hasRealCarousel = (el: Element): boolean => {
+    const scope = mediaScopeOf(root, el);
+    let verdict = containerByScope.get(scope);
+    if (verdict === undefined) {
+      verdict = carouselContainerOf(scope) !== null;
+      containerByScope.set(scope, verdict);
+    }
+    return verdict;
+  };
   for (const el of root.querySelectorAll<HTMLElement>('button, [role="button"]')) {
     const aria = (el.getAttribute('aria-label') || '').trim();
-    if (CAROUSEL_PREV_RE.test(aria)) out.push({ el, dir: -1 });
-    else if (CAROUSEL_NEXT_RE.test(aria)) out.push({ el, dir: 1 });
+    if (!aria) continue;
+    const dir: -1 | 1 | 0 = CAROUSEL_PREV_RE.test(aria)
+      ? -1
+      : CAROUSEL_NEXT_RE.test(aria)
+        ? 1
+        : 0;
+    if (dir === 0) continue;
+    if (isPlayerOrEngagementControl(el)) continue;
+    const exact =
+      dir < 0
+        ? CAROUSEL_PREV_EXACT_RE.test(aria)
+        : CAROUSEL_NEXT_EXACT_RE.test(aria);
+    if (!exact && !hasRealCarousel(el)) continue;
+    out.push({ el, dir });
   }
   return out;
 }
@@ -617,6 +751,11 @@ export interface CarouselDot {
 
 const CAROUSEL_DOT_LABEL_RE =
   /(?:转到第|轉到第|go to slide|slide|幻灯片|幻燈片|第)\s*(\d+)|(\d+)\s*\/\s*\d+\s*[-–—]?\s*(?:轮播|輪播|carousel|幻灯片|幻燈片|slide)/i;
+// Labels of known non-dot controls (player chrome, engagement,
+// menus): a structural dot candidate carrying one is that
+// control, not an indicator dot, however empty its text is.
+const NON_DOT_CONTROL_LABEL_RE =
+  /播放|暂停|暫停|静音|靜音|音量|全屏|全螢幕|设置|設定|字幕|画质|畫質|倍速|画中画|畫中畫|play|pause|mute|unmute|volume|fullscreen|full screen|settings|captions|subtitles|quality|playback speed|picture.in.picture|seek|rewind|forward|like|reply|repost|share|bookmark|点赞|點讚|回复|回覆|转帖|轉帖|分享|书签|書籤/i;
 
 /**
  * Carousel indicator dots. X's dots carry no stable testid, so
@@ -639,11 +778,15 @@ export function carouselDotsOf(root: Element): CarouselDot[] {
     root.querySelectorAll<HTMLElement>('button, [role="button"], [role="tab"], [role="radio"]'),
   ).filter((el) => {
     if (arrows.has(el)) return false;
-    if (el.classList.contains('x-engagement-button')) return false;
-    if (el.closest('[role="group"]')?.querySelector('.x-engagement-button')) return false;
+    // Video-player / engagement controls are never dots, even
+    // when their empty-button group size matches the slide count
+    // (finding 8: a player control row inside the media frame
+    // was claimed as dots and its clicks swallowed).
+    if (isPlayerOrEngagementControl(el, slides)) return false;
     // Inside the media area: a frame/shell ancestor, or sharing an
     // ancestor with a slide below the post root. Action-bar and
-    // header buttons never qualify.
+    // header buttons never qualify. (The structural fallback
+    // below narrows this further to frame/shell/container.)
     if (el.closest('.omx-media-frame, .omx-media-shell')) return true;
     for (let p = el.parentElement; p && p !== root; p = p.parentElement) {
       if (slides.some((s) => p.contains(s))) return true;
@@ -665,13 +808,34 @@ export function carouselDotsOf(root: Element): CarouselDot[] {
     return [...byIndex.values()].sort((a, b) => a.index - b.index);
   }
   // Structural fallback: sibling groups of empty buttons whose
-  // count equals the slide count (the dot row). A group inside a
-  // video player (controls) is excluded by the media-area filter
-  // only partially, so also require no text and no play label.
+  // count equals the slide count (the dot row) — but only inside
+  // a classified media frame/shell or beside the real carousel
+  // container. The old "shares an ancestor with a slide" test
+  // let any empty-button row in the post column (player controls
+  // under a mixed-media carousel, card actions) qualify when its
+  // size happened to equal the slide count (finding 8). Player /
+  // engagement controls are already excluded above; known
+  // control labels are excluded here too, since a dot row's
+  // buttons carry no label or a slide label (handled above).
+  const container = carouselContainerOf(root);
+  const inDotArea = (el: Element): boolean => {
+    if (el.closest('.omx-media-frame, .omx-media-shell')) return true;
+    if (!container) return false;
+    if (container.contains(el)) return true;
+    // Beside the scroller: inside the container's parent shell,
+    // in a sub-row that holds no slide media of its own.
+    const shell = container.parentElement;
+    if (!shell || shell === root || !shell.contains(el)) return false;
+    const row = el.parentElement;
+    return !!row && !slides.some((s) => row.contains(s));
+  };
   const groups = new Map<Element, HTMLElement[]>();
   for (const el of candidates) {
+    if (!inDotArea(el)) continue;
     if ((el.textContent || '').trim()) continue;
-    if (PLAY_LABEL_RE.test(el.getAttribute('aria-label') || '')) continue;
+    const label = el.getAttribute('aria-label') || '';
+    if (PLAY_LABEL_RE.test(label)) continue;
+    if (NON_DOT_CONTROL_LABEL_RE.test(label)) continue;
     const parent = el.parentElement;
     if (!parent) continue;
     const group = groups.get(parent) ?? [];

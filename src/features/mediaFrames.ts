@@ -120,7 +120,7 @@
  * the scroller's own viewport.
  */
 
-import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselDotsOf, isLikelyVideoPoster, allPostImagesOf, mediaScopeOf, isPotentialScrollX, isVideoPoster, postElements } from '../core/dom';
+import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselDotsOf, isLikelyVideoPoster, allPostImagesOf, isQuoteCard, mediaScopeOf, isPotentialScrollX, isVideoPoster, postElements } from '../core/dom';
 
 const OLD_FRAME_SELECTOR =
   ':is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"])';
@@ -1000,31 +1000,59 @@ function fitVerdictOf(frame: HTMLElement, isMulti: boolean): FitVerdict {
 }
 
 /**
- * Is this frame the media of a quoted post (role="link" quote
- * card holding author/text, or a nested quoted article)? Its
- * box is already thumbnail-sized by X; imageScale must not
- * shrink it a second time.
+ * Is this frame the media of a quoted post? Its box is already
+ * thumbnail-sized by X; imageScale must not shrink it a second
+ * time. The scope verdict is mediaScopeOf's — the same rule
+ * download / lightbox / carousel use (isQuoteCard /
+ * quotedRegionsOf inside it) — not a parallel POST_TEXT / time /
+ * ancestor-article heuristic. The old heuristic disagreed with
+ * isQuoteCard both ways (finding 7): a time-only or link card
+ * was styled as a quote frame, while a pure-media quote card
+ * (no body text, no time link) was missed and shrunk twice.
+ * Exported for regression tests; classifyMediaFrames is the
+ * only production caller.
  */
-function isQuoteFrame(frame: HTMLElement): boolean {
+export function isQuoteFrame(frame: HTMLElement): boolean {
+  const article = frame.closest<HTMLElement>(ARTICLE_SELECTOR);
+  if (!article) return false;
+  let root: Element = article;
+  let scope = mediaScopeOf(article, frame);
+  if (scope === article) {
+    // The frame's nearest post element may itself be the nested
+    // quoted article: then it is quoted media relative to the
+    // outer post, and mediaScopeOf(outer, frame) names the
+    // quoted region (nested article or its role="link" card).
+    const outer = article.parentElement?.closest<HTMLElement>(ARTICLE_SELECTOR);
+    if (!outer) return false;
+    root = outer;
+    scope = mediaScopeOf(outer, frame);
+    if (scope === outer) return false;
+  }
+  // Geometry denominator: the quoted region that holds the text
+  // beside the thumb column. When mediaScopeOf names the nested
+  // article itself (it is the thumb column), its own width is
+  // the parent column's width and the ratio test below could
+  // never pass — widen to the enclosing quote card when there
+  // is one.
   const card = frame.closest<HTMLElement>('[role="link"]');
-  const inQuoteCard =
+  if (
     card &&
-    card !== frame &&
-    (card.querySelector(POST_TEXT_SELECTOR) ||
-      card.querySelector('a[href*="/status/"] time'));
-  const article = frame.closest(ARTICLE_SELECTOR);
-  const outer = article?.parentElement?.closest(ARTICLE_SELECTOR);
-  if (!inQuoteCard && !outer) return false;
+    card !== scope &&
+    card.contains(scope) &&
+    root.contains(card) &&
+    isQuoteCard(root, card)
+  ) {
+    scope = card;
+  }
   // Only condensed quote media (thumbnail column beside the
   // text) fills its box. A wide quote puts media full-width
   // below the text and keeps the normal imageScale (geometry
   // fixture quoteWide: 216px in a 1700px card). Judge by the
-  // frame's parent column vs the card width — the parent is
-  // X's thumb column and does not change when the frame fills
-  // it, so the verdict is stable across passes. No geometry
-  // (jsdom) keeps the tag.
-  const cardEl = (inQuoteCard ? card : outer) as HTMLElement;
-  const cardW = cardEl.getBoundingClientRect().width;
+  // frame's parent column vs the quoted region's width — the
+  // parent is X's thumb column and does not change when the
+  // frame fills it, so the verdict is stable across passes. No
+  // geometry (jsdom) keeps the tag.
+  const cardW = scope.getBoundingClientRect().width;
   const parentW = frame.parentElement?.getBoundingClientRect().width ?? 0;
   if (cardW <= 0 || parentW <= 0) return true;
   return parentW < cardW * 0.45;

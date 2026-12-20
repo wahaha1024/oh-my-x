@@ -421,12 +421,143 @@ function imposedRatioAbove(frame: HTMLElement): number | null {
  * photo/card: container first (X's crop aspect is the design;
  * contain shows the whole photo inside it), intrinsic fallback.
  */
+/**
+ * Multi container ratio from measured slide-cell extent, when no
+ * container source (inline/spacer/computed aspect) exists — the
+ * old-DOM carousel track has none, so the frame stayed full
+ * column width while the height cap letterboxed each tall photo
+ * inside its wide cell (2026-12-20 blank-left report). The cell
+ * is the outermost ancestor within the frame holding only that
+ * one medium (slide link/cell layers); extent w/h over all cells
+ * is the container aspect for grids and side-by-side carousels
+ * alike, and stays identical after the ratio shrink (cells scale
+ * proportionally), so reclassification is stable. Only when
+ * every slide is rendered and visible (extent fits the frame,
+ * dots do not exceed cells): a scrollable/virtualised carousel's
+ * extent is not its visible window aspect, and shrinking to it
+ * would clip slides vertically.
+ */
+function multiExtentRatioOf(frame: HTMLElement): number | null {
+  try {
+    const frameRect = frame.getBoundingClientRect();
+    if (frameRect.width <= 0 || frameRect.height <= 0) return null;
+    const mediaEls = Array.from(
+      frame.querySelectorAll<HTMLElement>(FRAME_MEDIA_SELECTOR),
+    );
+    if (mediaEls.length < 2) return null;
+    const cells = new Set<HTMLElement>();
+    for (const media of mediaEls) {
+      let cell: HTMLElement = media;
+      let el = media.parentElement;
+      while (el && el !== frame) {
+        const inside = mediaEls.filter((m) => el!.contains(m));
+        if (inside.length !== 1) break;
+        cell = el;
+        el = el.parentElement;
+      }
+      cells.add(cell);
+    }
+    if (cells.size < 2) return null;
+    const rects = [...cells]
+      .map((c) => c.getBoundingClientRect())
+      .filter((r) => r.width > 0 && r.height > 0);
+    if (rects.length < 2) return null;
+    const extentW =
+      Math.max(...rects.map((r) => r.right)) -
+      Math.min(...rects.map((r) => r.left));
+    const extentH =
+      Math.max(...rects.map((r) => r.bottom)) -
+      Math.min(...rects.map((r) => r.top));
+    if (extentW <= 0 || extentH <= 0) return null;
+    if (extentW > frameRect.width + 8) return null;
+    const article = frame.closest<HTMLElement>(ARTICLE_SELECTOR);
+    if (article) {
+      const dots = carouselDotsOf(article).filter(
+        (d) => frame.contains(d.el) || frame.parentElement?.contains(d.el),
+      );
+      if (dots.length > cells.size) return null;
+    }
+    // Slide-ratio sum for a single row: extent height is already
+    // height-capped on the cells, so extentW/extentH reads back
+    // our own cap (850x427 in the fixture) instead of the native
+    // container aspect. Each slide's aspect (cell computed
+    // aspect / spacer / natural size) summed across the row is
+    // the container ratio at unit height. Multi-row grids keep
+    // the container sources above (their frame carries an
+    // aspect); a stacked 1+2 grid's row grouping would misread.
+    const tops = rects.map((r) => r.top);
+    if (Math.max(...tops) - Math.min(...tops) > 8) return null;
+    let slideRatioSum = 0;
+    for (const cell of cells) {
+      let slideRatio = computedAspectOf(cell);
+      if (!slideRatio) {
+        for (const shell of cell.querySelectorAll<HTMLElement>(
+          '.omx-media-shell, .omx-media-cap, div[style*="aspect-ratio"]',
+        )) {
+          slideRatio = computedAspectOf(shell);
+          if (slideRatio) break;
+          for (const child of Array.from(shell.children) as HTMLElement[]) {
+            const pct = parseFloat(child.style?.paddingBottom || '');
+            if ((child.style?.paddingBottom || '').endsWith('%') && pct > 0) {
+              slideRatio = saneRatio(100 / pct);
+              if (slideRatio) break;
+            }
+          }
+          if (slideRatio) break;
+        }
+      }
+      if (!slideRatio) slideRatio = intrinsicRatioOf(cell);
+      if (!slideRatio) return null;
+      slideRatioSum += slideRatio;
+    }
+    const gapW = Math.max(
+      0,
+      extentW - rects.reduce((sum, r) => sum + r.width, 0),
+    );
+    const ratio = saneRatio(
+      slideRatioSum + (gapW * slideRatioSum) / extentW,
+    );
+    if (!ratio) return null;
+    // Only when the slide extent fills the available column
+    // (letterboxing inside wide cells) and the height cap would
+    // actually shrink the frame below the extent: fixed-size
+    // slide carousels already fit via .omx-fit-frame, and tagging
+    // them ratio as well widened the fit frame (geometry fixture
+    // 532 -> 565). An already ratio-tagged frame keeps its ratio:
+    // after the shrink the extent equals cap * ratio, and
+    // re-judging from that geometry would drop the tag and
+    // oscillate back to full width.
+    const alreadyRatio = frame.classList.contains(RATIO_CLASS);
+    if (!alreadyRatio && extentW < frameRect.width - 24) return null;
+    try {
+      const raw = getComputedStyle(document.documentElement)
+        .getPropertyValue('--omx-image-max-height')
+        .trim();
+      const capPx = raw.endsWith('vh')
+        ? (parseFloat(raw) / 100) * window.innerHeight
+        : parseFloat(raw);
+      if (!alreadyRatio && capPx > 0 && capPx * ratio >= extentW - 8) return null;
+    } catch {
+      /* no cap readable: keep ratio */
+    }
+    return ratio;
+  } catch {
+    return null;
+  }
+}
+
 function frameRatioOf(
   frame: HTMLElement,
   isMulti: boolean,
 ): { ratio: number | null; cover: boolean; intrinsicKnown: boolean } {
   const container = containerRatioOf(frame, isMulti);
-  if (isMulti) return { ratio: container, cover: false, intrinsicKnown: true };
+  if (isMulti) {
+    return {
+      ratio: container ?? multiExtentRatioOf(frame),
+      cover: false,
+      intrinsicKnown: true,
+    };
+  }
   const intrinsic = intrinsicRatioOf(frame);
   if (!frameHasVideo(frame)) {
     return { ratio: container ?? intrinsic, cover: false, intrinsicKnown: !!intrinsic };
@@ -561,7 +692,7 @@ function isFlexCol(el: HTMLElement): boolean {
  * positioned layer (the new-DOM equivalent shape), provided the
  * chrome guards above pass.
  */
-function isMediaShell(el: HTMLElement): boolean {
+function isMediaShell(el: HTMLElement, multiMediaPost = false): boolean {
   // Quote containers navigate as a whole and hold author + text.
   if (el.getAttribute('role') === 'link') return false;
   if (el.querySelector('.x-engagement-button')) return false;
@@ -571,6 +702,18 @@ function isMediaShell(el: HTMLElement): boolean {
   if (el.matches(PLAYER_SELECTOR) || el.querySelector(PLAYER_SELECTOR)) {
     return true;
   }
+  // Media-only ancestor (guards above already excluded post text,
+  // header, engagement bar, card/quote text): slide links, slide
+  // cells, carousel track/row/nav layers carry no shell class
+  // signals in the old DOM (plain r-* classes), so the chain used
+  // to stop at the inner slide frame. The outer carousel box then
+  // kept its full-column width/height around height-capped slides
+  // and each tall photo letterboxed centred in its wide cell —
+  // huge blank either side (user screenshot 2026-12-20, 2 tall
+  // posters in a wide Following column). Any ancestor holding
+  // only media (plus player/carousel chrome) is a shell; the
+  // outermost one becomes the frame the ratio sync sizes.
+  if (multiMediaPost && el.querySelector('img, video')) return true;
   // Spacer ancestor: direct padding-bottom child + media inside.
   for (const child of Array.from(el.children) as HTMLElement[]) {
     if (
@@ -634,6 +777,7 @@ function isMediaShell(el: HTMLElement): boolean {
 function capChainOf(
   media: Element,
   postRoot: Element,
+  multiMediaPost = false,
 ): { chain: HTMLElement[]; frame: HTMLElement | null; shells: HTMLElement[] } {
   const chain: HTMLElement[] = [];
   const shells: HTMLElement[] = [];
@@ -672,7 +816,12 @@ function capChainOf(
     // under the engagement bar in the popup. Card text lives outside
     // any player layer, so this also stops quote containers.
     if (hasContentTextOutsidePlayer(el)) break;
-    if (reachedBoundary && !isMediaShell(el)) break;
+    if (
+      reachedBoundary &&
+      !isMediaShell(el, multiMediaPost)
+    ) {
+      break;
+    }
     chain.push(el);
     frame = el;
     if (reachedBoundary) shells.push(el);
@@ -1088,7 +1237,7 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
       postRoot: Element,
       multi: boolean,
     ): void => {
-      const { chain, frame, shells: chainShells } = capChainOf(media, postRoot);
+      const { chain, frame, shells: chainShells } = capChainOf(media, postRoot, multi);
       for (const el of chain) caps.add(el);
       for (const el of chainShells) shells.add(el);
       // A shell that ends up holding several media (carousel track,

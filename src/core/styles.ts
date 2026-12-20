@@ -1927,7 +1927,10 @@ export function applyLayout(layout: LayoutSettings): void {
          (16:9 carousel at 910x427). */
       width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
-      margin-inline: auto !important;
+      /* Left-aligned like native media: centring a height-capped
+         multi frame in a wide column left a huge blank on the
+         left of the posters (2026-12-20 report). */
+      margin-inline: 0 auto !important;
       /* Never overflow:hidden on a potential scroll container.
          The old clip self-locked: classification read back the
          overflowX our own rule had forced to hidden, so a
@@ -2041,7 +2044,7 @@ export function applyLayout(layout: LayoutSettings): void {
     .omx-media-shell.omx-multi-photo.omx-fit-frame {
       width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
       max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
-      margin-inline: auto !important;
+      margin-inline: 0 auto !important;
     }
     /* Pin the measured height on every fit frame, not just ratio
        ones (phaseAF): the real frame's height is the max-height
@@ -2053,6 +2056,11 @@ export function applyLayout(layout: LayoutSettings): void {
     .omx-media-shell.omx-multi-photo.omx-fit-frame {
       aspect-ratio: auto !important;
       height: min(var(--omx-frame-fit-h, var(--omx-image-max-height, 50vh)), var(--omx-image-max-height, 50vh)) !important;
+      /* New-DOM spacer frame (relative h-0 + padding-bottom
+         child) kept its 1026px reserved height under 460px
+         slides despite the height pin (flex stretch / spacer
+         min-content); the cap must bound it directly. */
+      max-height: var(--omx-image-max-height, 50vh) !important;
     }
     /* A fit spacer frame nested in a shell/frame: the nested
        spacer fill rule above outranks the plain fit rule. */

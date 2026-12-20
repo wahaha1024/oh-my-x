@@ -3511,6 +3511,13 @@ test('carousel arrows page timeline + popup, lightbox has nav', async () => {
   // Horizontal wheel pages; vertical wheel zooms.
   lb.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: 120, deltaY: 0 }));
   assert.ok(lb.querySelector('.omx-lb-img').src.includes('p3.jpg'), 'horizontal wheel pages');
+  // Trackpad momentum tail: many more horizontal events in the
+  // same gesture must not page again (one swipe = one photo).
+  for (let i = 0; i < 30; i++) {
+    lb.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: 25, deltaY: 0 }));
+  }
+  assert.ok(lb.querySelector('.omx-lb-img').src.includes('p3.jpg'), 'momentum burst does not multi-page');
+  assert.equal(lb.querySelector('.omx-lb-counter').textContent, '3 / 3');
   lb.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: 0, deltaY: 100 }));
   assert.ok(lb.querySelector('.omx-lb-img').style.transform.includes('scale(0.85)'), 'vertical wheel zooms');
   // Zoom in and back out, then swipe: floating-point scale

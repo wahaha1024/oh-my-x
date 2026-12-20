@@ -498,3 +498,107 @@ export function createBrowseHotkeyGuard(): BrowseHotkeyGuard {
     },
   };
 }
+
+/** Normalise a wheel delta to pixels (deltaMode: 0=px, 1=line,
+ *  2=page). Mouse notches report ~100-120px or 3 lines; trackpad
+ *  events report small pixel deltas at high frequency. */
+export function normalizeWheelDelta(delta: number, deltaMode: number): number {
+  if (deltaMode === 1) return delta * 32;
+  if (deltaMode === 2) return delta * 400;
+  return delta;
+}
+
+/**
+ * One-page-per-gesture wheel pager (2026-12-20 report: trackpad
+ * left swipe in the enlarged multi-image view advanced several
+ * photos). A trackpad swipe emits a burst of wheel events plus a
+ * long momentum tail (often >1s); a plain time cooldown (the old
+ * lightbox 250ms) re-arms mid-tail and pages again and again.
+ * Instead: accumulate horizontal delta until a threshold, page
+ * once, then lock for the rest of the gesture — the lock only
+ * releases after a >180ms gap with no wheel events (fingers
+ * lifted and momentum decayed), or on a strong deliberate
+ * reversal. A mouse notch (single large delta) pages instantly;
+ * notches spaced by a normal human interval are new gestures.
+ */
+export class WheelGesturePager {
+  private acc = 0;
+  private reverseAcc = 0;
+  private lockedDir = 0;
+  private lastAt = 0;
+  private pagedAt = 0;
+
+  constructor(
+    private threshold = 48,
+    private gapMs = 180,
+    private minLockMs = 240,
+    private reverseThreshold = 30,
+  ) {}
+
+  reset(): void {
+    this.acc = 0;
+    this.reverseAcc = 0;
+    this.lockedDir = 0;
+    this.lastAt = 0;
+    this.pagedAt = 0;
+  }
+
+  /** Any wheel event (even sub-threshold / off-axis tail noise)
+   *  proves the gesture is still alive: refresh the gap clock
+   *  without accumulating. */
+  touch(now: number = Date.now()): void {
+    if (this.lockedDir !== 0 || this.acc !== 0) this.lastAt = now;
+  }
+
+  /** Feed one horizontal delta (px); returns page direction or 0. */
+  feed(deltaPx: number, now: number = Date.now()): -1 | 0 | 1 {
+    if (!deltaPx) return 0;
+    // Gesture end: a real gap in events AND enough time since
+    // the page itself — decode jank can stall event delivery
+    // mid-tail, and a bare gap check would false-unlock and let
+    // the resumed tail page again. A pre-threshold pause likewise
+    // clears stale accumulation.
+    if (
+      now - this.lastAt > this.gapMs &&
+      (this.lockedDir === 0 || now - this.pagedAt > this.minLockMs)
+    ) {
+      this.acc = 0;
+      this.reverseAcc = 0;
+      this.lockedDir = 0;
+    }
+    this.lastAt = now;
+    if (this.lockedDir !== 0) {
+      // Momentum tail in the locked direction: swallow (but it
+      // refreshed lastAt above, however tiny). A deliberate
+      // opposite accumulation unlocks early and pages back.
+      if (Math.sign(deltaPx) !== this.lockedDir) {
+        this.reverseAcc += deltaPx;
+        if (Math.abs(this.reverseAcc) >= this.reverseThreshold) {
+          const dir = Math.sign(this.reverseAcc) as -1 | 1;
+          this.lockedDir = dir;
+          this.pagedAt = now;
+          this.reverseAcc = 0;
+          this.acc = 0;
+          return dir;
+        }
+      } else {
+        this.reverseAcc = 0;
+      }
+      return 0;
+    }
+    // Sign change before threshold restarts accumulation.
+    if (this.acc !== 0 && Math.sign(deltaPx) !== Math.sign(this.acc)) {
+      this.acc = 0;
+    }
+    this.acc += deltaPx;
+    if (Math.abs(this.acc) >= this.threshold) {
+      const dir = Math.sign(this.acc) as -1 | 1;
+      this.lockedDir = dir;
+      this.pagedAt = now;
+      this.acc = 0;
+      this.reverseAcc = 0;
+      return dir;
+    }
+    return 0;
+  }
+}

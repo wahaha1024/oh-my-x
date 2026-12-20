@@ -1038,6 +1038,29 @@ ${post(506, 'bleed', `<div class="flex flex-col">
     </div>${arrows('bleed')}
   </div>
 </div>`)}
+
+${post(508, 'tall2', `<div class="flex flex-col">
+  <nav class="tall2-nav">
+    <div class="tall2-row flex" style="gap:6px">
+      <div class="tall2-cell" style="flex:1;aspect-ratio:640/1026">
+        <a href="/alice/status/508/photo/1" style="display:block;height:100%">
+          <div class="relative overflow-hidden" style="height:100%">
+            <img class="tall2-img absolute inset-0 w-full h-full" alt=""
+              src="https://pbs.twimg.com/media/tall1.jpg">
+          </div>
+        </a>
+      </div>
+      <div class="tall2-cell2" style="flex:1;aspect-ratio:640/1026">
+        <a href="/alice/status/508/photo/2" style="display:block;height:100%">
+          <div class="relative overflow-hidden" style="height:100%">
+            <img class="tall2-img2 absolute inset-0 w-full h-full" alt=""
+              src="https://pbs.twimg.com/media/tall2.jpg">
+          </div>
+        </a>
+      </div>
+    </div>
+  </nav>
+</div>`)}
 </main>
 <div id="result">pending</div>
 <script>
@@ -1083,6 +1106,13 @@ ${post(506, 'bleed', `<div class="flex flex-col">
     await wait(500);
     const out = { column: Math.round(document.querySelector('main').getBoundingClientRect().width) };
     for (const cls of ['fit', 'over', 'ratioFit', 'pct', 'bleed', 'spacerFit']) out[cls] = measure(cls);
+    out.tall2 = {
+      frame: box(document.querySelector('.tall2-nav')),
+      cell: box(document.querySelector('.tall2-cell')),
+      cell2: box(document.querySelector('.tall2-cell2')),
+      img: box(document.querySelector('.tall2-img')),
+      debug: document.querySelector('.tall2-nav')?.dataset.omxExtentDebug || null,
+    };
     out.grid = {
       frame: box(document.querySelector('.grid-frame')),
       cell: box(document.querySelector('.grid-cell')),
@@ -1155,7 +1185,7 @@ test('carousel fit geometry: shrink-to-content, dead arrows, grid/overflow uncha
   assert.ok(Math.abs(r.fit.frame.w - 532) <= 3, `fit frame ~532, got ${r.fit.frame.w} (${r.fit.frame.cls})`);
   assert.ok(r.fit.frame.cls.includes('omx-fit-frame'), `fit tagged (${r.fit.frame.cls})`);
   assert.equal(r.fit.frame.fitW, '532px');
-  assert.ok(Math.abs(r.fit.frame.x - (1700 - 532) / 2) <= 3, `fit centred x~584, got ${r.fit.frame.x}`);
+  assert.ok(Math.abs(r.fit.frame.x) <= 3, `fit left-aligned x~0, got ${r.fit.frame.x}`);
   assert.ok(Math.abs(r.fit.frame.h - 408) <= 3, `fit height kept, got ${r.fit.frame.h}`);
   for (const arrow of [r.fit.prev, r.fit.next]) {
     assert.ok(arrow.cls.includes('omx-arrow-hidden'), `fit arrow tagged (${arrow.cls})`);
@@ -1179,6 +1209,18 @@ test('carousel fit geometry: shrink-to-content, dead arrows, grid/overflow uncha
   assert.ok(Math.abs(r.grid.cell.w - r.grid.frame.w / 2) <= 3, 'grid cell half frame');
   assert.ok(Math.abs(r.grid.cell2.w - r.grid.frame.w / 2) <= 3, 'grid cell2 half frame');
 
+  // Two tall posters, plain slide link/cell/track layers (old DOM,
+  // 2026-12-20): outer carousel box is the multi frame and the
+  // extent ratio syncs it to the height cap instead of leaving
+  // each poster letterboxed in a full-column cell.
+  assert.ok(r.tall2.frame.cls.includes('omx-media-frame'), `tall2 outer frame (${r.tall2.frame.cls})`);
+  assert.ok(r.tall2.frame.cls.includes('omx-multi-photo'), 'tall2 multi');
+  assert.ok(r.tall2.frame.cls.includes('omx-ratio-frame'), `tall2 ratio debug=${r.tall2.debug} frame=${JSON.stringify(r.tall2.frame)} cell=${JSON.stringify(r.tall2.cell)} cell2=${JSON.stringify(r.tall2.cell2)}`);
+  assert.ok(r.tall2.frame.w < 700, `tall2 frame shrunk from column, got ${r.tall2.frame.w}`);
+  assert.ok(Math.abs(r.tall2.cell.w + r.tall2.cell2.w + 6 - r.tall2.frame.w) <= 8,
+    `tall2 cells fill frame ${r.tall2.cell.w}+${r.tall2.cell2.w} vs ${r.tall2.frame.w}`);
+  assert.ok(Math.abs(r.tall2.img.w - r.tall2.cell.w) <= 3, 'tall2 img fills cell width');
+
   // Ratio carousel: slides fill the ratio frame height (427, the
   // 50vh cap), so extent is 239 + 6 + 320 = 565; width hugs it,
   // height preserved (not re-derived from the narrower width,
@@ -1186,7 +1228,7 @@ test('carousel fit geometry: shrink-to-content, dead arrows, grid/overflow uncha
   assert.ok(Math.abs(r.ratioFit.frame.w - 565) <= 3, `ratioFit frame ~565, got ${r.ratioFit.frame.w}`);
   assert.ok(Math.abs(r.ratioFit.frame.h - 427) <= 3, `ratioFit height ~427, got ${r.ratioFit.frame.h}`);
   assert.ok(Math.abs(r.ratioFit.slide.h - 427) <= 3, `ratioFit slide height kept, got ${r.ratioFit.slide.h}`);
-  assert.ok(Math.abs(r.ratioFit.frame.x - (1700 - 565) / 2) <= 3, 'ratioFit centred');
+  assert.ok(Math.abs(r.ratioFit.frame.x) <= 3, 'ratioFit left-aligned');
   assert.equal(r.ratioFit.next.display, 'none', 'ratioFit arrow hidden');
 
   // %-sized slides: no fit (would iterate-shrink), frame full
@@ -1211,7 +1253,7 @@ test('carousel fit geometry: shrink-to-content, dead arrows, grid/overflow uncha
     `bleed scroller has no paging overflow ${r.bleed.scroller.scrollWidth}/${r.bleed.scroller.clientWidth}`);
   assert.ok(Math.abs(r.bleed.frame.w - 532) <= 3, `bleed fit frame ~532, got ${r.bleed.frame.w} (${r.bleed.frame.cls})`);
   assert.ok(r.bleed.frame.cls.includes('omx-fit-frame'), `bleed fit tagged (${r.bleed.frame.cls})`);
-  assert.ok(Math.abs(r.bleed.frame.x - (1700 - 532) / 2) <= 3, `bleed fit centred, got ${r.bleed.frame.x}`);
+  assert.ok(Math.abs(r.bleed.frame.x) <= 3, `bleed fit left-aligned, got ${r.bleed.frame.x}`);
   for (const arrow of [r.bleed.prev, r.bleed.next]) {
     assert.ok(arrow.cls.includes('omx-arrow-hidden'), `bleed arrow tagged (${arrow.cls})`);
     assert.equal(arrow.display, 'none', 'bleed arrow hidden');

@@ -2,6 +2,7 @@ import { getSettings, onSettingsChange } from '../core/config';
 import {
   ARTICLE_SELECTOR,
   carouselArrowAt,
+  carouselContainerOf,
   carouselDotAt,
   isPostImage,
   isVideoPoster,
@@ -11,7 +12,7 @@ import {
   scrollCarousel,
   scrollCarouselTo,
 } from '../core/dom';
-import { withMediaName } from '../core/utils';
+import { WheelGesturePager, normalizeWheelDelta, withMediaName } from '../core/utils';
 import { closeTweetPopupOnNavigation } from './tweetPopup';
 
 let overlay: HTMLElement | null = null;
@@ -32,7 +33,7 @@ let nextBtn: HTMLButtonElement | null = null;
 // (cache hits, but pointless churn on each page turn).
 const preloaded = new Set<string>();
 let counterEl: HTMLElement | null = null;
-let lastWheelStep = 0;
+const lightboxWheelPager = new WheelGesturePager();
 let suppressClickUntil = 0;
 
 function applyTransform(): void {
@@ -152,19 +153,26 @@ function ensure(): void {
   overlay.addEventListener(
     'wheel',
     (event) => {
+      if (event.ctrlKey || event.metaKey) return; // pinch-zoom
       event.preventDefault();
       // Horizontal / shift wheel pages through photos (same
       // gesture that scrolls X's carousel); vertical wheel zooms.
-      const dx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX;
-      if (urls.length > 1 && dx !== 0 && (event.shiftKey || Math.abs(dx) > Math.abs(event.deltaY))) {
-        const now = Date.now();
-        if (now - lastWheelStep >= 250) {
-          lastWheelStep = now;
-          step(dx > 0 ? 1 : -1);
-        }
+      const rawDx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX;
+      const dx = normalizeWheelDelta(rawDx, event.deltaMode);
+      const dy = normalizeWheelDelta(event.deltaY, event.deltaMode);
+      if (urls.length > 1 && dx !== 0 && (event.shiftKey || Math.abs(dx) > Math.abs(dy) * 1.25)) {
+        // One page per gesture: the pager accumulates trackpad
+        // deltas to a threshold, then locks out the momentum
+        // tail (the old 250ms cooldown re-armed mid-tail and a
+        // single swipe paged several photos).
+        const dir = lightboxWheelPager.feed(dx);
+        if (dir !== 0) step(dir);
         return;
       }
-      scale = Math.min(6, Math.max(0.3, scale + (event.deltaY < 0 ? 0.15 : -0.15)));
+      // Proportional zoom: a trackpad burst of small deltas must
+      // not each add a full mouse-notch step. 100px = one notch.
+      const zoomStep = Math.max(-0.3, Math.min(0.3, -dy * 0.0015));
+      scale = Math.min(6, Math.max(0.3, scale + zoomStep));
       // 1 + 0.15 - 0.15 = 0.9999999999999999 in floating point:
       // without snapping, scale===1 swipe paging silently died
       // after zooming in and back out (phaseX2).
@@ -351,6 +359,7 @@ function open(list: string[], start: number): void {
   }
   overlay.hidden = false;
   drag = null;
+  lightboxWheelPager.reset();
   overlay.focus({ preventScroll: true });
 }
 
@@ -489,6 +498,50 @@ function installHistoryNavClose(): void {
 
 export function startLightbox(): void {
   installHistoryNavClose();
+  // Timeline / popup carousel wheel: X's native scroll-snap
+  // container takes the full trackpad momentum, so one swipe
+  // sails past several slides. Claim horizontal wheel over a
+  // real carousel container and page exactly one slide per
+  // gesture (same pager as the lightbox). Vertical wheel is
+  // untouched (page scroll), touch swipe stays native, and
+  // arrows/dots keep their click paths. At the ends we still
+  // claim the gesture (no wrap, no scroll chaining into the
+  // page) — wrapping is the arrows' behaviour, not a swipe's.
+  const carouselPagers = new WeakMap<Element, WheelGesturePager>();
+  document.addEventListener(
+    'wheel',
+    (event) => {
+      if (!getSettings().enabled) return;
+      if (event.ctrlKey || event.metaKey) return; // pinch-zoom
+      const rawDx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX;
+      const dx = normalizeWheelDelta(rawDx, event.deltaMode);
+      const dy = normalizeWheelDelta(event.deltaY, event.deltaMode);
+      if (!dx || (!event.shiftKey && Math.abs(dx) <= Math.abs(dy) * 1.25)) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest('.omx-lightbox')) return; // own handler
+      const article = target.closest(ARTICLE_SELECTOR);
+      if (!article) return;
+      const scope = mediaScopeOf(article, target);
+      const container = carouselContainerOf(scope);
+      if (!container || !container.contains(target)) return;
+      const max = container.scrollWidth - container.clientWidth;
+      if (max <= 4) return;
+      event.preventDefault();
+      event.stopPropagation();
+      let pager = carouselPagers.get(container);
+      if (!pager) {
+        pager = new WheelGesturePager();
+        carouselPagers.set(container, pager);
+      }
+      const dir = pager.feed(dx);
+      if (dir === 0) return;
+      if (dir > 0 && container.scrollLeft >= max - 4) return;
+      if (dir < 0 && container.scrollLeft <= 4) return;
+      scrollCarousel(scope, dir);
+    },
+    { capture: true, passive: false },
+  );
   // Master switch off while the lightbox is open: close it instead
   // of leaving script UI floating over a disabled script.
   onSettingsChange((settings) => {

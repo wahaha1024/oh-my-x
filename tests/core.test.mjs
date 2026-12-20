@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clamp, debounce, renderFilename, safeFilename, formatRelativeTime, withMediaName } from './.build/utils.mjs';
+import { clamp, debounce, renderFilename, safeFilename, formatRelativeTime, withMediaName, WheelGesturePager, normalizeWheelDelta } from './.build/utils.mjs';
 
 test('renderFilename replaces known vars and keeps unknown ones', () => {
   assert.equal(
@@ -76,6 +76,50 @@ test('debounce max-wait: continuous calls cannot starve the flush', async () => 
   }
   // Trailing call still fires once after the burst ends.
   assert.ok(await waitFor(() => fired >= 2), 'trailing flush after burst');
+});
+
+test('WheelGesturePager: trackpad momentum burst pages once, next gesture pages again', () => {
+  const pager = new WheelGesturePager();
+  let t = 1000;
+  const pages = [];
+  // One swipe: small deltas ramp up, then a >1s decaying
+  // momentum tail every 16ms. Old 250ms cooldown paged ~4x.
+  const burst = [4, 9, 18, 30, 42, 38, 30, 24, 18, 14, 10, 8, 6, 5, 4, 3, 2, 2, 1, 1];
+  for (const d of burst) { const dir = pager.feed(d, t); if (dir) pages.push(dir); t += 16; }
+  // Tail continues sparse-but-frequent for another second.
+  for (let i = 0; i < 40; i++) { const dir = pager.feed(2, t); if (dir) pages.push(dir); t += 25; }
+  assert.deepEqual(pages, [1], 'one swipe = one page despite momentum');
+  // Fingers lift, momentum decays: gap releases the lock.
+  t += 300;
+  assert.equal(pager.feed(25, t), 0, 'below threshold accumulates');
+  assert.equal(pager.feed(25, t + 16), 1, 'second gesture pages again');
+  // Mouse notch: single large delta pages instantly, and a
+  // later notch is a new gesture.
+  const mouse = new WheelGesturePager();
+  assert.equal(mouse.feed(normalizeWheelDelta(120, 0), 0), 1);
+  assert.equal(mouse.feed(normalizeWheelDelta(3, 1), 400), 1, 'line-mode notch pages');
+  // Tiny accidental deltas never page; reversal restarts.
+  const tiny = new WheelGesturePager();
+  assert.equal(tiny.feed(10, 0), 0);
+  assert.equal(tiny.feed(-10, 16), 0);
+  assert.equal(tiny.feed(-50, 32), -1);
+  // Decode jank: event delivery stalls >gap right after paging,
+  // then the tail resumes — must not false-unlock.
+  const jank = new WheelGesturePager();
+  assert.equal(jank.feed(60, 0), 1);
+  assert.equal(jank.feed(30, 200), 0, 'gap but <min lock: tail swallowed');
+  assert.equal(jank.feed(30, 216), 0);
+  // Deliberate reversal >30px unlocks early and pages back.
+  const rev = new WheelGesturePager();
+  assert.equal(rev.feed(60, 0), 1);
+  assert.equal(rev.feed(-20, 50), 0);
+  assert.equal(rev.feed(-20, 66), -1, 'reverse accumulation pages back');
+  // Tiny tail deltas keep the gesture alive indefinitely.
+  const tail = new WheelGesturePager();
+  assert.equal(tail.feed(60, 0), 1);
+  let tt = 0;
+  for (let i = 0; i < 20; i++) { tt += 150; assert.equal(tail.feed(1, tt), 0); }
+  assert.equal(tail.feed(60, tt + 150), 0, 'still locked: no gap ever exceeded');
 });
 
 test('shouldInspectUrl: tweet endpoints in, DM/settings/upload out', async () => {

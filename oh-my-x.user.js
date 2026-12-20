@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.44
+// @version      0.9.45
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -2783,7 +2783,10 @@ ${handle}`.toLowerCase();
          (16:9 carousel at 910x427). */
       width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
-      margin-inline: auto !important;
+      /* Left-aligned like native media: centring a height-capped
+         multi frame in a wide column left a huge blank on the
+         left of the posters (2026-12-20 report). */
+      margin-inline: 0 auto !important;
       /* Never overflow:hidden on a potential scroll container.
          The old clip self-locked: classification read back the
          overflowX our own rule had forced to hidden, so a
@@ -2897,7 +2900,7 @@ ${handle}`.toLowerCase();
     .omx-media-shell.omx-multi-photo.omx-fit-frame {
       width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
       max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
-      margin-inline: auto !important;
+      margin-inline: 0 auto !important;
     }
     /* Pin the measured height on every fit frame, not just ratio
        ones (phaseAF): the real frame's height is the max-height
@@ -2909,6 +2912,11 @@ ${handle}`.toLowerCase();
     .omx-media-shell.omx-multi-photo.omx-fit-frame {
       aspect-ratio: auto !important;
       height: min(var(--omx-frame-fit-h, var(--omx-image-max-height, 50vh)), var(--omx-image-max-height, 50vh)) !important;
+      /* New-DOM spacer frame (relative h-0 + padding-bottom
+         child) kept its 1026px reserved height under 460px
+         slides despite the height pin (flex stretch / spacer
+         min-content); the cap must bound it directly. */
+      max-height: var(--omx-image-max-height, 50vh) !important;
     }
     /* A fit spacer frame nested in a shell/frame: the nested
        spacer fill rule above outranks the plain fit rule. */
@@ -3441,6 +3449,76 @@ ${handle}`.toLowerCase();
       }
     };
   }
+  function normalizeWheelDelta(delta, deltaMode) {
+    if (deltaMode === 1) return delta * 32;
+    if (deltaMode === 2) return delta * 400;
+    return delta;
+  }
+  var WheelGesturePager = class {
+    constructor(threshold = 48, gapMs = 180, minLockMs = 240, reverseThreshold = 30) {
+      this.threshold = threshold;
+      this.gapMs = gapMs;
+      this.minLockMs = minLockMs;
+      this.reverseThreshold = reverseThreshold;
+      this.acc = 0;
+      this.reverseAcc = 0;
+      this.lockedDir = 0;
+      this.lastAt = 0;
+      this.pagedAt = 0;
+    }
+    reset() {
+      this.acc = 0;
+      this.reverseAcc = 0;
+      this.lockedDir = 0;
+      this.lastAt = 0;
+      this.pagedAt = 0;
+    }
+    /** Any wheel event (even sub-threshold / off-axis tail noise)
+     *  proves the gesture is still alive: refresh the gap clock
+     *  without accumulating. */
+    touch(now = Date.now()) {
+      if (this.lockedDir !== 0 || this.acc !== 0) this.lastAt = now;
+    }
+    /** Feed one horizontal delta (px); returns page direction or 0. */
+    feed(deltaPx, now = Date.now()) {
+      if (!deltaPx) return 0;
+      if (now - this.lastAt > this.gapMs && (this.lockedDir === 0 || now - this.pagedAt > this.minLockMs)) {
+        this.acc = 0;
+        this.reverseAcc = 0;
+        this.lockedDir = 0;
+      }
+      this.lastAt = now;
+      if (this.lockedDir !== 0) {
+        if (Math.sign(deltaPx) !== this.lockedDir) {
+          this.reverseAcc += deltaPx;
+          if (Math.abs(this.reverseAcc) >= this.reverseThreshold) {
+            const dir = Math.sign(this.reverseAcc);
+            this.lockedDir = dir;
+            this.pagedAt = now;
+            this.reverseAcc = 0;
+            this.acc = 0;
+            return dir;
+          }
+        } else {
+          this.reverseAcc = 0;
+        }
+        return 0;
+      }
+      if (this.acc !== 0 && Math.sign(deltaPx) !== Math.sign(this.acc)) {
+        this.acc = 0;
+      }
+      this.acc += deltaPx;
+      if (Math.abs(this.acc) >= this.threshold) {
+        const dir = Math.sign(this.acc);
+        this.lockedDir = dir;
+        this.pagedAt = now;
+        this.acc = 0;
+        this.reverseAcc = 0;
+        return dir;
+      }
+      return 0;
+    }
+  };
 
   // src/core/i18n.ts
   var ZH = {
@@ -8924,9 +9002,95 @@ ${handle}`.toLowerCase();
     }
     return null;
   }
+  function multiExtentRatioOf(frame) {
+    try {
+      const frameRect = frame.getBoundingClientRect();
+      if (frameRect.width <= 0 || frameRect.height <= 0) return null;
+      const mediaEls = Array.from(
+        frame.querySelectorAll(FRAME_MEDIA_SELECTOR)
+      );
+      if (mediaEls.length < 2) return null;
+      const cells = /* @__PURE__ */ new Set();
+      for (const media of mediaEls) {
+        let cell = media;
+        let el = media.parentElement;
+        while (el && el !== frame) {
+          const inside = mediaEls.filter((m) => el.contains(m));
+          if (inside.length !== 1) break;
+          cell = el;
+          el = el.parentElement;
+        }
+        cells.add(cell);
+      }
+      if (cells.size < 2) return null;
+      const rects = [...cells].map((c) => c.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
+      if (rects.length < 2) return null;
+      const extentW = Math.max(...rects.map((r) => r.right)) - Math.min(...rects.map((r) => r.left));
+      const extentH = Math.max(...rects.map((r) => r.bottom)) - Math.min(...rects.map((r) => r.top));
+      if (extentW <= 0 || extentH <= 0) return null;
+      if (extentW > frameRect.width + 8) return null;
+      const article = frame.closest(ARTICLE_SELECTOR);
+      if (article) {
+        const dots = carouselDotsOf(article).filter(
+          (d) => frame.contains(d.el) || frame.parentElement?.contains(d.el)
+        );
+        if (dots.length > cells.size) return null;
+      }
+      const tops = rects.map((r) => r.top);
+      if (Math.max(...tops) - Math.min(...tops) > 8) return null;
+      let slideRatioSum = 0;
+      for (const cell of cells) {
+        let slideRatio = computedAspectOf(cell);
+        if (!slideRatio) {
+          for (const shell of cell.querySelectorAll(
+            '.omx-media-shell, .omx-media-cap, div[style*="aspect-ratio"]'
+          )) {
+            slideRatio = computedAspectOf(shell);
+            if (slideRatio) break;
+            for (const child of Array.from(shell.children)) {
+              const pct = parseFloat(child.style?.paddingBottom || "");
+              if ((child.style?.paddingBottom || "").endsWith("%") && pct > 0) {
+                slideRatio = saneRatio(100 / pct);
+                if (slideRatio) break;
+              }
+            }
+            if (slideRatio) break;
+          }
+        }
+        if (!slideRatio) slideRatio = intrinsicRatioOf(cell);
+        if (!slideRatio) return null;
+        slideRatioSum += slideRatio;
+      }
+      const gapW = Math.max(
+        0,
+        extentW - rects.reduce((sum, r) => sum + r.width, 0)
+      );
+      const ratio = saneRatio(
+        slideRatioSum + gapW * slideRatioSum / extentW
+      );
+      if (!ratio) return null;
+      const alreadyRatio = frame.classList.contains(RATIO_CLASS);
+      if (!alreadyRatio && extentW < frameRect.width - 24) return null;
+      try {
+        const raw = getComputedStyle(document.documentElement).getPropertyValue("--omx-image-max-height").trim();
+        const capPx = raw.endsWith("vh") ? parseFloat(raw) / 100 * window.innerHeight : parseFloat(raw);
+        if (!alreadyRatio && capPx > 0 && capPx * ratio >= extentW - 8) return null;
+      } catch {
+      }
+      return ratio;
+    } catch {
+      return null;
+    }
+  }
   function frameRatioOf(frame, isMulti) {
     const container = containerRatioOf(frame, isMulti);
-    if (isMulti) return { ratio: container, cover: false, intrinsicKnown: true };
+    if (isMulti) {
+      return {
+        ratio: container ?? multiExtentRatioOf(frame),
+        cover: false,
+        intrinsicKnown: true
+      };
+    }
     const intrinsic = intrinsicRatioOf(frame);
     if (!frameHasVideo(frame)) {
       return { ratio: container ?? intrinsic, cover: false, intrinsicKnown: !!intrinsic };
@@ -8996,7 +9160,7 @@ ${handle}`.toLowerCase();
   function isFlexCol(el) {
     return el.classList.contains("flex") && el.classList.contains("flex-col");
   }
-  function isMediaShell(el) {
+  function isMediaShell(el, multiMediaPost = false) {
     if (el.getAttribute("role") === "link") return false;
     if (el.querySelector(".x-engagement-button")) return false;
     if (el.querySelector(POST_TEXT_SELECTOR)) return false;
@@ -9005,6 +9169,7 @@ ${handle}`.toLowerCase();
     if (el.matches(PLAYER_SELECTOR) || el.querySelector(PLAYER_SELECTOR)) {
       return true;
     }
+    if (multiMediaPost && el.querySelector("img, video")) return true;
     for (const child of Array.from(el.children)) {
       if ((child.style?.paddingBottom || "").endsWith("%") && el.querySelector("video, img")) {
         return true;
@@ -9027,7 +9192,7 @@ ${handle}`.toLowerCase();
     inlineFull && (computedPosition === "relative" || computedPosition === "absolute") || // Carousel track / slide row stretched to the shell box.
     cls.contains("flex") && (cls.contains("h-full") || cls.contains("w-full"));
   }
-  function capChainOf(media, postRoot) {
+  function capChainOf(media, postRoot, multiMediaPost = false) {
     const chain = [];
     const shells = [];
     if (media instanceof HTMLElement) chain.push(media);
@@ -9040,7 +9205,9 @@ ${handle}`.toLowerCase();
         break;
       }
       if (hasContentTextOutsidePlayer(el)) break;
-      if (reachedBoundary && !isMediaShell(el)) break;
+      if (reachedBoundary && !isMediaShell(el, multiMediaPost)) {
+        break;
+      }
       chain.push(el);
       frame = el;
       if (reachedBoundary) shells.push(el);
@@ -9240,7 +9407,7 @@ ${handle}`.toLowerCase();
         frames.set(frame, (frames.get(frame) ?? false) || multi);
       };
       const markChain = (media, postRoot, multi) => {
-        const { chain, frame, shells: chainShells } = capChainOf(media, postRoot);
+        const { chain, frame, shells: chainShells } = capChainOf(media, postRoot, multi);
         for (const el of chain) caps.add(el);
         for (const el of chainShells) shells.add(el);
         const frameMediaCount = frame ? distinctVideoCount(
@@ -17403,7 +17570,7 @@ ${handle}`.toLowerCase();
   var nextBtn = null;
   var preloaded = /* @__PURE__ */ new Set();
   var counterEl = null;
-  var lastWheelStep = 0;
+  var lightboxWheelPager = new WheelGesturePager();
   var suppressClickUntil = 0;
   function applyTransform() {
     if (!imgEl) return;
@@ -17498,17 +17665,18 @@ ${handle}`.toLowerCase();
     overlay.addEventListener(
       "wheel",
       (event) => {
+        if (event.ctrlKey || event.metaKey) return;
         event.preventDefault();
-        const dx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX;
-        if (urls.length > 1 && dx !== 0 && (event.shiftKey || Math.abs(dx) > Math.abs(event.deltaY))) {
-          const now = Date.now();
-          if (now - lastWheelStep >= 250) {
-            lastWheelStep = now;
-            step(dx > 0 ? 1 : -1);
-          }
+        const rawDx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX;
+        const dx = normalizeWheelDelta(rawDx, event.deltaMode);
+        const dy = normalizeWheelDelta(event.deltaY, event.deltaMode);
+        if (urls.length > 1 && dx !== 0 && (event.shiftKey || Math.abs(dx) > Math.abs(dy) * 1.25)) {
+          const dir = lightboxWheelPager.feed(dx);
+          if (dir !== 0) step(dir);
           return;
         }
-        scale = Math.min(6, Math.max(0.3, scale + (event.deltaY < 0 ? 0.15 : -0.15)));
+        const zoomStep = Math.max(-0.3, Math.min(0.3, -dy * 15e-4));
+        scale = Math.min(6, Math.max(0.3, scale + zoomStep));
         scale = Math.round(scale * 100) / 100;
         if (Math.abs(scale - 1) < 0.01) scale = 1;
         applyTransform();
@@ -17636,6 +17804,7 @@ ${handle}`.toLowerCase();
     }
     overlay.hidden = false;
     drag = null;
+    lightboxWheelPager.reset();
     overlay.focus({ preventScroll: true });
   }
   function close() {
@@ -17703,6 +17872,41 @@ ${handle}`.toLowerCase();
   }
   function startLightbox() {
     installHistoryNavClose();
+    const carouselPagers = /* @__PURE__ */ new WeakMap();
+    document.addEventListener(
+      "wheel",
+      (event) => {
+        if (!getSettings().enabled) return;
+        if (event.ctrlKey || event.metaKey) return;
+        const rawDx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX;
+        const dx = normalizeWheelDelta(rawDx, event.deltaMode);
+        const dy = normalizeWheelDelta(event.deltaY, event.deltaMode);
+        if (!dx || !event.shiftKey && Math.abs(dx) <= Math.abs(dy) * 1.25) return;
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (target.closest(".omx-lightbox")) return;
+        const article = target.closest(ARTICLE_SELECTOR);
+        if (!article) return;
+        const scope = mediaScopeOf(article, target);
+        const container = carouselContainerOf(scope);
+        if (!container || !container.contains(target)) return;
+        const max = container.scrollWidth - container.clientWidth;
+        if (max <= 4) return;
+        event.preventDefault();
+        event.stopPropagation();
+        let pager = carouselPagers.get(container);
+        if (!pager) {
+          pager = new WheelGesturePager();
+          carouselPagers.set(container, pager);
+        }
+        const dir = pager.feed(dx);
+        if (dir === 0) return;
+        if (dir > 0 && container.scrollLeft >= max - 4) return;
+        if (dir < 0 && container.scrollLeft <= 4) return;
+        scrollCarousel(scope, dir);
+      },
+      { capture: true, passive: false }
+    );
     onSettingsChange((settings) => {
       if (!settings.enabled || !settings.download.lightbox) close();
     });

@@ -745,6 +745,10 @@ const BASE_CSS = `
 .omx-tweet-popup .omx-tp-body .omx-media-shell:has(> .omx-media-frame, > .omx-media-shell):not(.omx-multi-photo) {
   overflow: visible !important;
 }
+.omx-tweet-popup .omx-tp-body .omx-multi-photo img[src*="pbs.twimg.com/media/"],
+.omx-tweet-popup .omx-tp-body .omx-multi-photo img[src*="pbs.twimg.com/card_img/"],
+.omx-tweet-popup .omx-tp-body .omx-quote-frame img[src*="pbs.twimg.com/media/"],
+.omx-tweet-popup .omx-tp-body .omx-quote-frame img[src*="pbs.twimg.com/card_img/"],
 .omx-tweet-popup .omx-tp-body .omx-multi-photo video,
 .omx-tweet-popup .omx-tp-body .omx-cover-frame video,
 .omx-tweet-popup .omx-tp-body .omx-multi-photo .omx-video-poster,
@@ -1966,13 +1970,29 @@ export function applyLayout(layout: LayoutSettings): void {
       padding-bottom: 0 !important;
       margin-inline: 0 !important;
     }
+    /* Condensed thumb frame IS the native fixed box (w-24
+       shrink-0 aspect-square, phaseBB): filling 100% of the row
+       ballooned it to a 425px square. Pin it back to the native
+       width classify measured (--omx-thumb-w); square height
+       follows from aspect-ratio. */
+    .omx-media-frame:not(.omx-multi-photo)[style*="--omx-thumb-w"] {
+      width: var(--omx-thumb-w) !important;
+      max-width: var(--omx-thumb-w) !important;
+      height: auto !important;
+      max-height: var(--omx-thumb-w) !important;
+      aspect-ratio: 1 / 1 !important;
+      flex: none !important;
+    }
     /* Native condensed quote media cover-crops into the thumb
        box; contain + ratio-synced height left blank either side
-       (85x85 in a 171x87 box). */
-    .omx-quote-frame img[src*="pbs.twimg.com/media/"],
-    .omx-quote-frame img[src*="pbs.twimg.com/card_img/"],
-    .omx-quote-frame .omx-video-poster,
-    .omx-quote-frame video {
+       (85x85 in a 171x87 box). Compound frame+quote selectors:
+       the article img contain rule (0,2,2) outranked the bare
+       .omx-quote-frame img form (0,2,1), so the thumb still
+       letterboxed with ~93px blank below (phaseBB). */
+    .omx-media-frame.omx-quote-frame img[src*="pbs.twimg.com/media/"],
+    .omx-media-frame.omx-quote-frame img[src*="pbs.twimg.com/card_img/"],
+    .omx-media-frame.omx-quote-frame .omx-video-poster,
+    .omx-media-frame.omx-quote-frame video {
       object-fit: cover !important;
     }
     .omx-quote-frame [data-testid="tweetPhoto"] div[style*="background-image"] {
@@ -2285,14 +2305,26 @@ export function applyLayout(layout: LayoutSettings): void {
       object-fit: contain !important;
     }
     /* Cover-fill where the cell/box aspect is imposed and differs
-       from the video's intrinsic aspect (phaseAC round 2): multi
+       from the medium's intrinsic aspect (phaseAC round 2): multi
        grid/carousel cells (portrait video in a near-square cell
        filled 0.59-0.89 with contain bars; native X uses cover
        there) and .omx-cover-frame (quote-card-imposed aspect).
        Crop like native, never distort, no bars. Contain stays
-       for single aspect-synced frames and for photos. */
+       for single aspect-synced frames, whose box already matches
+       the medium. Photos in multi cells were contain until
+       phaseBB (2026-12-21 user report): a landscape slide in a
+       1.176-aspect carousel cell letterboxed with 61-93px of
+       blank below the painted image — invisible to frame-box
+       measurements, which is why earlier scans read 3px. Link/
+       article card covers likewise cover: their container ratio
+       (1.91) differs from the image's (2.0). */
     /* Frame+multi/cover compound selectors: the article img
        contain rule above outranks a bare .omx-multi-photo img. */
+    .omx-media-frame.omx-multi-photo img[src*="pbs.twimg.com/media/"],
+    .omx-media-shell.omx-multi-photo img[src*="pbs.twimg.com/media/"],
+    .omx-media-frame.omx-multi-photo img[src*="pbs.twimg.com/card_img/"],
+    .omx-media-shell.omx-multi-photo img[src*="pbs.twimg.com/card_img/"],
+    .omx-media-frame.omx-ratio-frame img[src*="pbs.twimg.com/card_img/"],
     .omx-media-frame.omx-multi-photo video,
     .omx-media-shell.omx-multi-photo video,
     .omx-media-frame.omx-cover-frame video,

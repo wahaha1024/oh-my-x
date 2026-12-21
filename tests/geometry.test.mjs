@@ -48,6 +48,8 @@ const fixture = `<!doctype html><html><head><meta charset="utf-8"><style>
   .h-0 { height: 0; }
   .overflow-hidden { overflow: hidden; }
   .aspect-video { aspect-ratio: 16 / 9; }
+  .w-24 { width: 96px; } .shrink-0 { flex-shrink: 0; }
+  .aspect-square { aspect-ratio: 1 / 1; }
   img { display: block; }
 </style></head><body>
 <main>
@@ -151,6 +153,36 @@ ${post(310, `<div class="flex flex-col">
     </div>
   </div>
 </div>`)}
+
+${post(311, `<div class="flex flex-col">
+  <div class="landspacer-frame relative h-0" style="padding-bottom: 68%">
+    <div class="absolute inset-0 overflow-hidden">
+      <div class="flex h-full" style="overflow-x:auto">
+        ${[1, 2, 3].map((n) => `<div class="relative overflow-hidden" style="flex:0 0 auto;height:100%;aspect-ratio:1.17647">
+          <a class="block h-full w-full" href="/alice/status/311/photo/${n}" style="display:block">
+            <img class="landspacer-img h-full w-full" alt=""
+              src="https://pbs.twimg.com/media/land${n}.jpg"></a>
+        </div>`).join('')}
+      </div>
+    </div>
+  </div>
+</div>`)}
+${post(312, `<div class="flex flex-col">
+  <div role="link" class="condensed-quote" style="border:1px solid #333;border-radius:16px">
+    <div role="article"><article role="none">
+      <div><a href="/bob"><span>Bob</span></a>
+      <a href="/bob/status/3120"><time>2h</time></a></div>
+      <div style="display:flex;align-items:flex-start;gap:8px;padding:12px">
+        <div class="condensed-thumb w-24 shrink-0 relative overflow-hidden aspect-square">
+          <a class="block h-full w-full" href="/bob/status/3120/photo/1" style="display:block">
+            <img class="condensed-img h-full w-full" alt=""
+              src="https://pbs.twimg.com/media/condensed.jpg"></a>
+        </div>
+        <div dir="auto" class="text-body font-normal">quoted body text beside the thumbnail, long enough to read</div>
+      </div>
+    </article></div>
+  </div>
+</div>`)}
 <ul style="margin:0;padding:0">
 <li class="tall-cell" style="list-style:none;height:1100px">
   <div role="article" style="height:100%"><article role="none" style="display:flex;gap:12px;height:100%">
@@ -234,6 +266,13 @@ ${post(310, `<div class="flex flex-col">
       calcSpacerBelow: Math.round(
         document.querySelector('.calcspacer-frame').getBoundingClientRect().bottom -
         document.querySelector('.calcspacer-img').getBoundingClientRect().bottom),
+      landImg: box('.landspacer-img'),
+      landFit: getComputedStyle(document.querySelector('.landspacer-img')).objectFit,
+      condensedThumb: box('.condensed-thumb'),
+      condensedImg: box('.condensed-img'),
+      condensedFit: getComputedStyle(document.querySelector('.condensed-img')).objectFit,
+      condensedCard: box('.condensed-quote'),
+      cardFit: getComputedStyle(document.querySelector('.card-img')).objectFit,
       tallCellH: Math.round(document.querySelector('.tall-cell').getBoundingClientRect().height),
       tallGap: Math.round(document.querySelector('.tall-bar').getBoundingClientRect().top -
         document.querySelector('.tall-text').getBoundingClientRect().bottom),
@@ -354,6 +393,22 @@ test('media geometry: frames render at scaled width, shells height-capped', asyn
     `calc-spacer frame height ~cap ${cap}, got ${r.calcSpacerFrame.h}`);
   assert.ok(r.calcSpacerBelow <= 2,
     `calc-spacer belowBlank <= 2, got ${r.calcSpacerBelow}`);
+  // Landscape carousel slides in imposed 1.176-aspect cells
+  // (phaseBB user report): contain letterboxed 61-93px blank
+  // below the painted image; multi cells cover like native.
+  assert.equal(r.landFit, 'cover', `multi slide img cover, got ${r.landFit}`);
+  assert.equal(r.cardFit, 'cover', `card img cover, got ${r.cardFit}`);
+
+  // Condensed quote thumb (w-24 shrink-0 aspect-square in a row
+  // beside quoted text): frame IS the thumb box; the regular
+  // single-frame width ballooned it to 425px square (phaseBB).
+  assert.ok(Math.abs(r.condensedThumb.w - 96) <= 3,
+    `condensed thumb stays 96px, got ${r.condensedThumb.w}`);
+  assert.ok(Math.abs(r.condensedThumb.h - 96) <= 3,
+    `condensed thumb square, got ${r.condensedThumb.h}`);
+  assert.equal(r.condensedFit, 'cover', `condensed thumb cover, got ${r.condensedFit}`);
+  assert.ok(r.condensedCard.w >= 900,
+    `condensed quote card not shrunk around thumb, got ${r.condensedCard.w}`);
 });
 
 // Layout-variant geometry: grid shell variants must fill the
@@ -1626,4 +1681,5 @@ test('carousel fit geometry: shrink-to-content, dead arrows, grid/overflow uncha
     assert.ok(Math.abs(m.slide.h - 425) <= 6, `${name} slide height kept ~425, got ${m.slide.h}`);
     assert.equal(m.next.display, 'none', `${name} arrow hidden`);
   }
+
 });

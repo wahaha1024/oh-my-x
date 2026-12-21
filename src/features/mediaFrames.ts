@@ -140,6 +140,7 @@ const ARROW_HIDDEN_CLASS = 'omx-arrow-hidden';
 const QUOTE_CLASS = 'omx-quote-frame';
 const QUOTE_BOX_CLASS = 'omx-quote-box-capped';
 const QUOTE_BOX_W_VAR = '--omx-quote-box-w';
+const THUMB_W_VAR = '--omx-thumb-w';
 const FIT_W_VAR = '--omx-frame-fit-w';
 const FIT_H_VAR = '--omx-frame-fit-h';
 const PLAYER_SELECTOR =
@@ -1452,7 +1453,66 @@ export function isQuoteFrame(frame: HTMLElement): boolean {
   const cardW = scope.getBoundingClientRect().width;
   const parentW = frame.parentElement?.getBoundingClientRect().width ?? 0;
   if (cardW <= 0 || parentW <= 0) return true;
-  return parentW < cardW * 0.45;
+  if (parentW < cardW * 0.45) return true;
+  // New-DOM condensed layout (phaseBB, 2026-12-21): the frame IS
+  // the fixed thumb box (w-24 shrink-0 aspect-square) sitting in
+  // a row-flex parent beside the quoted text, so the parent is
+  // the full card width and the parent-column test above never
+  // passes. The frame then got the regular single-frame width
+  // (min(100%, cap*ratio)) and ballooned to a 425px square with
+  // ~93px of contain blank below the landscape thumb, and the
+  // 0.9.47 quote-box shrink wrapped the whole card around it.
+  // Native fixed-thumb signals + text beside it in the row are
+  // the condensed verdict; the class signal survives the
+  // blow-up, so the verdict is stable across passes.
+  if (condensedThumbWidth(frame)) {
+    const parent = frame.parentElement;
+    if (parent) {
+      const pcs = getComputedStyle(parent);
+      const rowFlex =
+        (pcs.display === 'flex' || pcs.display === 'inline-flex') &&
+        !pcs.flexDirection.startsWith('column');
+      if (rowFlex) {
+        const fr = frame.getBoundingClientRect();
+        for (const t of scope.querySelectorAll(POST_TEXT_SELECTOR)) {
+          if (frame.contains(t)) continue;
+          const tr = t.getBoundingClientRect();
+          if (
+            tr.width > 40 &&
+            fr.top < tr.bottom - 8 &&
+            tr.top < fr.bottom - 8 &&
+            (tr.right <= fr.left + 8 || tr.left >= fr.right - 8)
+          ) {
+            return true;
+          }
+        }
+        // No measurable text beside it yet (lazy clone): the
+        // fixed thumb in a row is condensed by construction.
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Native fixed width (px) of a condensed quote thumbnail frame:
+ * Tailwind w-N (N * 4px) on a shrink-0 / flex-none / aspect-
+ * square box, or an inline px width on such a box. Null when the
+ * frame carries no fixed-thumb signal. Exported for tests.
+ */
+export function condensedThumbWidth(frame: HTMLElement): number | null {
+  const cls = frame.className.toString();
+  if (!/(?:^|\s)(?:shrink-0|flex-none)(?:\s|$)/.test(cls)) return null;
+  if (!/(?:^|\s)aspect-square(?:\s|$)/.test(cls)) return null;
+  const m = cls.match(/(?:^|\s)w-(\d+(?:\.\d+)?)(?:\s|$)/);
+  if (m) {
+    const px = parseFloat(m[1]) * 4;
+    if (px >= 40 && px <= 240) return px;
+  }
+  const iw = parseFloat(frame.style.width);
+  if (frame.style.width.endsWith('px') && iw >= 40 && iw <= 240) return iw;
+  return null;
 }
 
 /**
@@ -1565,7 +1625,7 @@ function omxTokensOf(el: HTMLElement): string {
     .join(' ');
 }
 function omxVarsOf(el: HTMLElement): string {
-  return [RATIO_VAR, FIT_W_VAR, FIT_H_VAR, '--omx-frame-w', QUOTE_BOX_W_VAR]
+  return [RATIO_VAR, FIT_W_VAR, FIT_H_VAR, '--omx-frame-w', QUOTE_BOX_W_VAR, THUMB_W_VAR]
     .map((name) => el.style.getPropertyValue(name))
     .join('|');
 }
@@ -1999,6 +2059,7 @@ export function classifyMediaFrames(
           removeVar(el, LEGACY_RATIO_VAR);
           removeVar(el, FIT_W_VAR);
           removeVar(el, FIT_H_VAR);
+          removeVar(el, THUMB_W_VAR);
         }
         // Scroll-x lives on whichever ancestor actually scrolls
         // (frame, shell or inner cap/track), so it is only stale
@@ -2028,6 +2089,7 @@ export function classifyMediaFrames(
       cover: boolean;
       scrollX: boolean;
       quote: boolean;
+      thumbW: number | null;
       watchRatio: boolean;
     }
     const verdicts: FrameVerdict[] = [];
@@ -2089,6 +2151,21 @@ export function classifyMediaFrames(
         classifyPerf.quoteVerdicts++;
         const quote = isQuoteFrame(frame);
         verdicts.push({
+          // Fixed thumb in a row beside text (condensed quote or
+          // summary link card): pin native width whoever owns it,
+          // or the single-frame width rule balloons it (phaseBB).
+          thumbW: (() => {
+            const tw = condensedThumbWidth(frame);
+            if (!tw) return null;
+            if (quote) return tw;
+            const parent = frame.parentElement;
+            if (!parent) return null;
+            const pcs = getComputedStyle(parent);
+            return (pcs.display === 'flex' || pcs.display === 'inline-flex') &&
+              !pcs.flexDirection.startsWith('column')
+              ? tw
+              : null;
+          })(),
           frame,
           isMulti,
           inlineW,
@@ -2140,6 +2217,8 @@ export function classifyMediaFrames(
         toggleClass(frame, SCROLL_X_CLASS, v.scrollX);
         toggleClass(frame, MULTI_CLASS, v.isMulti);
         toggleClass(frame, QUOTE_CLASS, v.quote);
+        if (v.thumbW) setVar(frame, THUMB_W_VAR, `${v.thumbW}px`);
+        else removeVar(frame, THUMB_W_VAR);
       } catch {
         /* best effort per frame */
       }
@@ -2536,6 +2615,7 @@ export function clearMediaFrames(): void {
     el.style.removeProperty(FIT_W_VAR);
     el.style.removeProperty(FIT_H_VAR);
     el.style.removeProperty(QUOTE_BOX_W_VAR);
+    el.style.removeProperty(THUMB_W_VAR);
   }
   // Pending ratio watches: the once listener stays armed, but
   // its dedupe flag must not survive an off->on cycle — if the

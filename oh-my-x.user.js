@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.46
+// @version      0.9.47
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -1537,6 +1537,31 @@ ${handle}`.toLowerCase();
   outline: 2px solid #1d9bf0;
   outline-offset: 2px;
 }
+/* Quote-box shrink (0.9.47): mediaFrames tags a wide-quote
+   card whose media height-capped narrower than the box
+   (double-vertical multi left-aligned, large blank inside the
+   bordered box on the right) with the capped media width,
+   floored for readable quoted text/author. The box shrinks to
+   it, left-aligned like the media; min(100%, ...) keeps a
+   narrower column/popup authoritative. In BASE (not layout)
+   CSS so the popup clone — whose caps are base rules — shrinks
+   even with layout off; timeline tags only land while the
+   layout caps that create the blank are active. */
+.omx-quote-box-capped {
+  /* The var is the whole box (media + card padding/border);
+     pin border-box so a content-box card does not add its
+     chrome on top of the measured target. */
+  box-sizing: border-box !important;
+  width: min(100%, var(--omx-quote-box-w, 100%)) !important;
+  max-width: min(100%, var(--omx-quote-box-w, 100%)) !important;
+  min-width: 0 !important;
+}
+/* Quoted text wraps inside the shrunk box; a long URL/handle
+   must not overflow the border. */
+.omx-quote-box-capped div[dir="auto"],
+.omx-quote-box-capped .text-body {
+  overflow-wrap: anywhere !important;
+}
 /* Popup media caps (live 2026-12-15): clone frames are sized for
    the widened timeline column; at 66.7vw they upscale past natural
    size and fill the first screen. Cap width at natural/680px and
@@ -2690,7 +2715,17 @@ ${handle}`.toLowerCase();
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
     html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
-    html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+    /* :not(.omx-multi-photo): this spacer selector (0,3,3)
+       outranks the full-media multi left-align rule below
+       (0,3,1), so an old-DOM spacer multi frame re-centred and
+       the left blank returned (Claude audit P1, 2026-12-21).
+       Multi frames get the same width formula from the
+       .omx-media-frame/.omx-multi-photo rules; single frames
+       keep margin-inline:auto — a height-capped single photo
+       centring with symmetric blank is the design in both
+       modes (default mode centres scaled singles too); only
+       multi/carousel frames left-align like native media. */
+    html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo) {
       width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       margin-inline: auto !important;
@@ -2714,6 +2749,13 @@ ${handle}`.toLowerCase();
     html[data-omx-full-media="1"] .omx-media-frame.omx-multi-photo,
     html[data-omx-full-media="1"] .omx-media-shell.omx-multi-photo {
       margin-inline: 0 auto !important;
+    }
+    /* …but the popup clone still centres in full-media mode:
+       the left-align rule above (0,3,1) outranks the popup
+       frame margin (0,3,0) for plain multi frames. */
+    html[data-omx-full-media="1"] .omx-tweet-popup .omx-tp-body .omx-media-frame.omx-multi-photo,
+    html[data-omx-full-media="1"] .omx-tweet-popup .omx-tp-body .omx-media-shell.omx-multi-photo {
+      margin-inline: auto !important;
     }
 
     /* Media size: the photo block takes a share of the post column
@@ -2964,19 +3006,38 @@ ${handle}`.toLowerCase();
     /* A fit spacer frame nested in a shell/frame: the nested
        spacer fill rule above outranks the plain fit rule. */
     .omx-media-shell :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
-    .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
-    html[data-omx-full-media="1"] :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+    .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
       width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
       max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
       margin-inline: auto !important;
     }
-    /* …but in full-media mode the timeline fit frame left-aligns
-       like other multi frames (this selector outranks the popup
-       centring rule, so it is scoped to full-media only; the
-       popup gif geometry regression caught the unscoped form). */
+    /* Top-level fit spacer frame in full-media mode: the
+       full-media spacer/frame width rules outrank the plain
+       fit width, so restate it at spacer specificity — but
+       left-aligned like other multi frames. This selector
+       was previously folded into the centring rule above, so
+       a top-level fit carousel stayed centred in full-media
+       (Claude audit P1, 2026-12-21); the left-align patch
+       only covered nested fit frames. Popup fit centring
+       carries more classes and still wins inside the popup. */
+    html[data-omx-full-media="1"] :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
+      max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
+      margin-inline: 0 auto !important;
+    }
+    /* …and in full-media mode the nested timeline fit frame
+       left-aligns like other multi frames (this selector
+       outranks the popup centring rule, so it is scoped to
+       full-media only; the popup gif geometry regression
+       caught the unscoped form). The popup guard below
+       re-centres a nested fit frame inside the clone, which
+       the nested selector would otherwise also match. */
     html[data-omx-full-media="1"] .omx-media-shell :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     html[data-omx-full-media="1"] .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
       margin-inline: 0 auto !important;
+    }
+    html[data-omx-full-media="1"] .omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      margin-inline: auto !important;
     }
     /* The direct parent of the photo no longer sets the width (it used
        to, and that is what cropped the sides); it just fills the frame.
@@ -3542,9 +3603,12 @@ ${handle}`.toLowerCase();
     touch(now = Date.now()) {
       if (this.lockedDir !== 0 && now - this.pagedAt <= 1500) this.lastAt = now;
     }
-    /** Feed one horizontal delta (px); returns page direction or 0. */
-    feed(deltaPx, now = Date.now()) {
+    /** Feed one horizontal delta (px); returns page direction or 0.
+     *  `discrete` marks a deltaMode line/page event (mouse notch). */
+    feed(deltaPx, now = Date.now(), discrete = false) {
       if (!deltaPx) return 0;
+      const gapSinceLast = now - this.lastAt;
+      const isNotch = discrete || Math.abs(deltaPx) >= 80 && Math.abs(deltaPx) <= 200 && gapSinceLast >= 50;
       if (now - this.lastAt > this.gapMs && (this.lockedDir === 0 || now - this.pagedAt > this.minLockMs)) {
         this.acc = 0;
         this.reverseAcc = 0;
@@ -3564,6 +3628,11 @@ ${handle}`.toLowerCase();
           }
         } else {
           this.reverseAcc = 0;
+          if (isNotch) {
+            this.pagedAt = now;
+            this.acc = 0;
+            return this.lockedDir;
+          }
         }
         return 0;
       }
@@ -3582,6 +3651,30 @@ ${handle}`.toLowerCase();
       return 0;
     }
   };
+  function textSignal(text) {
+    let hash = 2166136261;
+    for (let i2 = 0; i2 < text.length; i2++) {
+      hash ^= text.charCodeAt(i2);
+      hash = Math.imul(hash, 16777619);
+    }
+    return `${text.length}:${(hash >>> 0).toString(36)}`;
+  }
+  var SHAPE_CLASS_RE = /^(?:[a-z-]+:)?(?:aspect-.+|overflow.*|w-.+|h-.+|max-w-.+|max-h-.+|min-w-.+|min-h-.+|basis-.+|grow.*|shrink.*|flex.*|grid.*|col-.+|row-.+|order-.+|absolute|relative|fixed|sticky|static|inset-.+|top-.+|left-.+|right-.+|bottom-.+|block|inline.*|hidden|object-.+|snap-.+)$/;
+  function shapeClassChanged(oldValue, newValue) {
+    const before = new Set((oldValue || "").split(/\s+/).filter(Boolean));
+    const after = new Set((newValue || "").split(/\s+/).filter(Boolean));
+    for (const token of before) {
+      if (!after.has(token) && !token.startsWith("omx-") && SHAPE_CLASS_RE.test(token)) {
+        return true;
+      }
+    }
+    for (const token of after) {
+      if (!before.has(token) && !token.startsWith("omx-") && SHAPE_CLASS_RE.test(token)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   // src/core/i18n.ts
   var ZH = {
@@ -4614,16 +4707,48 @@ ${handle}`.toLowerCase();
   function carouselTargets(root2, container) {
     const max = Math.max(0, container.scrollWidth - container.clientWidth);
     const containerLeft = container.getBoundingClientRect().left;
-    const raw = carouselSlidesOf(root2).map((media) => {
+    const slides = carouselSlidesOf(root2).map((media) => {
       let slide = media;
       if (media.getBoundingClientRect().width === 0) {
         slide = media.closest("a") || media.parentElement || media;
       }
-      return container.scrollLeft + slide.getBoundingClientRect().left - containerLeft;
+      let rect = slide.getBoundingClientRect();
+      let snapAlign = "";
+      for (let el = slide; el && el !== container; el = el.parentElement) {
+        try {
+          const value = (getComputedStyle(el).scrollSnapAlign || "").trim();
+          const inline = value.split(/\s+/).pop() || "";
+          if (inline && inline !== "none") {
+            const wrapperRect = el.getBoundingClientRect();
+            if (wrapperRect.width > 0 && wrapperRect.width <= container.clientWidth * 1.5) {
+              rect = wrapperRect;
+            }
+            snapAlign = inline;
+            break;
+          }
+        } catch {
+          break;
+        }
+      }
+      return {
+        left: container.scrollLeft + rect.left - containerLeft,
+        width: rect.width,
+        snapAlign
+      };
     });
-    if (raw.length === 0) return [];
-    const base = Math.min(...raw);
-    return raw.map((x2) => Math.max(0, Math.min(max, x2 - base)));
+    if (slides.length === 0) return [];
+    const base = Math.min(...slides.map((s) => s.left));
+    return slides.map((s) => {
+      let target;
+      if (/\bcenter\b/.test(s.snapAlign)) {
+        target = s.left - (container.clientWidth - s.width) / 2;
+      } else if (/\bend\b/.test(s.snapAlign)) {
+        target = s.left - container.clientWidth + s.width + base;
+      } else {
+        target = s.left - base;
+      }
+      return Math.max(0, Math.min(max, target));
+    });
   }
   function applyCarouselScroll(container, next) {
     container.dataset.omxCarouselTarget = String(Math.round(next));
@@ -8919,6 +9044,8 @@ ${handle}`.toLowerCase();
   var FIT_CLASS = "omx-fit-frame";
   var ARROW_HIDDEN_CLASS = "omx-arrow-hidden";
   var QUOTE_CLASS = "omx-quote-frame";
+  var QUOTE_BOX_CLASS = "omx-quote-box-capped";
+  var QUOTE_BOX_W_VAR = "--omx-quote-box-w";
   var FIT_W_VAR = "--omx-frame-fit-w";
   var FIT_H_VAR = "--omx-frame-fit-h";
   var PLAYER_SELECTOR = '[data-testid="videoComponent"], [data-testid="videoPlayer"], [data-testid="tweetPhoto"], [data-testid="placementTracking"]';
@@ -9621,6 +9748,43 @@ ${handle}`.toLowerCase();
     if (cardW <= 0 || parentW <= 0) return true;
     return parentW < cardW * 0.45;
   }
+  function quoteCardOf(frame) {
+    const article = frame.closest(ARTICLE_SELECTOR);
+    if (!article) return null;
+    let root2 = article;
+    let scope = mediaScopeOf(article, frame);
+    if (scope === article) {
+      const outer = article.parentElement?.closest(ARTICLE_SELECTOR);
+      if (!outer || !tweetIdOf(outer)) return null;
+      const inQuotedRegion = quotedRegionsOf(outer).some(
+        (region) => region === frame || region.contains(frame)
+      );
+      if (!inQuotedRegion) return null;
+      root2 = outer;
+      scope = mediaScopeOf(outer, frame);
+      if (scope === outer) return null;
+    }
+    for (let card = frame.closest('[role="link"]'); card && root2.contains(card); card = card.parentElement?.closest('[role="link"]') ?? null) {
+      if (card === scope) break;
+      if (card.contains(scope) && isQuoteCard(root2, card)) {
+        scope = card;
+        break;
+      }
+    }
+    if (scope === root2 || scope === frame) return null;
+    return scope;
+  }
+  function quoteBoxFloor(card) {
+    let textLen = 0;
+    for (const el of card.querySelectorAll(POST_TEXT_SELECTOR)) {
+      textLen += (el.textContent || "").trim().length;
+    }
+    const byText = textLen <= 40 ? 280 : textLen <= 140 ? 400 : textLen <= 280 ? 480 : 560;
+    const hasAuthor = !!card.querySelector(
+      '[data-testid="User-Name"], img[src*="profile_images/"]'
+    );
+    return Math.max(byText, hasAuthor ? 320 : 280);
+  }
   var articleRecords = /* @__PURE__ */ new WeakMap();
   var elementIds = /* @__PURE__ */ new WeakMap();
   var nextElementId = 1;
@@ -9636,12 +9800,12 @@ ${handle}`.toLowerCase();
   function stripSignatureStyle(style) {
     return relevantStyle(style, SIGNATURE_STYLE_PROPS);
   }
-  var TAGGED_SELECTOR = `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}, .${RATIO_CLASS}, .${COVER_CLASS}, .${POSTER_CLASS}, .${FIT_CLASS}, .${QUOTE_CLASS}, .${ARROW_HIDDEN_CLASS}`;
+  var TAGGED_SELECTOR = `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}, .${RATIO_CLASS}, .${COVER_CLASS}, .${POSTER_CLASS}, .${FIT_CLASS}, .${QUOTE_CLASS}, .${QUOTE_BOX_CLASS}, .${ARROW_HIDDEN_CLASS}`;
   function omxTokensOf(el) {
     return Array.from(el.classList).filter((c) => c.startsWith("omx-")).sort().join(" ");
   }
   function omxVarsOf(el) {
-    return [RATIO_VAR, FIT_W_VAR, FIT_H_VAR, "--omx-frame-w"].map((name) => el.style.getPropertyValue(name)).join("|");
+    return [RATIO_VAR, FIT_W_VAR, FIT_H_VAR, "--omx-frame-w", QUOTE_BOX_W_VAR].map((name) => el.style.getPropertyValue(name)).join("|");
   }
   function structureCount(article) {
     let count = article.querySelectorAll("*").length;
@@ -9656,8 +9820,9 @@ ${handle}`.toLowerCase();
   function articleSignature(article, env) {
     const parts = [env];
     try {
+      const postTexts = article.querySelectorAll(POST_TEXT_SELECTOR);
       parts.push(
-        // Structure count, not text length: live counts / video
+        // Structure count, not raw text length: live counts / video
         // time text churn length without changing any verdict,
         // while a late card title / overlay arriving changes the
         // element count. No geometry reads here: clientWidth/
@@ -9666,18 +9831,42 @@ ${handle}`.toLowerCase();
         // column changes arrive via resize/settings (forced full
         // pass) or the environment part of the signature.
         `n${structureCount(article)}`,
-        `pt${article.querySelectorAll(POST_TEXT_SELECTOR).length}`,
+        `pt${postTexts.length}`,
         `tm${article.querySelectorAll('a[href*="/status/"] time').length}`,
         `eg${article.querySelectorAll(".x-engagement-button").length}`,
         `tp${article.querySelectorAll(PHOTO_SELECTOR).length}`
       );
+      for (const text of postTexts) {
+        parts.push(`tx${textSignal(text.textContent || "")}`);
+      }
+      if (postTexts.length >= 2) {
+        let hasTranslation = false;
+        let hasCommunityNote = false;
+        for (const el of article.querySelectorAll("span, div, button, a")) {
+          if (el.children.length !== 0) continue;
+          const leaf = (el.textContent || "").trim();
+          if (!leaf) continue;
+          if (!hasTranslation && TRANSLATION_CHROME_RE.test(leaf)) hasTranslation = true;
+          if (!hasCommunityNote && COMMUNITY_NOTE_RE.test(leaf)) hasCommunityNote = true;
+          if (hasTranslation && hasCommunityNote) break;
+        }
+        parts.push(`ch${hasTranslation ? "t" : ""}${hasCommunityNote ? "c" : ""}`);
+      }
       for (const link of article.querySelectorAll(
         'a[href*="/status/"]'
       )) {
         parts.push(`s${link.getAttribute("href") || ""}`);
       }
       for (const card of article.querySelectorAll('[role="link"]')) {
-        parts.push(`q${elementId(card)}:${relevantClasses(card)}`);
+        let residual = "";
+        if (!card.querySelector(POST_TEXT_SELECTOR)) {
+          let text = card.textContent || "";
+          for (const time of card.querySelectorAll("time")) {
+            text = text.replace(time.textContent || "", " ");
+          }
+          residual = /[^\s·•|/\\\-–—\d:]/u.test(text) ? "r" : "";
+        }
+        parts.push(`q${elementId(card)}:${relevantClasses(card)}:${residual}`);
       }
       for (const btn of article.querySelectorAll(
         'button, [role="button"], [role="tab"], [role="radio"]'
@@ -10069,6 +10258,163 @@ ${handle}`.toLowerCase();
         } catch {
         }
       }
+      try {
+        const layoutOn = !!document.getElementById("omx-layout-style");
+        const rootEl = document.documentElement;
+        const fullMedia = rootEl.getAttribute("data-omx-full-media") === "1";
+        let imageScale = 0.5;
+        try {
+          const parsed = parseFloat(
+            getComputedStyle(rootEl).getPropertyValue("--omx-image-scale")
+          );
+          if (parsed > 0) imageScale = parsed;
+        } catch {
+        }
+        let capPx = (globalThis.innerHeight || 0) / 2;
+        try {
+          const raw = getComputedStyle(rootEl).getPropertyValue("--omx-image-max-height").trim();
+          const parsed = parseFloat(raw);
+          if (parsed > 0) {
+            capPx = raw.endsWith("vh") ? parsed / 100 * (globalThis.innerHeight || 0) : parsed;
+          }
+        } catch {
+        }
+        const groups = /* @__PURE__ */ new Map();
+        for (const v of verdicts) {
+          try {
+            if (v.quote || v.cover) continue;
+            if (verdicts.some((o) => o !== v && o.frame.contains(v.frame))) {
+              continue;
+            }
+            const inPopup = !!v.frame.closest(".omx-tweet-popup");
+            if (!inPopup && !layoutOn) continue;
+            if (!v.isMulti && !inPopup && !v.inlineW && !fullMedia && imageScale < 0.999) {
+              continue;
+            }
+            const card = quoteCardOf(v.frame);
+            if (!card) continue;
+            if (card.querySelector(
+              '[role="radio"], [data-testid="card.wrapper"]'
+            )) {
+              continue;
+            }
+            if (card.classList.contains(FRAME_CLASS) || card.classList.contains(SHELL_CLASS)) {
+              continue;
+            }
+            const fr = v.frame.getBoundingClientRect();
+            const cr = card.getBoundingClientRect();
+            if (fr.width < 120 || cr.width < 320) continue;
+            let besideText = false;
+            for (const t2 of card.querySelectorAll(POST_TEXT_SELECTOR)) {
+              const tr = t2.getBoundingClientRect();
+              if (tr.width > 40 && fr.top < tr.bottom - 8 && fr.left > tr.left + 40 && tr.right <= fr.left + 8) {
+                besideText = true;
+                break;
+              }
+            }
+            if (besideText) continue;
+            let formulaW = 0;
+            if (inPopup) {
+              formulaW = Math.min(
+                (globalThis.innerWidth || 0) * 0.64,
+                680,
+                (globalThis.innerHeight || 0) * 0.52 * (v.ratio || 999)
+              );
+              if (!v.isMulti) {
+                const natural = parseFloat(
+                  v.frame.style.getPropertyValue("--omx-natural-w")
+                );
+                if (natural > 0) formulaW = Math.min(formulaW, natural);
+              }
+            }
+            const formulaCapW = !inPopup && v.ratio && !v.inlineW && !v.frame.classList.contains(FIT_CLASS) ? capPx * v.ratio : 0;
+            const group = groups.get(card);
+            if (group) {
+              group.frameW = Math.max(group.frameW, fr.width, formulaW);
+              group.formulaCapW = Math.max(group.formulaCapW, formulaCapW);
+              group.frameRight = Math.max(group.frameRight, fr.right);
+              group.frameTop = Math.min(group.frameTop, fr.top);
+              group.frameLeft = Math.min(group.frameLeft, fr.left);
+            } else {
+              groups.set(card, {
+                frameW: Math.max(fr.width, formulaW),
+                formulaCapW,
+                frameRight: fr.right,
+                frameTop: fr.top,
+                frameLeft: fr.left
+              });
+            }
+          } catch {
+          }
+        }
+        const desired = /* @__PURE__ */ new Set();
+        for (const [card, group] of groups) {
+          try {
+            const parent = card.parentElement;
+            if (!parent) continue;
+            const pcs = getComputedStyle(parent);
+            if ((pcs.display === "flex" || pcs.display === "inline-flex") && !pcs.flexDirection.startsWith("column")) {
+              continue;
+            }
+            const pr = parent.getBoundingClientRect();
+            const available = pr.width - (parseFloat(pcs.paddingLeft) || 0) - (parseFloat(pcs.paddingRight) || 0);
+            const cs = getComputedStyle(card);
+            const chromeX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+            const cr = card.getBoundingClientRect();
+            const contentRight = cr.right - (parseFloat(cs.paddingRight) || 0) - (parseFloat(cs.borderRightWidth) || 0);
+            const effectiveFrameW = Math.max(
+              group.frameW,
+              Math.min(group.formulaCapW, Math.max(0, available - chromeX))
+            );
+            const target = Math.ceil(
+              Math.max(effectiveFrameW, quoteBoxFloor(card)) + chromeX
+            );
+            const blankRight = contentRight - group.frameRight;
+            const tagged2 = card.classList.contains(QUOTE_BOX_CLASS);
+            const fitsAvailable = target < available - 24 || tagged2 && available <= cr.width + 24;
+            if (fitsAvailable && (blankRight > 56 || tagged2)) {
+              setVar(card, QUOTE_BOX_W_VAR, `${target}px`);
+              addClass(card, QUOTE_BOX_CLASS);
+              desired.add(card);
+            }
+          } catch {
+          }
+        }
+        const cleanup = /* @__PURE__ */ new Set();
+        if (onlyArticles) {
+          for (const article of activeArticles) {
+            for (const el of article.querySelectorAll(
+              `.${QUOTE_BOX_CLASS}`
+            )) {
+              cleanup.add(el);
+            }
+            for (let el = article.parentElement; el && !el.classList.contains("omx-tp-body"); el = el.parentElement) {
+              if (el.classList.contains(QUOTE_BOX_CLASS)) cleanup.add(el);
+            }
+          }
+        } else {
+          for (const el of document.querySelectorAll(
+            `.${QUOTE_BOX_CLASS}`
+          )) {
+            cleanup.add(el);
+          }
+        }
+        for (const card of cleanup) {
+          try {
+            if (desired.has(card)) continue;
+            const frameOutsideBatch = Array.from(
+              card.querySelectorAll(`.${FRAME_CLASS}`)
+            ).some(
+              (f) => !verdicts.some((v) => v.frame === f) && !activeArticles.some((a) => a.contains(f))
+            );
+            if (frameOutsideBatch && onlyArticles) continue;
+            removeClass(card, QUOTE_BOX_CLASS);
+            removeVar(card, QUOTE_BOX_W_VAR);
+          } catch {
+          }
+        }
+      } catch {
+      }
       for (const article of activeArticles) {
         if (article.isConnected) recordArticle(article, env);
       }
@@ -10079,14 +10425,18 @@ ${handle}`.toLowerCase();
     }
   }
   function clearMediaFrames() {
-    const taggedSelector = `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}, .${RATIO_CLASS}, .${COVER_CLASS}, .${POSTER_CLASS}, .${FIT_CLASS}, .${ARROW_HIDDEN_CLASS}, .${QUOTE_CLASS}`;
+    const taggedSelector = `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}, .${RATIO_CLASS}, .${COVER_CLASS}, .${POSTER_CLASS}, .${FIT_CLASS}, .${ARROW_HIDDEN_CLASS}, .${QUOTE_CLASS}, .${QUOTE_BOX_CLASS}`;
     for (const el of document.querySelectorAll(taggedSelector)) {
-      el.classList.remove(FRAME_CLASS, CAP_CLASS, SHELL_CLASS, MULTI_CLASS, INLINE_CLASS, SCROLL_X_CLASS, RATIO_CLASS, COVER_CLASS, POSTER_CLASS, FIT_CLASS, ARROW_HIDDEN_CLASS, QUOTE_CLASS);
+      el.classList.remove(FRAME_CLASS, CAP_CLASS, SHELL_CLASS, MULTI_CLASS, INLINE_CLASS, SCROLL_X_CLASS, RATIO_CLASS, COVER_CLASS, POSTER_CLASS, FIT_CLASS, ARROW_HIDDEN_CLASS, QUOTE_CLASS, QUOTE_BOX_CLASS);
       el.style.removeProperty("--omx-frame-w");
       el.style.removeProperty(RATIO_VAR);
       el.style.removeProperty(LEGACY_RATIO_VAR);
       el.style.removeProperty(FIT_W_VAR);
       el.style.removeProperty(FIT_H_VAR);
+      el.style.removeProperty(QUOTE_BOX_W_VAR);
+    }
+    for (const el of document.querySelectorAll("[data-omx-ratio-watch]")) {
+      delete el.dataset.omxRatioWatch;
     }
   }
 
@@ -10168,6 +10518,14 @@ ${handle}`.toLowerCase();
         const target = m.target;
         if (m.type === "attributes") {
           if (!(target instanceof Element)) continue;
+          if (m.attributeName === "class") {
+            if (!shapeClassChanged(m.oldValue, target.getAttribute("class"))) continue;
+            const tag2 = target.tagName;
+            if (tag2 !== "IMG" && tag2 !== "VIDEO" && !target.querySelector("img, video")) continue;
+            const article2 = target.closest?.(ARTICLE_SELECTOR);
+            if (article2) dirty.add(article2);
+            continue;
+          }
           if (m.attributeName === "style" && m.oldValue !== null) {
             const declarations = (v) => {
               const map = /* @__PURE__ */ new Map();
@@ -10232,7 +10590,7 @@ ${handle}`.toLowerCase();
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ["style", "src"],
+          attributeFilter: ["style", "src", "class"],
           attributeOldValue: true
         });
         observing2 = true;
@@ -16014,6 +16372,10 @@ ${handle}`.toLowerCase();
     clone.querySelectorAll(".omx-arrow-hidden").forEach((el) => {
       el.classList.remove("omx-arrow-hidden");
     });
+    clone.querySelectorAll(".omx-quote-box-capped").forEach((el) => {
+      el.classList.remove("omx-quote-box-capped");
+      el.style.removeProperty("--omx-quote-box-w");
+    });
     syncCloneMediaAncestors(clone);
     clone.querySelectorAll("img").forEach((img) => {
       if (!/pbs\.twimg\.com\/(media|card_img|amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(img.src)) return;
@@ -18158,7 +18520,7 @@ ${handle}`.toLowerCase();
           lightboxWheelPager.touch();
         }
         if (urls.length > 1 && dx !== 0 && (event.shiftKey || Math.abs(dx) > Math.abs(dy) * 1.25)) {
-          const dir = lightboxWheelPager.feed(dx);
+          const dir = lightboxWheelPager.feed(dx, Date.now(), event.deltaMode !== 0);
           if (dir !== 0) step(dir);
           return;
         }
@@ -18369,6 +18731,8 @@ ${handle}`.toLowerCase();
       }
       return pager;
     };
+    let lastCarouselPageAt = 0;
+    let lastCarouselContainer = null;
     document.addEventListener(
       "wheel",
       (event) => {
@@ -18379,28 +18743,39 @@ ${handle}`.toLowerCase();
         const dy = normalizeWheelDelta(event.deltaY, event.deltaMode);
         if (!dx) return;
         const horizontal = event.shiftKey || Math.abs(dx) > Math.abs(dy) * 1.25;
+        if (!horizontal) {
+          nativeViewerPager.touch();
+          if (Date.now() - lastCarouselPageAt > 2e3) return;
+          const tailTarget = event.target;
+          if (!(tailTarget instanceof Element)) return;
+          if (lastCarouselContainer?.contains(tailTarget)) {
+            pagerFor(lastCarouselContainer).touch();
+          }
+          return;
+        }
         const target = event.target;
         if (!(target instanceof Element)) return;
         if (target.closest(".omx-lightbox")) return;
         const nativeList = target.closest('[role="dialog"] [role="list"]');
         if (nativeList && /\/(photo|video)\/\d+/.test(location.pathname) && nativeList.querySelectorAll(':scope > [role="listitem"]').length >= 2 && nativeList.querySelector('img[src*="pbs.twimg.com/media/"], video')) {
-          const pager2 = nativeViewerPager;
-          if (!horizontal) {
-            pager2.touch();
-            return;
-          }
           event.preventDefault();
           event.stopPropagation();
-          const dir2 = pager2.feed(dx);
+          const dir2 = nativeViewerPager.feed(dx, Date.now(), event.deltaMode !== 0);
           if (dir2 !== 0) {
-            document.dispatchEvent(
-              new KeyboardEvent("keydown", {
-                key: dir2 > 0 ? "ArrowRight" : "ArrowLeft",
-                code: dir2 > 0 ? "ArrowRight" : "ArrowLeft",
-                bubbles: true,
-                cancelable: true
-              })
-            );
+            const dialog = nativeList.closest('[role="dialog"]');
+            const active = document.activeElement;
+            const activeUsable = active instanceof Element && dialog?.contains(active) && !active.closest('input, textarea, [contenteditable="true"]');
+            const dispatchTarget = activeUsable ? active : dialog ?? nativeList;
+            const keyEvent = new KeyboardEvent("keydown", {
+              key: dir2 > 0 ? "ArrowRight" : "ArrowLeft",
+              code: dir2 > 0 ? "ArrowRight" : "ArrowLeft",
+              bubbles: true,
+              cancelable: true
+            });
+            const keyCode = dir2 > 0 ? 39 : 37;
+            Object.defineProperty(keyEvent, "keyCode", { value: keyCode });
+            Object.defineProperty(keyEvent, "which", { value: keyCode });
+            dispatchTarget.dispatchEvent(keyEvent);
           }
           return;
         }
@@ -18411,15 +18786,13 @@ ${handle}`.toLowerCase();
         if (!container || !container.contains(target)) return;
         const max = container.scrollWidth - container.clientWidth;
         if (max <= 4) return;
-        if (!horizontal) {
-          pagerFor(container).touch();
-          return;
-        }
         event.preventDefault();
         event.stopPropagation();
         const pager = pagerFor(container);
-        const dir = pager.feed(dx);
+        const dir = pager.feed(dx, Date.now(), event.deltaMode !== 0);
         if (dir === 0) return;
+        lastCarouselPageAt = Date.now();
+        lastCarouselContainer = container;
         if (dir > 0 && container.scrollLeft >= max - 4) return;
         if (dir < 0 && container.scrollLeft <= 4) return;
         scrollCarousel(scope, dir);

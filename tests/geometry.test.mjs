@@ -45,6 +45,7 @@ const fixture = `<!doctype html><html><head><meta charset="utf-8"><style>
   .flex { display: flex; } .flex-col { flex-direction: column; }
   .relative { position: relative; } .absolute { position: absolute; }
   .inset-0 { inset: 0; } .w-full { width: 100%; } .h-full { height: 100%; }
+  .h-0 { height: 0; }
   .overflow-hidden { overflow: hidden; }
   .aspect-video { aspect-ratio: 16 / 9; }
   img { display: block; }
@@ -124,6 +125,32 @@ ${post(307, `<div style="display:flex;flex-direction:column">
     </div>
   </div>
 </div>`)}
+${post(309, `<div class="flex flex-col">
+  <div class="selfspacer-frame relative h-0" style="padding-bottom: 124.446%">
+    <div class="absolute inset-0 overflow-hidden">
+      <div class="flex h-full" style="overflow-x:auto">
+        ${[1, 2, 3].map((n) => `<div class="relative overflow-hidden" style="flex:0 0 auto;height:100%;aspect-ratio:0.46">
+          <a class="block h-full w-full" href="/alice/status/309/photo/${n}" style="display:block">
+            <img class="selfspacer-img h-full w-full" alt=""
+              src="https://pbs.twimg.com/media/selfspacer${n}.jpg"></a>
+        </div>`).join('')}
+      </div>
+    </div>
+  </div>
+</div>`)}
+${post(310, `<div class="flex flex-col">
+  <div class="calcspacer-frame relative h-0" style="padding-bottom: calc(77.4698% - 3.099px)">
+    <div class="absolute inset-0 overflow-hidden">
+      <div class="flex h-full" style="overflow-x:auto">
+        ${[1, 2, 3].map((n) => `<div class="relative overflow-hidden" style="flex:0 0 auto;height:100%;aspect-ratio:0.77">
+          <a class="block h-full w-full" href="/alice/status/310/photo/${n}" style="display:block">
+            <img class="calcspacer-img h-full w-full" alt=""
+              src="https://pbs.twimg.com/media/calcspacer${n}.jpg"></a>
+        </div>`).join('')}
+      </div>
+    </div>
+  </div>
+</div>`)}
 <ul style="margin:0;padding:0">
 <li class="tall-cell" style="list-style:none;height:1100px">
   <div role="article" style="height:100%"><article role="none" style="display:flex;gap:12px;height:100%">
@@ -199,6 +226,14 @@ ${post(307, `<div style="display:flex;flex-direction:column">
       shortArticleFrames: document.querySelectorAll('.short-article-card .omx-media-frame').length,
       mainRight: Math.round(document.querySelector('main').getBoundingClientRect().right),
       portraitFrame: frameOf('.portrait-img'), portraitImg: box('.portrait-img'),
+      selfSpacerFrame: frameOf('.selfspacer-img'), selfSpacerImg: box('.selfspacer-img'),
+      selfSpacerBelow: Math.round(
+        document.querySelector('.selfspacer-frame').getBoundingClientRect().bottom -
+        document.querySelector('.selfspacer-img').getBoundingClientRect().bottom),
+      calcSpacerFrame: frameOf('.calcspacer-img'), calcSpacerImg: box('.calcspacer-img'),
+      calcSpacerBelow: Math.round(
+        document.querySelector('.calcspacer-frame').getBoundingClientRect().bottom -
+        document.querySelector('.calcspacer-img').getBoundingClientRect().bottom),
       tallCellH: Math.round(document.querySelector('.tall-cell').getBoundingClientRect().height),
       tallGap: Math.round(document.querySelector('.tall-bar').getBoundingClientRect().top -
         document.querySelector('.tall-text').getBoundingClientRect().bottom),
@@ -288,6 +323,37 @@ test('media geometry: frames render at scaled width, shells height-capped', asyn
   // content (live 2026-12-13: huge blank + thread connector).
   assert.ok(r.tallGap < 40, `tall cell gap < 40, got ${r.tallGap}`);
   assert.ok(r.tallCellH < 300, `tall cell collapses, got ${r.tallCellH}`);
+
+  // New-DOM self-spacer multi frame (phaseAW below-image blank):
+  // frame is relative h-0 + inline padding-bottom %, whose %
+  // resolves against the 941px column, not the capped frame
+  // width, and max-height caps only the h-0 content box. Before
+  // the fix: width synced to cap*ratio (402px) but height stayed
+  // 124.446% of the column (1171px) around cap-height images.
+  // One-way geometry now: spacer neutralised, height from
+  // aspect-ratio, so frame height == cap and no blank below.
+  assert.ok(r.selfSpacerFrame.cls.includes('omx-ratio-frame'),
+    `self-spacer frame ratio-tagged, got ${r.selfSpacerFrame.cls}`);
+  assert.ok(Math.abs(r.selfSpacerFrame.w - cap * (100 / 124.446)) <= 4,
+    `self-spacer frame width ~cap*ratio, got ${r.selfSpacerFrame.w}`);
+  assert.ok(Math.abs(r.selfSpacerFrame.h - cap) <= 3,
+    `self-spacer frame height ~cap ${cap}, got ${r.selfSpacerFrame.h}`);
+  assert.ok(r.selfSpacerBelow <= 2,
+    `self-spacer belowBlank <= 2, got ${r.selfSpacerBelow}`);
+  assert.ok(r.selfSpacerImg.h >= cap - 4,
+    `self-spacer img fills frame height, got ${r.selfSpacerImg.h}`);
+
+  // Calc-form spacer (padding-bottom: calc(77.4698% - 3.099px)):
+  // previously unparsed, so no ratio verdict and the frame kept
+  // full column width x 726px around capped images.
+  assert.ok(r.calcSpacerFrame.cls.includes('omx-ratio-frame'),
+    `calc-spacer frame ratio-tagged, got ${r.calcSpacerFrame.cls}`);
+  assert.ok(Math.abs(r.calcSpacerFrame.w - cap * (100 / 77.4698)) <= 4,
+    `calc-spacer frame width ~cap*ratio, got ${r.calcSpacerFrame.w}`);
+  assert.ok(Math.abs(r.calcSpacerFrame.h - cap) <= 3,
+    `calc-spacer frame height ~cap ${cap}, got ${r.calcSpacerFrame.h}`);
+  assert.ok(r.calcSpacerBelow <= 2,
+    `calc-spacer belowBlank <= 2, got ${r.calcSpacerBelow}`);
 });
 
 // Layout-variant geometry: grid shell variants must fill the
@@ -708,7 +774,13 @@ ${post(418, 'timeOnly', `<div role="link" class="time-card">
     };
     // Popup clone: portrait frame must shrink to 52vh * ratio
     // instead of the fixed 680x52vh letterbox box; GIF poster
-    // gets contain/max-height like the video.
+    // gets contain/max-height like the video. Disable the rise
+    // animation first: under virtual time the 600ms measure can
+    // land mid-animation, and getBoundingClientRect then reports
+    // the scale(.92) start size (626px for a 680px frame).
+    const noAnim = document.createElement('style');
+    noAnim.textContent = '.omx-tweet-popup .omx-tp-modal{animation:none!important}';
+    document.head.appendChild(noAnim);
     document.querySelector('[data-case="port"] .text-body').click();
     setTimeout(() => {
       const popup = document.querySelector('.omx-tweet-popup');
@@ -765,7 +837,7 @@ test('video geometry: aspect-synced frames, no letterbox, wide column short view
     await writeFile(join(dir, 'f.html'), videoFixture(layout));
     const { stdout } = await run(chrome, [
       '--headless=new', '--disable-gpu', '--no-sandbox',
-      '--window-size=1900,854', '--virtual-time-budget=3000',
+      '--window-size=1900,854', '--virtual-time-budget=9000',
       '--dump-dom', `file://${join(dir, 'f.html')}`,
     ], { timeout: 60000 });
     const m = stdout.match(/<div id="result">(\{.*?\})<\/div>/s);
@@ -1124,6 +1196,11 @@ ${post(508, 'tall2', `<div class="flex flex-col">
     out.overScrollLeft = overScroller.scrollLeft;
     overScroller.scrollLeft = 0;
     // Popup clone of the fit post: re-verdict at popup geometry.
+    // Rise animation off (see video fixture): rects must not be
+    // read at the scale(.92) start size under virtual time.
+    const noAnim = document.createElement('style');
+    noAnim.textContent = '.omx-tweet-popup .omx-tp-modal{animation:none!important}';
+    document.head.appendChild(noAnim);
     document.querySelector('[data-case="fit"] .text-body').click();
     await wait(1000);
     let popup = document.querySelector('.omx-tweet-popup');
@@ -1148,6 +1225,16 @@ ${post(508, 'tall2', `<div class="flex flex-col">
     await wait(800);
     out.fitWide = measure('fit');
     out.spacerFitLate = measure('spacerFit');
+    // Full-width-media mode: multi frames must stay left-aligned
+    // (html[attr] rule outranked .omx-multi-photo margin and
+    // re-centred them — /i/history left blank, 2026-12-20).
+    document.documentElement.dataset.omxFullMedia = '1';
+    await wait(400);
+    out.fullMedia = {
+      tall2: box(document.querySelector('.tall2-nav')),
+      fit: measure('fit').frame,
+      grid: box(document.querySelector('.grid-frame')),
+    };
     document.getElementById('result').textContent = JSON.stringify(out);
   })();
 </script>
@@ -1274,6 +1361,13 @@ test('carousel fit geometry: shrink-to-content, dead arrows, grid/overflow uncha
   // real paging. Here: extent still overflows the 680px frame.)
   assert.ok(r.popupOver.slide.w * 3 > r.popupOver.frame.w,
     `popup overflow extent overflows frame, slide ${r.popupOver.slide.w} frame ${r.popupOver.frame.w}`);
+
+  assert.ok(Math.abs(r.fullMedia.tall2.x) <= 3,
+    `full-media tall2 left-aligned, got x=${r.fullMedia.tall2.x}`);
+  assert.ok(Math.abs(r.fullMedia.fit.x) <= 3,
+    `full-media fit left-aligned, got x=${r.fullMedia.fit.x}`);
+  assert.ok(Math.abs(r.fullMedia.grid.x) <= 3,
+    `full-media grid left-aligned, got x=${r.fullMedia.grid.x}`);
 
   // Resize: narrower than the extent caps the fit frame at the
   // column and restores arrows (the measured fit is kept, not

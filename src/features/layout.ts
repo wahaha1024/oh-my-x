@@ -87,7 +87,7 @@ export function startLayout(): void {
     // re-tags frames that arrive later (infinite scroll). Runs
     // even when the layout toggle is off, because the photo rules
     // are not gated by it — but never when the master switch is.
-    classifyMediaFrames();
+    classifyMediaFrames(undefined, { force: true });
   }
 
   // X re-renders the shell on navigation; keep the marker on the
@@ -97,19 +97,22 @@ export function startLayout(): void {
   // paid a full-document media classification.
   const dirty = new Set<HTMLElement>();
   let shellDirty = true;
-  // Classify in the next animation frame, not after a 400ms
-  // throttle: MutationObserver callbacks run as microtasks and
-  // rAF runs before paint, so a post entering the viewport is
-  // tagged at its scaled size in the first painted frame.
-  // The old throttle painted native full-size media first and
-  // shrank it ~0.5s later — every video/photo flashed on entry
+  // Classify in a microtask, not after a 400ms throttle and not
+  // deferred to rAF: MutationObserver callbacks already run as
+  // microtasks before paint, so flushing in the same checkpoint
+  // tags a post entering the viewport at its scaled size in the
+  // first painted frame and removes the rAF-vs-scroll race where
+  // native full-size media painted first and shrank a frame later
   // (phaseAG2: 872x491 -> 435x203 after 494ms; user: 视频一闪
-  // 一闪). Coalescing per frame still bounds the work.
+  // 一闪; scroll drift). Batches queued in one task coalesce into
+  // one flush; unchanged articles are signature-skipped inside
+  // classifyMediaFrames, so a flush per mutation task stays cheap
+  // during scroll churn.
   let refreshQueued = false;
   const refresh = (): void => {
     if (refreshQueued) return;
     refreshQueued = true;
-    requestAnimationFrame(() => {
+    queueMicrotask(() => {
       refreshQueued = false;
       if (!getSettings().enabled) { dirty.clear(); shellDirty = false; return; }
       if (
@@ -145,9 +148,41 @@ export function startLayout(): void {
         // reclassify loop alive. Ignore style mutations whose
         // non-omx declarations are unchanged.
         if (m.attributeName === 'style' && m.oldValue !== null) {
-          const strip = (v: string): string =>
-            v.replace(/--omx-[a-z0-9-]+\s*:[^;]*;?/gi, '').replace(/\s+/g, ' ').trim();
-          if (strip(m.oldValue) === strip(target.getAttribute('style') || '')) continue;
+          // Only classification-relevant declaration changes queue
+          // work. Virtual-list cells move via transform on every
+          // scroll frame, player chrome animates opacity/
+          // background, and our own writes touch only --omx-*
+          // vars: none of those change frame classification, but
+          // queueing the article paid a classify per frame (scroll
+          // jank / sections drifting in steps). Relevant: sizing,
+          // spacing, aspect, overflow, positioning, display/flex.
+          // (Not childList-only: a recycled shell changing only
+          // its spacer padding-bottom / inline px size / aspect
+          // must still reclassify — no childList/src mutation
+          // accompanies it.)
+          const declarations = (v: string): Map<string, string> => {
+            const map = new Map<string, string>();
+            for (const part of v.split(';')) {
+              const colon = part.indexOf(':');
+              if (colon <= 0) continue;
+              const prop = part.slice(0, colon).trim().toLowerCase();
+              if (prop.startsWith('--omx-')) continue;
+              map.set(prop, part.slice(colon + 1).trim());
+            }
+            return map;
+          };
+          const before = declarations(m.oldValue);
+          const after = declarations(target.getAttribute('style') || '');
+          const relevant =
+            /^(?:width|height|min-width|max-width|min-height|max-height|padding|padding-.+|margin|margin-.+|aspect-ratio|overflow|overflow-.+|position|display|flex|flex-.+|top|left|right|bottom|inset|inset-.+|align-self|justify-self|order)$/;
+          let changed = false;
+          for (const prop of new Set([...before.keys(), ...after.keys()])) {
+            if (relevant.test(prop) && before.get(prop) !== after.get(prop)) {
+              changed = true;
+              break;
+            }
+          }
+          if (!changed) continue;
         }
         const tag = target.tagName;
         const isMediaEl = tag === 'IMG' || tag === 'VIDEO' || tag === 'SOURCE';
@@ -228,7 +263,7 @@ export function startLayout(): void {
     if (fitRefreshTimer) clearTimeout(fitRefreshTimer);
     fitRefreshTimer = setTimeout(() => {
       fitRefreshTimer = null;
-      if (getSettings().enabled) classifyMediaFrames();
+      if (getSettings().enabled) classifyMediaFrames(undefined, { force: true });
     }, 300);
   };
   window.addEventListener('resize', scheduleFitRefresh);
@@ -237,7 +272,12 @@ export function startLayout(): void {
   let prevMediaSize = '';
   const mediaSizeKey = (): string => {
     const l = getSettings().layout;
-    return `${l.enabled}|${l.imageScale}|${l.imageMaxHeight}|${l.fullWidthMedia}|${l.centerPct}|${l.fullWidth}|${l.hideLeft}|${l.hideSidebar}`;
+    // Every field that can move the media column width: centerFill
+    // and rightGap change it without touching the percentages, and
+    // the signature skip would otherwise keep stale fit widths
+    // until the next resize (integrated audit 2026-12-20).
+    const r = getSettings().reading;
+    return `${l.enabled}|${l.imageScale}|${l.imageMaxHeight}|${l.fullWidthMedia}|${l.centerPct}|${l.leftPct}|${l.rightPct}|${l.fullWidth}|${l.hideLeft}|${l.hideSidebar}|${l.centerFill}|${l.rightGap}|${r.contentWidth}|${r.contentFollowCenter}|${r.focusMode}`;
   };
   prevMediaSize = mediaSizeKey();
   onSettingsChange((settings) => {
@@ -255,7 +295,7 @@ export function startLayout(): void {
     // full-document classification each time. Media-size edits
     // still need one trailing pass or measured fit widths stay
     // at the old slide size.
-    if (!wasEnabled) classifyMediaFrames();
+    if (!wasEnabled) classifyMediaFrames(undefined, { force: true });
     else if (mediaSizeKey() !== prevMediaSize) scheduleFitRefresh();
     prevMediaSize = mediaSizeKey();
     wasEnabled = true;

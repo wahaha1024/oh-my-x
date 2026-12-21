@@ -2281,7 +2281,10 @@ function shouldHide(article: Element): string {
   return '';
 }
 
-function scanArticles(articles: Iterable<HTMLElement>): void {
+function scanArticles(
+  articles: Iterable<HTMLElement>,
+  opts?: { prune?: boolean },
+): void {
   for (const article of articles) {
     if (!article.isConnected) continue;
     // A pure detail thread container (no id of its own, real
@@ -2346,8 +2349,11 @@ function scanArticles(articles: Iterable<HTMLElement>): void {
   }
   // Prune disconnected cells from every map (stash, bars,
   // hiding marks included) so the maps stay bounded and a
-  // reused node cannot resurrect the old post.
-  pruneDisconnectedCells();
+  // reused node cannot resurrect the old post. The immediate
+  // observer path skips it (maintenance prunes on its debounce):
+  // copying eight maps per mutation batch is the cost the
+  // debounce existed for, not the judging itself.
+  if (opts?.prune !== false) pruneDisconnectedCells();
   scheduleRegroup();
 }
 
@@ -2452,22 +2458,42 @@ export function startFiltering(): void {
   // scan on every mutation batch. Our own injected nodes
   // (placeholder bars, inline buttons) never queue work.
   const dirty = new Set<HTMLElement>();
-  const flush = debounce(() => {
-    // Hidden-cell maintenance (prune + wiped-mark repair) runs
-    // here, debounced with the scan, not in the observer
-    // callback: pruneDisconnectedCells copies eight maps into a
-    // Set and the recheck querySelectors every hidden cell, and
-    // doing that on EVERY mutation batch (scroll, video
-    // playback, our own bar churn) was constant work
-    // proportional to hidden count x batch rate. Debounced
-    // (120ms, maxWait-capped) it is at most a few runs/sec,
-    // and a repair landing <=480ms later matches the scan's
-    // existing latency for newly rendered posts.
+  // Judging is height-affecting (hide/unhide collapses the cell),
+  // so it must not wait out a 120ms debounce: a promoted/spam
+  // post painted at full height, then collapsed ~120-480ms
+  // later, shifting everything below it mid-scroll (drift).
+  // Scan dirty articles in a microtask instead — same checkpoint
+  // as the MutationObserver, before paint. Only hidden-cell
+  // maintenance stays debounced: pruneDisconnectedCells copies
+  // eight maps into a Set and the recheck querySelectors every
+  // hidden cell, and doing that on EVERY mutation batch (scroll,
+  // video playback, our own bar churn) was constant work
+  // proportional to hidden count x batch rate. Debounced
+  // (120ms, maxWait-capped) it is at most a few runs/sec, and a
+  // repair landing <=480ms later is invisible (the cell is
+  // already hidden; only its bar/mark is restored).
+  let scanQueued = false;
+  const flushScan = (): void => {
+    if (scanQueued) return;
+    scanQueued = true;
+    queueMicrotask(() => {
+      scanQueued = false;
+      if (dirty.size === 0) return;
+      const batch = Array.from(dirty);
+      dirty.clear();
+      scanArticles(batch, { prune: false });
+    });
+  };
+  const flushMaintenance = debounce(() => {
     if (observing) maintenance();
-    const batch = Array.from(dirty);
-    dirty.clear();
-    scanArticles(batch);
+    // Maintenance may queue articles (recycled/expanded repair);
+    // judge them immediately too, not on the next mutation.
+    flushScan();
   }, 120);
+  const flush = (): void => {
+    flushScan();
+    flushMaintenance();
+  };
   const queueArticle = (el: Element | null): void => {
     const article = el?.closest?.<HTMLElement>(ARTICLE_SELECTOR);
     if (article) {

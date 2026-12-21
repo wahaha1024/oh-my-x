@@ -171,6 +171,154 @@ function removeVar(el: HTMLElement, name: string): void {
   if (el.style.getPropertyValue(name)) el.style.removeProperty(name);
 }
 
+/** Native-style read cache (scroll jank, 2026-12-20): computed
+ *  aspect / overflow reads strip our classes and call
+ *  getComputedStyle, invalidating style on every classify pass
+ *  for the same recycled shells. The native verdict only
+ *  depends on the element's non-omx classes + inline style, so
+ *  cache by that signature; React recycling changes the
+ *  signature and misses naturally. */
+interface NativeStyleEntry {
+  sig: string;
+  aspect?: number | null;
+  overflowHidden?: boolean;
+  // isMediaShell's computed aspect/position, read WITHOUT stripping
+  // our ratio class (unlike `aspect` above), so its validity key
+  // includes that class; slideIsRelativeSized's flex signals.
+  shellSig?: string;
+  shellAspect?: boolean;
+  position?: string;
+  flexBasisPct?: boolean;
+  flexGrow?: boolean;
+}
+const nativeStyleCache = new WeakMap<HTMLElement, NativeStyleEntry>();
+const NATIVE_STYLE_PROPS =
+  /^(?:aspect-ratio|overflow|overflow-.+|position|display|flex|flex-.+|scroll-snap-.+)$/;
+function relevantStyle(style: string, props: RegExp): string {
+  const kept: string[] = [];
+  for (const part of style.split(';')) {
+    const colon = part.indexOf(':');
+    if (colon <= 0) continue;
+    const prop = part.slice(0, colon).trim().toLowerCase();
+    if (props.test(prop)) kept.push(`${prop}:${part.slice(colon + 1).trim()}`);
+  }
+  return kept.join(';');
+}
+// Classes that can change aspect/overflow/position/display/flex
+// verdicts. X churns state classes (hover/playing/focus) on shells
+// constantly; keying caches on the full class list missed on every
+// churn and strip/restored our tags to re-read computed style.
+// Old-DOM r-* classes carry stylesheet semantics, so they stay.
+const RELEVANT_CLASS =
+  /^(?:[a-z-]+:)?(?:aspect-.+|overflow.*|absolute|relative|fixed|sticky|static|flex.*|grid.*|block|inline.*|hidden|basis-.+|grow.*|shrink.*|snap-.+|w-full|h-full|group|inset-.+|r-.+)$/;
+function relevantClasses(el: Element): string {
+  return Array.from(el.classList)
+    .filter((c) => !c.startsWith('omx-') && RELEVANT_CLASS.test(c))
+    .join(' ');
+}
+function nativeSig(el: HTMLElement): string {
+  const cls = relevantClasses(el);
+  // Only declarations that can change the cached verdicts
+  // (aspect/overflow/position/flex). X churns width/height/top/
+  // transform/opacity on shells every scroll frame; keying the
+  // cache on the whole inline style missed constantly, and each
+  // miss strip/restores our ratio/multi classes (2 class writes
+  // + style invalidation) to re-read computed style.
+  const style = relevantStyle(el.getAttribute('style') || '', NATIVE_STYLE_PROPS);
+  // Computed aspect can also depend on viewport breakpoints and
+  // root theme classes, neither in the element signature.
+  const root = document.documentElement;
+  // Exact viewport, not a bucket: a <100px resize can cross an X
+  // breakpoint and change computed aspect/overflow, and the forced
+  // post-resize pass must not hit a stale entry (Gemini audit
+  // 2026-12-20). Cache misses only on actual viewport change.
+  const vp = `${globalThis.innerWidth || 0}x${globalThis.innerHeight || 0}`;
+  return `${cls}|${style}|${vp}|${root.className}`;
+}
+function nativeCacheEntry(el: HTMLElement): NativeStyleEntry {
+  const sig = nativeSig(el);
+  let entry = nativeStyleCache.get(el);
+  if (!entry || entry.sig !== sig) {
+    entry = { sig };
+    nativeStyleCache.set(el, entry);
+  }
+  return entry;
+}
+
+/** Per-pass memo (scroll jank): one classify pass re-asks the same
+ *  element the same question many times — capChainOf and
+ *  isMediaShell both run hasContentTextOutsidePlayer (TreeWalker +
+ *  getComputedStyle ancestor walks) on every chain ancestor, and
+ *  isPosterImage (ancestor walks + subtree scans) runs per image
+ *  per frame recount. Memoised only inside a pass; the DOM may
+ *  change freely between passes. */
+let classifyPass = 0;
+let inClassifyPass = false;
+interface PassMemo {
+  pass: number;
+  poster?: boolean;
+  contentText?: boolean;
+  shell?: Map<boolean, boolean>;
+}
+const passMemoCache = new WeakMap<Element, PassMemo>();
+function passMemo(el: Element): PassMemo | null {
+  if (!inClassifyPass) return null;
+  let memo = passMemoCache.get(el);
+  if (!memo || memo.pass !== classifyPass) {
+    memo = { pass: classifyPass };
+    passMemoCache.set(el, memo);
+  }
+  return memo;
+}
+function contentTextMemo(el: HTMLElement): boolean {
+  const memo = passMemo(el);
+  if (memo && memo.contentText !== undefined) return memo.contentText;
+  const verdict = hasContentTextOutsidePlayer(el);
+  if (memo) memo.contentText = verdict;
+  return verdict;
+}
+
+/** Bounded intrinsic-ratio cache by media identity key: scrolling
+ *  back up re-renders the same media in fresh elements, and the
+ *  poster-natural ratio is stable per media id. FIFO-capped so a
+ *  long session cannot grow it without bound. */
+const MEDIA_RATIO_CACHE_CAP = 512;
+const mediaRatioCache = new Map<string, number>();
+function cachedMediaRatio(key: string | null): number | null {
+  if (!key) return null;
+  const ratio = mediaRatioCache.get(key);
+  if (ratio === undefined) return null;
+  mediaRatioCache.delete(key);
+  mediaRatioCache.set(key, ratio);
+  return ratio;
+}
+function rememberMediaRatio(key: string | null, ratio: number | null): void {
+  if (!key || !ratio) return;
+  mediaRatioCache.delete(key);
+  mediaRatioCache.set(key, ratio);
+  while (mediaRatioCache.size > MEDIA_RATIO_CACHE_CAP) {
+    const oldest = mediaRatioCache.keys().next().value;
+    if (oldest === undefined) break;
+    mediaRatioCache.delete(oldest);
+  }
+}
+
+/** Classification counters for perf verification (sim/unit tests).
+ *  Mirrored to <html data-omx-classify-perf> only when the page
+ *  sets localStorage omx-perf-debug=1, so production pays nothing. */
+export const classifyPerf = {
+  passes: 0, articles: 0, skipped: 0, frames: 0,
+  fitVerdicts: 0, quoteVerdicts: 0, ratioVerdicts: 0,
+};
+function publishClassifyPerf(): void {
+  try {
+    if (localStorage.getItem('omx-perf-debug') !== '1') return;
+    document.documentElement.dataset.omxClassifyPerf = JSON.stringify(classifyPerf);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 // Link-card thumbnails and article covers are not post photos
 // (card_img, not /media/), so postImagesOf misses them; their
 // containers reserve the same full-width aspect height and leave
@@ -208,9 +356,13 @@ const ARTICLE_COVER_SELECTOR = [
  * the contextual check alone would claim the photo).
  */
 function isPosterImage(img: HTMLImageElement): boolean {
-  if (isVideoPoster(img)) return true;
-  if (img.closest('a[href*="/photo/"]')) return false;
-  return isLikelyVideoPoster(img);
+  const memo = passMemo(img);
+  if (memo && memo.poster !== undefined) return memo.poster;
+  const verdict =
+    isVideoPoster(img) ||
+    (!img.closest('a[href*="/photo/"]') && isLikelyVideoPoster(img));
+  if (memo) memo.poster = verdict;
+  return verdict;
 }
 
 /**
@@ -281,20 +433,46 @@ function parseAspectRatioValue(value: string): number | null {
   return parts.length === 1 ? saneRatio(parts[0]) : null;
 }
 
+/**
+ * Ratio from an inline padding-bottom spacer: "124.446%" or
+ * "calc(77.4698% - 3.099px)" (new-DOM multi frames carry the
+ * calc form; the px term is a gap correction worth <0.5% of the
+ * box and is ignored). The new-DOM frame is itself the spacer
+ * (relative h-0 + padding-bottom on the frame), and that % is
+ * the composite container aspect — the stable, layout-free
+ * ratio source. Inline style only, never a rendered-height
+ * read, so the verdict cannot feed back into itself. The CSS
+ * neutralises the spacer padding once this ratio is tagged
+ * (.omx-ratio-frame in styles.ts): left standing, the % resolves
+ * against the containing column, not the capped frame width,
+ * and max-height cannot bound it (it caps the h-0 content box,
+ * padding adds beyond) — frame 294x1198 around 366px images,
+ * phaseAW.
+ */
+function spacerRatioOf(el: HTMLElement): number | null {
+  const m = (el.style?.paddingBottom || '').match(/([\d.]+)%/);
+  if (!m) return null;
+  const pct = parseFloat(m[1]);
+  return pct > 0 ? saneRatio(100 / pct) : null;
+}
+
 /** Computed aspect-ratio, ignoring our own .omx-ratio-frame rule:
  *  reading it back would self-lock a stale ratio when React
  *  recycles the node for different media. The class is restored
  *  immediately; the frame loop re-toggles it from the verdict. */
 function computedAspectOf(el: HTMLElement): number | null {
+  const entry = nativeCacheEntry(el);
+  if (entry.aspect !== undefined) return entry.aspect;
   const hadRatioClass = el.classList.contains(RATIO_CLASS);
   if (hadRatioClass) el.classList.remove(RATIO_CLASS);
   try {
-    return parseAspectRatioValue(getComputedStyle(el).aspectRatio || '');
+    entry.aspect = parseAspectRatioValue(getComputedStyle(el).aspectRatio || '');
   } catch {
-    return null;
+    entry.aspect = null;
   } finally {
     if (hadRatioClass) el.classList.add(RATIO_CLASS);
   }
+  return entry.aspect;
 }
 
 const FRAME_MEDIA_SELECTOR =
@@ -321,14 +499,8 @@ function containerRatioOf(frame: HTMLElement, isMulti: boolean): number | null {
     const ratio = saneRatio(iw / ih);
     if (ratio) return ratio;
   }
-  const spacerRatio = (el: HTMLElement): number | null => {
-    const pct = parseFloat(el.style?.paddingBottom || '');
-    return (el.style?.paddingBottom || '').endsWith('%') && pct > 0
-      ? saneRatio(100 / pct)
-      : null;
-  };
   for (const el of [frame, ...Array.from(frame.children) as HTMLElement[]]) {
-    const ratio = spacerRatio(el);
+    const ratio = spacerRatioOf(el);
     if (ratio) return ratio;
   }
   const own = computedAspectOf(frame);
@@ -341,7 +513,7 @@ function containerRatioOf(frame: HTMLElement, isMulti: boolean): number | null {
     const ratio = computedAspectOf(shell);
     if (ratio) return ratio;
     for (const child of Array.from(shell.children) as HTMLElement[]) {
-      const spacer = spacerRatio(child);
+      const spacer = spacerRatioOf(child);
       if (spacer) return spacer;
     }
   }
@@ -350,21 +522,35 @@ function containerRatioOf(frame: HTMLElement, isMulti: boolean): number | null {
 
 /** Intrinsic aspect: <video> size, then poster/img natural size
  *  (posters first: a poster+photo frame's ratio is the video's). */
-function intrinsicRatioOf(frame: HTMLElement): number | null {
+function intrinsicRatioOf(frame: HTMLElement, useCache = true): number | null {
   for (const video of frame.querySelectorAll<HTMLVideoElement>('video')) {
+    const key = mediaIdentityKey(video.getAttribute('poster') || video.poster);
     if (video.videoWidth > 0 && video.videoHeight > 0) {
       const ratio = saneRatio(video.videoWidth / video.videoHeight);
-      if (ratio) return ratio;
+      if (ratio) {
+        rememberMediaRatio(key, ratio);
+        return ratio;
+      }
     }
+    // Metadata not loaded yet: a previous render of this media
+    // already measured it (scroll back up, recycled element).
+    const cached = useCache ? cachedMediaRatio(key) : null;
+    if (cached) return cached;
   }
   const imgs = Array.from(frame.querySelectorAll<HTMLImageElement>(FRAME_MEDIA_SELECTOR))
     .filter((el): el is HTMLImageElement => el.tagName === 'IMG');
   imgs.sort((a, b) => Number(isPosterImage(b)) - Number(isPosterImage(a)));
   for (const img of imgs) {
+    const key = mediaIdentityKey(img.src || img.getAttribute('src'));
     if (img.naturalWidth > 0 && img.naturalHeight > 0) {
       const ratio = saneRatio(img.naturalWidth / img.naturalHeight);
-      if (ratio) return ratio;
+      if (ratio) {
+        rememberMediaRatio(key, ratio);
+        return ratio;
+      }
     }
+    const cached = useCache ? cachedMediaRatio(key) : null;
+    if (cached) return cached;
   }
   return null;
 }
@@ -396,11 +582,8 @@ function imposedRatioAbove(frame: HTMLElement): number | null {
       if (ratio) return ratio;
     }
     for (const child of Array.from(el.children) as HTMLElement[]) {
-      const pct = parseFloat(child.style?.paddingBottom || '');
-      if ((child.style?.paddingBottom || '').endsWith('%') && pct > 0) {
-        const ratio = saneRatio(100 / pct);
-        if (ratio) return ratio;
-      }
+      const ratio = spacerRatioOf(child);
+      if (ratio) return ratio;
     }
     const ratio = computedAspectOf(el);
     if (ratio) return ratio;
@@ -437,7 +620,27 @@ function imposedRatioAbove(frame: HTMLElement): number | null {
  * extent is not its visible window aspect, and shrinking to it
  * would clip slides vertically.
  */
-function multiExtentRatioOf(frame: HTMLElement): number | null {
+/** --omx-image-max-height in px, read once per classify pass
+ *  (root getComputedStyle per multi frame was pure repetition). */
+let passCapPx: number | null | undefined;
+function maxHeightCapPx(): number {
+  if (inClassifyPass && passCapPx !== undefined) return passCapPx ?? NaN;
+  let capPx = NaN;
+  try {
+    const raw = getComputedStyle(document.documentElement)
+      .getPropertyValue('--omx-image-max-height')
+      .trim();
+    capPx = raw.endsWith('vh')
+      ? (parseFloat(raw) / 100) * (globalThis.innerHeight || 0)
+      : parseFloat(raw);
+  } catch {
+    /* no cap readable */
+  }
+  if (inClassifyPass) passCapPx = Number.isFinite(capPx) ? capPx : null;
+  return capPx;
+}
+
+function multiExtentRatioOf(frame: HTMLElement, useCache = true): number | null {
   try {
     const frameRect = frame.getBoundingClientRect();
     if (frameRect.width <= 0 || frameRect.height <= 0) return null;
@@ -497,16 +700,13 @@ function multiExtentRatioOf(frame: HTMLElement): number | null {
           slideRatio = computedAspectOf(shell);
           if (slideRatio) break;
           for (const child of Array.from(shell.children) as HTMLElement[]) {
-            const pct = parseFloat(child.style?.paddingBottom || '');
-            if ((child.style?.paddingBottom || '').endsWith('%') && pct > 0) {
-              slideRatio = saneRatio(100 / pct);
-              if (slideRatio) break;
-            }
+            slideRatio = spacerRatioOf(child);
+            if (slideRatio) break;
           }
           if (slideRatio) break;
         }
       }
-      if (!slideRatio) slideRatio = intrinsicRatioOf(cell);
+      if (!slideRatio) slideRatio = intrinsicRatioOf(cell, useCache);
       if (!slideRatio) return null;
       slideRatioSum += slideRatio;
     }
@@ -529,17 +729,8 @@ function multiExtentRatioOf(frame: HTMLElement): number | null {
     // oscillate back to full width.
     const alreadyRatio = frame.classList.contains(RATIO_CLASS);
     if (!alreadyRatio && extentW < frameRect.width - 24) return null;
-    try {
-      const raw = getComputedStyle(document.documentElement)
-        .getPropertyValue('--omx-image-max-height')
-        .trim();
-      const capPx = raw.endsWith('vh')
-        ? (parseFloat(raw) / 100) * window.innerHeight
-        : parseFloat(raw);
-      if (!alreadyRatio && capPx > 0 && capPx * ratio >= extentW - 8) return null;
-    } catch {
-      /* no cap readable: keep ratio */
-    }
+    const capPx = maxHeightCapPx();
+    if (!alreadyRatio && capPx > 0 && capPx * ratio >= extentW - 8) return null;
     return ratio;
   } catch {
     return null;
@@ -549,16 +740,22 @@ function multiExtentRatioOf(frame: HTMLElement): number | null {
 function frameRatioOf(
   frame: HTMLElement,
   isMulti: boolean,
+  // Popup clone: a cache hit must not flip intrinsicKnown — the
+  // clone's imposed-aspect ancestors are the popup's fixed box,
+  // and prepareCloneMedia's ratio verdict is kept via the
+  // intrinsic-unknown path in classify. Timeline frames use the
+  // cache so a re-rendered medium syncs before metadata loads.
+  useRatioCache = true,
 ): { ratio: number | null; cover: boolean; intrinsicKnown: boolean } {
   const container = containerRatioOf(frame, isMulti);
   if (isMulti) {
     return {
-      ratio: container ?? multiExtentRatioOf(frame),
+      ratio: container ?? multiExtentRatioOf(frame, useRatioCache),
       cover: false,
       intrinsicKnown: true,
     };
   }
-  const intrinsic = intrinsicRatioOf(frame);
+  const intrinsic = intrinsicRatioOf(frame, useRatioCache);
   if (!frameHasVideo(frame)) {
     return { ratio: container ?? intrinsic, cover: false, intrinsicKnown: !!intrinsic };
   }
@@ -620,19 +817,22 @@ function isOverflowHidden(el: HTMLElement): boolean {
   // the frame flipped full-width/scaled every ~1.2s on real X
   // (phaseAG3, article-cover quote). Strip our classes for the
   // read (synchronous, no paint), like computedAspectOf.
+  const entry = nativeCacheEntry(el);
+  if (entry.overflowHidden !== undefined) return entry.overflowHidden;
   const hadMulti = el.classList.contains(MULTI_CLASS);
   const hadScrollX = el.classList.contains(SCROLL_X_CLASS);
   if (hadMulti) el.classList.remove(MULTI_CLASS);
   if (hadScrollX) el.classList.remove(SCROLL_X_CLASS);
   try {
     const cs = getComputedStyle(el);
-    return cs.overflow === 'hidden' || cs.overflowY === 'hidden';
+    entry.overflowHidden = cs.overflow === 'hidden' || cs.overflowY === 'hidden';
   } catch {
-    return false;
+    entry.overflowHidden = false;
   } finally {
     if (hadMulti) el.classList.add(MULTI_CLASS);
     if (hadScrollX) el.classList.add(SCROLL_X_CLASS);
   }
+  return entry.overflowHidden;
 }
 
 /**
@@ -693,12 +893,24 @@ function isFlexCol(el: HTMLElement): boolean {
  * chrome guards above pass.
  */
 function isMediaShell(el: HTMLElement, multiMediaPost = false): boolean {
+  const memo = passMemo(el);
+  const memoised = memo?.shell?.get(multiMediaPost);
+  if (memoised !== undefined) return memoised;
+  const verdict = isMediaShellUncached(el, multiMediaPost);
+  if (memo) {
+    memo.shell ??= new Map();
+    memo.shell.set(multiMediaPost, verdict);
+  }
+  return verdict;
+}
+
+function isMediaShellUncached(el: HTMLElement, multiMediaPost = false): boolean {
   // Quote containers navigate as a whole and hold author + text.
   if (el.getAttribute('role') === 'link') return false;
   if (el.querySelector('.x-engagement-button')) return false;
   if (el.querySelector(POST_TEXT_SELECTOR)) return false;
   if (el.querySelector('a[href*="/status/"] time')) return false;
-  if (hasContentTextOutsidePlayer(el)) return false;
+  if (contentTextMemo(el)) return false;
   if (el.matches(PLAYER_SELECTOR) || el.querySelector(PLAYER_SELECTOR)) {
     return true;
   }
@@ -716,24 +928,32 @@ function isMediaShell(el: HTMLElement, multiMediaPost = false): boolean {
   if (multiMediaPost && el.querySelector('img, video')) return true;
   // Spacer ancestor: direct padding-bottom child + media inside.
   for (const child of Array.from(el.children) as HTMLElement[]) {
-    if (
-      (child.style?.paddingBottom || '').endsWith('%') &&
-      el.querySelector('video, img')
-    ) {
+    if (spacerRatioOf(child) && el.querySelector('video, img')) {
       return true;
     }
   }
   const cls = el.classList;
   const hasAspectClass = [...cls].some((c) => c.startsWith('aspect-'));
-  let computedAspect = false;
-  let computedPosition = '';
-  try {
-    const cs = getComputedStyle(el);
-    computedAspect = !!cs.aspectRatio && cs.aspectRatio !== 'auto';
-    computedPosition = cs.position || '';
-  } catch {
-    /* class signals only */
+  // Cached native read: this ran getComputedStyle on every chain
+  // ancestor of every classify pass. The verdict depends on the
+  // element's non-omx class/style (native sig) plus whether our
+  // ratio class is present (its CSS sets aspect-ratio).
+  const entry = nativeCacheEntry(el);
+  const shellSig = `${entry.sig}|${cls.contains(RATIO_CLASS) ? 'r' : ''}`;
+  if (entry.shellSig !== shellSig) {
+    entry.shellSig = shellSig;
+    entry.shellAspect = false;
+    entry.position = '';
+    try {
+      const cs = getComputedStyle(el);
+      entry.shellAspect = !!cs.aspectRatio && cs.aspectRatio !== 'auto';
+      entry.position = cs.position || '';
+    } catch {
+      /* class signals only */
+    }
   }
+  const computedAspect = !!entry.shellAspect;
+  const computedPosition = entry.position || '';
   const inlineFull =
     el.style.width === '100%' || el.style.height === '100%';
   return (
@@ -815,7 +1035,7 @@ function capChainOf(
     // frame+ratio, and its aspect height squeezed title/summary out
     // under the engagement bar in the popup. Card text lives outside
     // any player layer, so this also stops quote containers.
-    if (hasContentTextOutsidePlayer(el)) break;
+    if (contentTextMemo(el)) break;
     if (
       reachedBoundary &&
       !isMediaShell(el, multiMediaPost)
@@ -861,7 +1081,7 @@ function capChainOf(
       (parent &&
       parent !== postRoot &&
       !isFlexCol(parent) &&
-      !hasContentTextOutsidePlayer(parent)
+      !contentTextMemo(parent)
         ? parent
         : media instanceof HTMLElement
           ? media
@@ -905,15 +1125,21 @@ function slideIsRelativeSized(
     // whose size is decided further up, not relative sizing.
     if (/^(?:[a-z-]+:)?(?:w|basis|max-w)-(?:\d+\/\d+|\[.*%\])$/.test(token)) return true;
   }
-  try {
-    const cs = getComputedStyle(cell);
-    if ((cs.flexBasis || '').trim().endsWith('%')) return true;
-    // flex-grow shares out the track width: relative sizing even
-    // with a px/0 basis.
-    if (parseFloat(cs.flexGrow || '0') > 0) return true;
-  } catch {
-    /* inline/class signals only */
+  const entry = nativeCacheEntry(cell);
+  if (entry.flexBasisPct === undefined || entry.flexGrow === undefined) {
+    entry.flexBasisPct = false;
+    entry.flexGrow = false;
+    try {
+      const cs = getComputedStyle(cell);
+      entry.flexBasisPct = (cs.flexBasis || '').trim().endsWith('%');
+      // flex-grow shares out the track width: relative sizing even
+      // with a px/0 basis.
+      entry.flexGrow = parseFloat(cs.flexGrow || '0') > 0;
+    } catch {
+      /* inline/class signals only */
+    }
   }
+  if (entry.flexBasisPct || entry.flexGrow) return true;
   return false;
 }
 
@@ -951,7 +1177,14 @@ interface FitVerdict {
  * out yet, jsdom) is no verdict at all — arrows stay, frame
  * stays full width, a later pass decides.
  */
-function fitVerdictOf(frame: HTMLElement, isMulti: boolean): FitVerdict {
+function fitVerdictOf(
+  frame: HTMLElement,
+  isMulti: boolean,
+  // Read-phase verdicts run before frame tags are written, so the
+  // caller passes the nested-multi fact from its frames map
+  // instead of relying on the ancestor's (not yet applied) tags.
+  nestedInMultiFrame?: boolean,
+): FitVerdict {
   const none: FitVerdict = { fitW: null, fitH: null, arrows: [], hideArrows: false };
   try {
     const frameRect = frame.getBoundingClientRect();
@@ -991,7 +1224,10 @@ function fitVerdictOf(frame: HTMLElement, isMulti: boolean): FitVerdict {
     // the arrows. Claiming them here with hideArrows=false would
     // block that verdict whenever this frame is classified first
     // (arrowsSeen dedupe in the apply loop).
-    if (frame.parentElement?.closest(`.${FRAME_CLASS}.${MULTI_CLASS}`)) {
+    if (
+      nestedInMultiFrame ??
+      frame.parentElement?.closest(`.${FRAME_CLASS}.${MULTI_CLASS}`)
+    ) {
       return { ...none, arrows: [] };
     }
     if (frameW <= 0 || frameH <= 0) return none;
@@ -1216,14 +1452,245 @@ export function isQuoteFrame(frame: HTMLElement): boolean {
   return parentW < cardW * 0.45;
 }
 
+/** Processed-article signature (scroll jank): the layout observer
+ *  queues an article for ANY element churn inside it (counts,
+ *  player chrome, lazy placeholders), and reclassifying an
+ *  unchanged post paid ancestor walks, TreeWalker text scans,
+ *  getComputedStyle and rect reads for zero writes. An article
+ *  whose classification inputs are unchanged since its last pass
+ *  — and whose tags React has not wiped — is skipped whole.
+ *  Inputs captured: status ids (recycle identity), media identity
+ *  + intrinsic dims, each medium's ancestor chain (identity,
+ *  non-omx class, non-omx/transform inline style, role/testid/
+ *  href), structure counts (post text / time / engagement / quote
+ *  cards / buttons+labels / text length), frame + scroller
+ *  geometry buckets, and the environment (viewport, root class,
+ *  full-media flag, image scale/max-height vars). Anything a
+ *  verdict reads that changes flips the signature; resize and
+ *  settings changes force a full pass from layout.ts. */
+interface ArticleRecord {
+  sig: string;
+  tagged: Array<[HTMLElement, string, string]>;
+}
+const articleRecords = new WeakMap<HTMLElement, ArticleRecord>();
+const elementIds = new WeakMap<Element, number>();
+let nextElementId = 1;
+function elementId(el: Element): number {
+  let id = elementIds.get(el);
+  if (id === undefined) {
+    id = nextElementId++;
+    elementIds.set(el, id);
+  }
+  return id;
+}
+const SIGNATURE_STYLE_PROPS =
+  /^(?:width|height|min-width|max-width|min-height|max-height|padding|padding-.+|margin|margin-.+|aspect-ratio|overflow|overflow-.+|position|display|flex|flex-.+|top|left|right|bottom|inset|inset-.+|align-self|justify-self|order)$/;
+function stripSignatureStyle(style: string): string {
+  return relevantStyle(style, SIGNATURE_STYLE_PROPS);
+}
+const TAGGED_SELECTOR =
+  `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}, .${RATIO_CLASS}, .${COVER_CLASS}, .${POSTER_CLASS}, .${FIT_CLASS}, .${QUOTE_CLASS}, .${ARROW_HIDDEN_CLASS}`;
+function omxTokensOf(el: HTMLElement): string {
+  return Array.from(el.classList)
+    .filter((c) => c.startsWith('omx-'))
+    .sort()
+    .join(' ');
+}
+function omxVarsOf(el: HTMLElement): string {
+  return [RATIO_VAR, FIT_W_VAR, FIT_H_VAR, '--omx-frame-w']
+    .map((name) => el.style.getPropertyValue(name))
+    .join('|');
+}
+function structureCount(article: HTMLElement): number {
+  let count = article.querySelectorAll('*').length;
+  const players = Array.from(article.querySelectorAll(PLAYER_SELECTOR)).filter(
+    (el) => !el.parentElement?.closest(PLAYER_SELECTOR),
+  );
+  for (const player of players) {
+    count -= player.querySelectorAll('*').length + 1;
+  }
+  return count;
+}
+function articleSignature(article: HTMLElement, env: string): string {
+  const parts: string[] = [env];
+  try {
+    parts.push(
+      // Structure count, not text length: live counts / video
+      // time text churn length without changing any verdict,
+      // while a late card title / overlay arriving changes the
+      // element count. No geometry reads here: clientWidth/
+      // scrollWidth in the signature forced synchronous layout
+      // in the observer microtask for every queued article;
+      // column changes arrive via resize/settings (forced full
+      // pass) or the environment part of the signature.
+      `n${structureCount(article)}`,
+      `pt${article.querySelectorAll(POST_TEXT_SELECTOR).length}`,
+      `tm${article.querySelectorAll('a[href*="/status/"] time').length}`,
+      `eg${article.querySelectorAll('.x-engagement-button').length}`,
+      `tp${article.querySelectorAll(PHOTO_SELECTOR).length}`,
+    );
+    for (const link of article.querySelectorAll<HTMLAnchorElement>(
+      'a[href*="/status/"]',
+    )) {
+      parts.push(`s${link.getAttribute('href') || ''}`);
+    }
+    for (const card of article.querySelectorAll<HTMLElement>('[role="link"]')) {
+      parts.push(`q${elementId(card)}:${relevantClasses(card)}`);
+    }
+    for (const btn of article.querySelectorAll<HTMLElement>(
+      'button, [role="button"], [role="tab"], [role="radio"]',
+    )) {
+      // Engagement labels carry live counts and player labels
+      // flip play/pause/mute; arrow/dot labels are the inputs.
+      if (btn.classList.contains('x-engagement-button')) continue;
+      if (btn.closest(PLAYER_SELECTOR)) continue;
+      parts.push(`b${btn.getAttribute('aria-label') || ''}`);
+    }
+    const descriptor = new Map<Element, string>();
+    const describe = (el: Element): string => {
+      let text = descriptor.get(el);
+      if (text === undefined) {
+        const htmlEl = el as HTMLElement;
+        text = [
+          elementId(el),
+          el.tagName,
+          relevantClasses(el),
+          stripSignatureStyle(htmlEl.getAttribute?.('style') || ''),
+          el.getAttribute('role') || '',
+          el.getAttribute('data-testid') || '',
+          el.tagName === 'A' ? el.getAttribute('href') || '' : '',
+        ].join(':');
+        descriptor.set(el, text);
+      }
+      return text;
+    };
+    const media = article.querySelectorAll<HTMLElement>(
+      'img, video, ' + ARTICLE_COVER_SELECTOR,
+    );
+    for (const el of media) {
+      let identity = '';
+      if (el.tagName === 'IMG') {
+        const img = el as HTMLImageElement;
+        const ratio =
+          img.naturalWidth > 0 && img.naturalHeight > 0
+            ? (img.naturalWidth / img.naturalHeight).toFixed(3)
+            : '0';
+        identity = `${mediaIdentityKey(img.src || img.getAttribute('src')) || img.getAttribute('src') || ''}|${img.getAttribute('alt') || ''}|${ratio}`;
+      } else if (el.tagName === 'VIDEO') {
+        const video = el as HTMLVideoElement;
+        const ratio =
+          video.videoWidth > 0 && video.videoHeight > 0
+            ? (video.videoWidth / video.videoHeight).toFixed(3)
+            : '0';
+        identity = `${mediaIdentityKey(video.getAttribute('poster') || video.poster) || ''}|${ratio}`;
+      }
+      const chain: string[] = [];
+      for (
+        let node: Element | null = el;
+        node && node !== article;
+        node = node.parentElement
+      ) {
+        chain.push(describe(node));
+      }
+      parts.push(`m${identity}#${chain.join('>')}`);
+    }
+    for (const frame of article.querySelectorAll<HTMLElement>(
+      `.${SCROLL_X_CLASS}`,
+    )) {
+      // Carousel paging state only (scrollLeft is a cheap read,
+      // no layout): fit/arrow verdicts depend on it.
+      parts.push(`g${elementId(frame)}:${frame.scrollLeft > 4 ? 1 : 0}`);
+    }
+  } catch {
+    // A signature that cannot be computed must never match.
+    return `uncomputable:${Math.random()}`;
+  }
+  return parts.join(';');
+}
+function recordArticle(article: HTMLElement, env: string): void {
+  try {
+    const tagged: ArticleRecord['tagged'] = [];
+    for (const el of article.querySelectorAll<HTMLElement>(TAGGED_SELECTOR)) {
+      tagged.push([el, omxTokensOf(el), omxVarsOf(el)]);
+    }
+    articleRecords.set(article, {
+      sig: articleSignature(article, env),
+      tagged,
+    });
+  } catch {
+    /* best effort */
+  }
+}
+function articleUnchanged(article: HTMLElement, env: string): boolean {
+  const record = articleRecords.get(article);
+  if (!record || record.sig !== articleSignature(article, env)) return false;
+  // React wiping our classes/vars (re-render) must reclassify even
+  // when every input is unchanged.
+  for (const [el, tokens, vars] of record.tagged) {
+    if (!el.isConnected || !article.contains(el)) return false;
+    const now = new Set(omxTokensOf(el).split(' ').filter(Boolean));
+    for (const token of tokens.split(' ').filter(Boolean)) {
+      if (!now.has(token)) return false;
+    }
+    if (omxVarsOf(el) !== vars) return false;
+  }
+  return true;
+}
+/** Environment part of the signature, read once per pass. */
+function classifyEnv(): string {
+  const root = document.documentElement;
+  let vars = '';
+  try {
+    const cs = getComputedStyle(root);
+    vars = `${cs.getPropertyValue('--omx-image-max-height')}|${cs.getPropertyValue('--omx-image-scale')}`;
+  } catch {
+    /* vars unreadable: viewport/root still key the signature */
+  }
+  return [
+    Math.round((globalThis.innerWidth || 0) / 50),
+    Math.round((globalThis.innerHeight || 0) / 50),
+    root.className,
+    root.getAttribute('data-omx-full-media') || '',
+    vars,
+  ].join('|');
+}
+
 /**
  * Tag media frames. With no argument, every frame on the page;
  * with a set of articles, only those posts (incremental path,
  * v0.9.32 — the full pass with getComputedStyle per shell was a
  * standing tax on every mutation batch). Idempotent; never throws.
  */
-export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): void {
+export function classifyMediaFrames(
+  onlyArticles?: ReadonlySet<HTMLElement>,
+  opts?: { force?: boolean },
+): void {
+  classifyPass++;
+  inClassifyPass = true;
+  passCapPx = undefined;
+  classifyPerf.passes++;
   try {
+    const env = classifyEnv();
+    // Incremental batches skip unchanged articles whole (see
+    // articleSignature); a full pass always classifies (startup,
+    // resize, settings — geometry/verdict inputs may have moved
+    // without any article mutation) but still records signatures
+    // so the next scroll batch can skip.
+    const allArticles = onlyArticles
+      ? Array.from(onlyArticles)
+      : postElements();
+    const activeArticles =
+      onlyArticles && !opts?.force
+        ? allArticles.filter((article) => {
+            if (articleUnchanged(article, env)) {
+              classifyPerf.skipped++;
+              return false;
+            }
+            return true;
+          })
+        : allArticles;
+    classifyPerf.articles += activeArticles.length;
+    if (onlyArticles && activeArticles.length === 0) return;
     const frames = new Map<HTMLElement, boolean>();
     const caps = new Set<HTMLElement>();
     const shells = new Set<HTMLElement>();
@@ -1232,6 +1699,7 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
       if (!frame) return;
       frames.set(frame, (frames.get(frame) ?? false) || multi);
     };
+    const frameMediaCounts = new Map<HTMLElement, number>();
     const markChain = (
       media: Element,
       postRoot: Element,
@@ -1246,8 +1714,12 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
       // A lazy poster + its <video> are one medium, not multi:
       // counting both left the shell full-column (light frame,
       // side blanks, badge at shell corner) instead of scaled.
-      const frameMediaCount = frame
-        ? distinctVideoCount(
+      // Recounting a shared frame's media for every medium in it
+      // was O(media^2) subtree scans on carousels/grids.
+      let frameMediaCount = frame ? frameMediaCounts.get(frame) : 0;
+      if (frame && frameMediaCount === undefined) {
+        frameMediaCount =
+          distinctVideoCount(
             Array.from(frame.querySelectorAll<HTMLVideoElement>('video')),
             Array.from(frame.querySelectorAll<HTMLImageElement>('img')).filter(
               (img) => isPosterImage(img),
@@ -1255,14 +1727,16 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
           ) +
           Array.from(
             frame.querySelectorAll<HTMLImageElement>('img[src*="pbs.twimg.com/media/"]'),
-          ).filter((img) => !isPosterImage(img)).length
-        : 0;
+          ).filter((img) => !isPosterImage(img)).length;
+        frameMediaCounts.set(frame, frameMediaCount);
+      }
+      frameMediaCount ??= 0;
       const frameMulti = multi || frameMediaCount > 1;
       mark(frame, frameMulti);
     };
 
     // Old DOM frames (multi = more than one tweetPhoto inside).
-    const photoRoots: ParentNode[] = onlyArticles ? Array.from(onlyArticles) : [document];
+    const photoRoots: ParentNode[] = onlyArticles ? activeArticles : [document];
     for (const photo of photoRoots.flatMap((r) =>
       Array.from(r.querySelectorAll<HTMLElement>(PHOTO_SELECTOR)),
     )) {
@@ -1286,7 +1760,7 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
     // per photo, several photos per post) count as multi. Photos
     // sharing one overflow-hidden container mark that container
     // once (frames/caps are a Map/Set).
-    for (const article of onlyArticles ?? postElements()) {
+    for (const article of activeArticles) {
       try {
         // Posters are not post photos: the old-DOM
         // branch ([data-testid="tweetPhoto"] img) counts the video
@@ -1311,12 +1785,20 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
         // counted by poster identity (distinctVideoCount): two
         // poster <img>s of one video are still one medium.
         const scopeMulti = new Map<Element, boolean>();
+        const scopeOf = new Map<Element, Element>();
+        const scopeFor = (node: Element): Element => {
+          let scope = scopeOf.get(node);
+          if (!scope) {
+            scope = mediaScopeOf(article, node);
+            scopeOf.set(node, scope);
+          }
+          return scope;
+        };
         const multiFor = (node: Element): boolean => {
-          const scope = mediaScopeOf(article, node);
+          const scope = scopeFor(node);
           let verdict = scopeMulti.get(scope);
           if (verdict === undefined) {
-            const inScope = (el: Element): boolean =>
-              mediaScopeOf(article, el) === scope;
+            const inScope = (el: Element): boolean => scopeFor(el) === scope;
             const count =
               images.filter(inScope).length +
               distinctVideoCount(videos.filter(inScope), posters.filter(inScope));
@@ -1384,7 +1866,7 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
     const taggedSelector =
       `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}, .${RATIO_CLASS}, .${COVER_CLASS}, .${POSTER_CLASS}, .${FIT_CLASS}, .${QUOTE_CLASS}`;
     const tagged = onlyArticles
-      ? Array.from(onlyArticles).flatMap((a) =>
+      ? activeArticles.flatMap((a) =>
           Array.from(a.querySelectorAll<HTMLElement>(taggedSelector)),
         )
       : Array.from(document.querySelectorAll<HTMLElement>(taggedSelector));
@@ -1421,10 +1903,29 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
         /* best effort per element */
       }
     }
-    const arrowsSeen = new Set<HTMLElement>();
+    // Read/write phases (scroll jank): verdict reads (computed
+    // style, rects) for every frame first, then the tag/var
+    // writes, so a batch pays one style/layout invalidation
+    // instead of one forced reflow per frame (write frame A,
+    // measure frame B, write B, measure C...). Fit verdicts are
+    // the exception: they measure geometry WITH the ratio/multi
+    // tags applied (as the old per-frame loop did), so they run
+    // as a second read phase after the frame writes, followed by
+    // the fit/arrow/scroll-x writes.
+    interface FrameVerdict {
+      frame: HTMLElement;
+      isMulti: boolean;
+      inlineW: number | null;
+      ratio: number | null;
+      cover: boolean;
+      scrollX: boolean;
+      quote: boolean;
+      watchRatio: boolean;
+    }
+    const verdicts: FrameVerdict[] = [];
+    classifyPerf.frames += frames.size;
     for (const [frame, isMulti] of frames) {
       try {
-        addClass(frame, FRAME_CLASS);
         // X sometimes sizes a narrow/portrait frame with inline px
         // width/height inside a shrink-to-fit wrapper (align-self:
         // flow-start + inline max-width, live Mac 2026-12-13). A
@@ -1432,13 +1933,8 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
         // resolves to 0 -> 0x456 blank. Tag it and let CSS scale
         // the definite px width instead of the column percentage.
         const iw = parseFloat(frame.style.width);
-        if (!isMulti && frame.style.width.endsWith('px') && iw > 0) {
-          addClass(frame, INLINE_CLASS);
-          setVar(frame, '--omx-frame-w', `${iw}px`);
-        } else {
-          removeClass(frame, INLINE_CLASS);
-          removeVar(frame, '--omx-frame-w');
-        }
+        const inlineW =
+          !isMulti && frame.style.width.endsWith('px') && iw > 0 ? iw : null;
         // Aspect-synced sizing: ratio var + class drive the CSS
         // width cap (max-height * ratio) and aspect-ratio height,
         // single and multi alike. The popup clone is a static
@@ -1448,7 +1944,8 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
         // source here can recompute it, instead of stripping the
         // clone back to the fixed 680x52vh letterbox box.
         const inPopup = !!frame.closest('.omx-tweet-popup');
-        const verdict = frameRatioOf(frame, isMulti);
+        classifyPerf.ratioVerdicts++;
+        const verdict = frameRatioOf(frame, isMulti, !inPopup);
         let ratio = verdict.ratio;
         // Clone snapshot: intrinsic size is usually unreadable in
         // the clone (dead blob video, unloaded poster), so the
@@ -1466,32 +1963,6 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
             /* keep verdict */
           }
         }
-        removeVar(frame, LEGACY_RATIO_VAR);
-        if (ratio) {
-          // Hysteresis: poster-natural vs video-intrinsic ratios
-          // differ by <1% and alternate as the player swaps
-          // poster<->video; rewriting the var each time nudged
-          // the frame height by a pixel per pass (phaseAG2).
-          const existing = parseFloat(frame.style.getPropertyValue(RATIO_VAR));
-          if (!(existing > 0 && Math.abs(existing - ratio) / ratio < 0.015)) {
-            setVar(frame, RATIO_VAR, String(Math.round(ratio * 1e6) / 1e6));
-          }
-          addClass(frame, RATIO_CLASS);
-        } else {
-          removeClass(frame, RATIO_CLASS);
-          removeVar(frame, RATIO_VAR);
-        }
-        // Container ratio stands until the intrinsic size arrives,
-        // then the frame re-syncs to the video (or cover verdict).
-        if (!inPopup && !verdict.intrinsicKnown) watchMediaRatio(frame);
-        toggleClass(
-          frame,
-          COVER_CLASS,
-          verdict.cover ||
-            (inPopup &&
-              !verdict.intrinsicKnown &&
-              frame.classList.contains(COVER_CLASS)),
-        );
         // Frame is itself the horizontal snap scroller: tag it so
         // the multi-photo rules keep it scrollable. Detection
         // must not read computed overflowX here: once MULTI_CLASS
@@ -1500,21 +1971,127 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
         // signals + geometry only, and no scrollWidth gate on
         // the signal path, so a not-yet-laid-out carousel keeps
         // its identity across re-classification (idempotent).
-        toggleClass(frame, SCROLL_X_CLASS, isMulti && isScrollXElement(frame));
-        toggleClass(frame, MULTI_CLASS, isMulti);
+        // Read before the multi write, as the old loop did.
+        const scrollX = isMulti && isScrollXElement(frame);
         // Quote-card media is already a thumbnail column beside
         // the quoted text; applying imageScale again shrank it
         // to half the thumb box with blank either side (user
         // screenshot 2026-12-16, frame 85px in a 169px box).
         // Tag it so CSS fills the thumb box instead.
-        toggleClass(frame, QUOTE_CLASS, isQuoteFrame(frame));
-        // Shrink-to-content + dead arrows (round 3): measured
-        // slide extent vs available column. Applied after the
-        // multi/scroll-x toggles so evidence reads are idempotent
-        // (our own overflow override never feeds back). The popup
-        // clone gets its own verdict at clone geometry; the
-        // inherited fit/arrow tags are stripped at clone time.
-        const fit = fitVerdictOf(frame, isMulti);
+        classifyPerf.quoteVerdicts++;
+        const quote = isQuoteFrame(frame);
+        verdicts.push({
+          frame,
+          isMulti,
+          inlineW,
+          ratio,
+          cover:
+            verdict.cover ||
+            (inPopup &&
+              !verdict.intrinsicKnown &&
+              frame.classList.contains(COVER_CLASS)),
+          scrollX,
+          quote,
+          // Container ratio stands until the intrinsic size
+          // arrives, then the frame re-syncs to the video (or
+          // cover verdict).
+          watchRatio: !inPopup && !verdict.intrinsicKnown,
+        });
+      } catch {
+        /* best effort per frame */
+      }
+    }
+    for (const v of verdicts) {
+      try {
+        const { frame } = v;
+        addClass(frame, FRAME_CLASS);
+        if (v.inlineW) {
+          addClass(frame, INLINE_CLASS);
+          setVar(frame, '--omx-frame-w', `${v.inlineW}px`);
+        } else {
+          removeClass(frame, INLINE_CLASS);
+          removeVar(frame, '--omx-frame-w');
+        }
+        removeVar(frame, LEGACY_RATIO_VAR);
+        if (v.ratio) {
+          // Hysteresis: poster-natural vs video-intrinsic ratios
+          // differ by <1% and alternate as the player swaps
+          // poster<->video; rewriting the var each time nudged
+          // the frame height by a pixel per pass (phaseAG2).
+          const existing = parseFloat(frame.style.getPropertyValue(RATIO_VAR));
+          if (!(existing > 0 && Math.abs(existing - v.ratio) / v.ratio < 0.015)) {
+            setVar(frame, RATIO_VAR, String(Math.round(v.ratio * 1e6) / 1e6));
+          }
+          addClass(frame, RATIO_CLASS);
+        } else {
+          removeClass(frame, RATIO_CLASS);
+          removeVar(frame, RATIO_VAR);
+        }
+        if (v.watchRatio) watchMediaRatio(frame);
+        toggleClass(frame, COVER_CLASS, v.cover);
+        toggleClass(frame, SCROLL_X_CLASS, v.scrollX);
+        toggleClass(frame, MULTI_CLASS, v.isMulti);
+        toggleClass(frame, QUOTE_CLASS, v.quote);
+      } catch {
+        /* best effort per frame */
+      }
+    }
+    // Second read phase: shrink-to-content + dead arrows (round
+    // 3), measured with ratio/multi tags applied; chain scroll-x
+    // verdicts; and the currently-hidden arrows (cleanup scope).
+    // The popup clone gets its own verdict at clone geometry; the
+    // inherited fit/arrow tags are stripped at clone time.
+    const multiFrames = new Set(
+      Array.from(frames).filter(([, m]) => m).map(([f]) => f),
+    );
+    const fitVerdicts: Array<{ frame: HTMLElement; fit: FitVerdict }> = [];
+    for (const v of verdicts) {
+      try {
+        classifyPerf.fitVerdicts++;
+        const nestedInMultiFrame = Array.from(multiFrames).some(
+          (f) => f !== v.frame && f.contains(v.frame),
+        );
+        fitVerdicts.push({
+          frame: v.frame,
+          fit: fitVerdictOf(v.frame, v.isMulti, nestedInMultiFrame),
+        });
+      } catch {
+        /* best effort per frame */
+      }
+    }
+    // Ancestor chain: the scroller is often not the frame but a
+    // shell/cap inside it (track inside the absolute layer, or
+    // the absolute layer itself). Tag every chain member that is
+    // a potential scroller so the CSS never clips it, whichever
+    // level X put the scroll container at. Single-media chains
+    // are excluded via the frame multi verdict: a lone video's
+    // wrapper must not gain overflow-x:auto.
+    const chainScrollX: Array<[HTMLElement, boolean]> = [];
+    for (const el of new Set([...caps, ...shells])) {
+      try {
+        if (frames.has(el)) continue; // handled with its verdict above
+        const inMulti = Array.from(multiFrames).some(
+          (f) => f.contains(el) || el.contains(f),
+        );
+        chainScrollX.push([el, inMulti && isScrollXElement(el)]);
+      } catch {
+        /* best effort per element */
+      }
+    }
+    // Arrows hidden by an earlier verdict whose frame left this
+    // pass (recycled node, media removed) must come back: only
+    // arrows a frame verdict claimed below stay hidden. Popup
+    // arrows are claimed by the clone's own frame verdict when
+    // the clone article is in the batch; a batch that does not
+    // include the popup never touches them (scope below).
+    const hiddenArrows = onlyArticles
+      ? activeArticles.flatMap((a) =>
+          Array.from(a.querySelectorAll<HTMLElement>(`.${ARROW_HIDDEN_CLASS}`)),
+        )
+      : Array.from(document.querySelectorAll<HTMLElement>(`.${ARROW_HIDDEN_CLASS}`));
+    const arrowsSeen = new Set<HTMLElement>();
+    for (const { frame, fit } of fitVerdicts) {
+      try {
         if (fit.fitW) {
           setVar(frame, FIT_W_VAR, `${fit.fitW}px`);
           setVar(frame, FIT_H_VAR, `${fit.fitH}px`);
@@ -1533,38 +2110,13 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
         /* best effort per frame */
       }
     }
-    // Ancestor chain: the scroller is often not the frame but a
-    // shell/cap inside it (track inside the absolute layer, or
-    // the absolute layer itself). Tag every chain member that is
-    // a potential scroller so the CSS never clips it, whichever
-    // level X put the scroll container at. Single-media chains
-    // are excluded via the frame multi verdict: a lone video's
-    // wrapper must not gain overflow-x:auto.
-    const multiFrames = new Set(
-      Array.from(frames).filter(([, m]) => m).map(([f]) => f),
-    );
-    for (const el of new Set([...caps, ...shells])) {
+    for (const [el, on] of chainScrollX) {
       try {
-        if (frames.has(el)) continue; // handled with its verdict above
-        const inMulti = Array.from(multiFrames).some(
-          (f) => f.contains(el) || el.contains(f),
-        );
-        toggleClass(el, SCROLL_X_CLASS, inMulti && isScrollXElement(el));
+        toggleClass(el, SCROLL_X_CLASS, on);
       } catch {
         /* best effort per element */
       }
     }
-    // Arrows hidden by an earlier verdict whose frame left this
-    // pass (recycled node, media removed) must come back: only
-    // arrows a frame verdict claimed above stay hidden. Popup
-    // arrows are claimed by the clone's own frame verdict when
-    // the clone article is in the batch; a batch that does not
-    // include the popup never touches them (scope below).
-    const hiddenArrows = onlyArticles
-      ? Array.from(onlyArticles).flatMap((a) =>
-          Array.from(a.querySelectorAll<HTMLElement>(`.${ARROW_HIDDEN_CLASS}`)),
-        )
-      : Array.from(document.querySelectorAll<HTMLElement>(`.${ARROW_HIDDEN_CLASS}`));
     for (const el of hiddenArrows) {
       try {
         if (!arrowsSeen.has(el)) removeClass(el, ARROW_HIDDEN_CLASS);
@@ -1572,8 +2124,17 @@ export function classifyMediaFrames(onlyArticles?: ReadonlySet<HTMLElement>): vo
         /* best effort per element */
       }
     }
+    // Record processed signatures AFTER tagging, so the stored
+    // signature describes the tagged steady state the next batch
+    // will compare against.
+    for (const article of activeArticles) {
+      if (article.isConnected) recordArticle(article, env);
+    }
   } catch {
     // Classification is best-effort; it must never break the page.
+  } finally {
+    inClassifyPass = false;
+    publishClassifyPerf();
   }
 }
 

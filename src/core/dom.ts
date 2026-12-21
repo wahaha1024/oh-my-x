@@ -981,6 +981,12 @@ export function carouselSlidesOf(root: Element): HTMLElement[] {
  * omx-scroll-x tag, or computed overflow-x when the element does
  * NOT carry omx-multi-photo (i.e. we have not overridden it).
  */
+// Computed scroll-snap/overflow verdict cache (scroll jank):
+// classification asks this of every chain element of every multi
+// frame on every pass. The verdict depends only on the element's
+// non-omx class + inline style, viewport bucket, root class, and
+// whether our multi tag is present (it owns overflow-x then).
+const scrollXCache = new WeakMap<HTMLElement, { sig: string; verdict: boolean }>();
 export function isPotentialScrollX(el: HTMLElement): boolean {
   if (el.classList.contains('omx-scroll-x')) return true;
   const cls = el.classList;
@@ -995,17 +1001,32 @@ export function isPotentialScrollX(el: HTMLElement): boolean {
   }
   const inlineOx = el.style.overflowX || el.style.overflow;
   if (inlineOx === 'auto' || inlineOx === 'scroll') return true;
+  const root = document.documentElement;
+  const sig = [
+    Array.from(cls).filter((c) => !c.startsWith('omx-')).join(' '),
+    (el.getAttribute('style') || '')
+      .split(';')
+      .filter((part) => /^(?:overflow|overflow-.+|scroll-snap-.+|display|position)\s*:/.test(part.trim()))
+      .join(';'),
+    Math.round((globalThis.innerWidth || 0) / 100),
+    root.className,
+    cls.contains('omx-multi-photo') ? 'm' : '',
+  ].join('|');
+  const cached = scrollXCache.get(el);
+  if (cached && cached.sig === sig) return cached.verdict;
+  let verdict = false;
   try {
     const cs = getComputedStyle(el);
     const snap = (cs as CSSStyleDeclaration & { scrollSnapType?: string }).scrollSnapType || '';
-    if (snap && snap !== 'none' && /(^|\s)x(\s|$)/.test(snap)) return true;
-    if (!cls.contains('omx-multi-photo')) {
-      if (cs.overflowX === 'auto' || cs.overflowX === 'scroll') return true;
+    if (snap && snap !== 'none' && /(^|\s)x(\s|$)/.test(snap)) verdict = true;
+    else if (!cls.contains('omx-multi-photo')) {
+      if (cs.overflowX === 'auto' || cs.overflowX === 'scroll') verdict = true;
     }
   } catch {
     /* jsdom / detached: class + inline signals only */
   }
-  return false;
+  scrollXCache.set(el, { sig, verdict });
+  return verdict;
 }
 
 /**

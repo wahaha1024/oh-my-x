@@ -547,7 +547,10 @@ export class WheelGesturePager {
    *  proves the gesture is still alive: refresh the gap clock
    *  without accumulating. */
   touch(now: number = Date.now()): void {
-    if (this.lockedDir !== 0 || this.acc !== 0) this.lastAt = now;
+    // Cap keepalive: an endless diagonal/vertical scroll over
+    // the carousel must not hold the lock forever and swallow
+    // the next deliberate swipe. Momentum tails decay ~1s.
+    if (this.lockedDir !== 0 && now - this.pagedAt <= 1500) this.lastAt = now;
   }
 
   /** Feed one horizontal delta (px); returns page direction or 0. */

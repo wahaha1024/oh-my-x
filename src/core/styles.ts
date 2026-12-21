@@ -118,9 +118,10 @@ const BASE_CSS = `
   height: 44px;
   display: grid;
   place-items: center;
-  background: var(--omx-glass-bg-soft);
-  -webkit-backdrop-filter: var(--omx-glass-blur);
-  backdrop-filter: var(--omx-glass-blur);
+  /* No backdrop-filter on the always-visible badge: it sits
+     fixed over the scrolling timeline and forced a blur
+     repaint of its backdrop every scroll frame. */
+  background: var(--omx-glass-bg);
   color: var(--omx-accent);
   border: 1px solid var(--omx-glass-border);
   border-radius: 50%;
@@ -306,9 +307,10 @@ const BASE_CSS = `
   place-items: center;
   border-radius: 50%;
   border: 1px solid var(--omx-glass-border);
-  background: var(--omx-glass-bg-soft);
-  -webkit-backdrop-filter: var(--omx-glass-blur);
-  backdrop-filter: var(--omx-glass-blur);
+  /* No backdrop-filter on the always-visible badge: it sits
+     fixed over the scrolling timeline and forced a blur
+     repaint of its backdrop every scroll frame. */
+  background: var(--omx-glass-bg);
   color: var(--omx-accent);
   font-size: 18px;
   cursor: pointer;
@@ -569,6 +571,12 @@ const BASE_CSS = `
 .omx-tweet-popup .omx-tp-body .omx-ratio-frame {
   aspect-ratio: var(--omx-frame-ratio-num) / 1 !important;
   height: auto !important;
+  /* New-DOM frame is its own spacer (h-0 + inline padding-bottom
+     %): the % resolves against the containing column, not the
+     capped frame width, and max-height caps only the content
+     box — padding adds beyond it (294x1198 frame, 366px images,
+     phaseAW). Neutralise it; aspect-ratio above is the height. */
+  padding-bottom: 0 !important;
 }
 /* Inner chain fills the synced frame (a native aspect shell
    shorter than the frame would leave the video/controls in a
@@ -650,6 +658,8 @@ const BASE_CSS = `
 .omx-tweet-popup .omx-tp-body .omx-media-shell.omx-multi-photo.omx-fit-frame {
   aspect-ratio: auto !important;
   height: min(var(--omx-frame-fit-h, 52vh), 52vh) !important;
+  /* Own-spacer padding would add past the pinned height. */
+  padding-bottom: 0 !important;
 }
 /* Dead carousel arrows (round 3): classify tags prev/next
    .omx-arrow-hidden when every slide is already visible
@@ -1838,6 +1848,17 @@ export function applyLayout(layout: LayoutSettings): void {
       max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       margin-inline: auto !important;
     }
+    /* Multi-photo frames stay left-aligned in full-media mode too:
+       the rule above outranks .omx-multi-photo's margin-inline:
+       0 auto (html[attr] adds specificity), so a height-capped
+       multi frame re-centred and the left blank returned for
+       fullWidthMedia users (2026-12-20 /i/history report; the
+       0.9.45 fix only covered the default mode). Popup rules
+       carry more classes and still centre inside the popup. */
+    html[data-omx-full-media="1"] .omx-media-frame.omx-multi-photo,
+    html[data-omx-full-media="1"] .omx-media-shell.omx-multi-photo {
+      margin-inline: 0 auto !important;
+    }
 
     /* Media size: the photo block takes a share of the post column
        (--omx-image-scale, default 0.5) instead of the full width, so
@@ -1899,6 +1920,8 @@ export function applyLayout(layout: LayoutSettings): void {
       height: 100% !important;
       max-height: 100% !important;
       aspect-ratio: auto !important;
+      /* Own-spacer padding would overflow the thumb box. */
+      padding-bottom: 0 !important;
       margin-inline: 0 !important;
     }
     /* Native condensed quote media cover-crops into the thumb
@@ -1986,11 +2009,28 @@ export function applyLayout(layout: LayoutSettings): void {
     .omx-media-shell.omx-ratio-frame {
       aspect-ratio: var(--omx-frame-ratio-num) / 1 !important;
       height: auto !important;
+      /* Neutralise the native spacer (phaseAW below-image blank):
+         the new-DOM frame is relative h-0 with inline
+         padding-bottom %, and that % resolves against the
+         containing column width, not the capped frame width —
+         width synced to cap*ratio (294px) while height stayed
+         124% of the 962px column (1198px), images capped at
+         366px, ~830px blank below. max-height cannot bound it:
+         it caps the h-0 content box, padding adds beyond.
+         One-way geometry: width min(100%, cap*ratio) +
+         aspect-ratio height, ratio from the inline spacer —
+         no rendered-height read, so no fit oscillation. The
+         old-DOM child spacer is untagged and untouched: its %
+         is of the frame width and already scales with it. */
+      padding-bottom: 0 !important;
     }
     .omx-ratio-frame .omx-media-cap,
     .omx-ratio-frame .omx-media-shell {
       height: 100% !important;
       max-height: 100% !important;
+      /* A tagged inner layer carrying its own spacer padding
+         would overflow the synced frame the same way. */
+      padding-bottom: 0 !important;
     }
     /* Player layers fill the synced frame in both dimensions
        (phaseAC round 2): videoComponent/videoPlayer/tweetPhoto/
@@ -2056,6 +2096,9 @@ export function applyLayout(layout: LayoutSettings): void {
     .omx-media-shell.omx-multi-photo.omx-fit-frame {
       aspect-ratio: auto !important;
       height: min(var(--omx-frame-fit-h, var(--omx-image-max-height, 50vh)), var(--omx-image-max-height, 50vh)) !important;
+      /* Own-spacer padding adds past the pinned height (live
+         fit frame 519x671 around 360px images, phaseAW). */
+      padding-bottom: 0 !important;
       /* New-DOM spacer frame (relative h-0 + padding-bottom
          child) kept its 1026px reserved height under 460px
          slides despite the height pin (flex stretch / spacer
@@ -2070,6 +2113,14 @@ export function applyLayout(layout: LayoutSettings): void {
       width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
       max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
       margin-inline: auto !important;
+    }
+    /* …but in full-media mode the timeline fit frame left-aligns
+       like other multi frames (this selector outranks the popup
+       centring rule, so it is scoped to full-media only; the
+       popup gif geometry regression caught the unscoped form). */
+    html[data-omx-full-media="1"] .omx-media-shell :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    html[data-omx-full-media="1"] .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      margin-inline: 0 auto !important;
     }
     /* The direct parent of the photo no longer sets the width (it used
        to, and that is what cropped the sides); it just fills the frame.
@@ -2136,6 +2187,18 @@ export function applyLayout(layout: LayoutSettings): void {
     .omx-media-shell,
     .omx-media-cap {
       max-height: var(--omx-image-max-height, 50vh) !important;
+    }
+    /* Layout/style containment on the frame (scroll jank): media
+       internals (player chrome, carousel track, lazy placeholders)
+       relayout constantly during scroll/playback; containment
+       keeps that work from invalidating layout outside the frame.
+       Not size/paint containment: the frame still sizes from its
+       spacer/aspect rules and overflow (arrows, badges) still
+       paints. Deliberately no content-visibility: off-screen
+       frames must keep their measured height or the virtual list
+       drifts. */
+    .omx-media-frame {
+      contain: layout style;
     }
     /* Outer aspect shells (video container, carousel absolute
        layer and its positioned parent, link-card / article-cover

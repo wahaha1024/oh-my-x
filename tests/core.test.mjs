@@ -120,6 +120,12 @@ test('WheelGesturePager: trackpad momentum burst pages once, next gesture pages 
   let tt = 0;
   for (let i = 0; i < 20; i++) { tt += 150; assert.equal(tail.feed(1, tt), 0); }
   assert.equal(tail.feed(60, tt + 150), 0, 'still locked: no gap ever exceeded');
+  // Off-axis keepalive is capped: endless vertical scroll over
+  // the carousel cannot hold the lock and swallow next swipe.
+  const keep = new WheelGesturePager();
+  assert.equal(keep.feed(60, 0), 1);
+  for (let t2 = 100; t2 <= 3000; t2 += 100) keep.touch(t2);
+  assert.equal(keep.feed(60, 3100), 1, 'touch cap releases after momentum window');
 });
 
 test('shouldInspectUrl: tweet endpoints in, DM/settings/upload out', async () => {
@@ -395,7 +401,7 @@ const quoteScopeModule = (async () => {
     stdin: {
       contents: [
         "export * from './src/core/dom.ts';",
-        "export { isQuoteFrame } from './src/features/mediaFrames.ts';",
+        "export { isQuoteFrame, classifyMediaFrames, classifyPerf } from './src/features/mediaFrames.ts';",
         "export { isLightboxFrameClickExcluded } from './src/ui/lightbox.ts';",
       ].join('\n'),
       resolveDir: fileURLToPath(new URL('..', import.meta.url)),
@@ -1428,4 +1434,87 @@ test('auditA header: connect hosts cover download/update, unused GM_deleteValue 
     assert.ok(header.includes(`// @connect      ${host}\n`), `@connect ${host}`);
   }
   assert.ok(!header.includes('GM_deleteValue'), 'unused grant removed');
+});
+
+// --- Scroll jank: processed-article signature skip ---
+const PERF_MEDIA = (name) => `
+  <div class="flex flex-col">
+    <div class="frame relative overflow-hidden">
+      <img src="https://pbs.twimg.com/media/${name}.jpg">
+    </div>
+  </div>`;
+
+test('classify signature: unchanged article skipped, wipe/change reclassifies', async () => {
+  const m = await quoteScopeModule;
+  globalThis.innerWidth = 1600;
+  globalThis.innerHeight = 900;
+  const { doc, article } = quoteDom(POST_TEXT('body') + PERF_MEDIA('perfskip1'));
+  const img = doc.querySelector('img');
+  Object.defineProperty(img, 'naturalWidth', { value: 800, configurable: true });
+  Object.defineProperty(img, 'naturalHeight', { value: 400, configurable: true });
+
+  const before = { ...m.classifyPerf };
+  m.classifyMediaFrames(new Set([article]));
+  const frame = doc.querySelector('.omx-media-frame');
+  assert.ok(frame, 'frame tagged on first pass');
+  assert.equal(frame.style.getPropertyValue('--omx-frame-ratio-num'), '2');
+  assert.equal(m.classifyPerf.skipped, before.skipped, 'first pass not skipped');
+
+  // Unchanged: skipped whole, zero verdict work.
+  const mid = { ...m.classifyPerf };
+  m.classifyMediaFrames(new Set([article]));
+  assert.equal(m.classifyPerf.skipped, mid.skipped + 1, 'unchanged article skipped');
+  assert.equal(m.classifyPerf.ratioVerdicts, mid.ratioVerdicts, 'no ratio verdict on skip');
+  assert.equal(m.classifyPerf.fitVerdicts, mid.fitVerdicts, 'no fit verdict on skip');
+
+  // React wiping our tag reclassifies even with identical inputs.
+  frame.classList.remove('omx-media-frame');
+  m.classifyMediaFrames(new Set([article]));
+  assert.equal(m.classifyPerf.skipped, mid.skipped + 1, 'wiped tag not skipped');
+  assert.ok(doc.querySelector('.omx-media-frame'), 'frame tag restored');
+
+  // Real media change (recycle to another post/media) reclassifies
+  // and the ratio verdict follows the new intrinsic size.
+  img.src = 'https://pbs.twimg.com/media/perfskip2.jpg';
+  Object.defineProperty(img, 'naturalWidth', { value: 400, configurable: true });
+  Object.defineProperty(img, 'naturalHeight', { value: 800, configurable: true });
+  const skippedBeforeChange = m.classifyPerf.skipped;
+  m.classifyMediaFrames(new Set([article]));
+  assert.equal(m.classifyPerf.skipped, skippedBeforeChange, 'changed media not skipped');
+  assert.equal(
+    doc.querySelector('.omx-media-frame').style.getPropertyValue('--omx-frame-ratio-num'),
+    '0.5',
+    'ratio follows recycled media',
+  );
+
+  // Force (resize/settings) always classifies.
+  const skippedBeforeForce = m.classifyPerf.skipped;
+  m.classifyMediaFrames(new Set([article]), { force: true });
+  assert.equal(m.classifyPerf.skipped, skippedBeforeForce, 'force bypasses signature');
+});
+
+test('classify ratio cache: known media ratio reused before load', async () => {
+  const m = await quoteScopeModule;
+  globalThis.innerWidth = 1600;
+  globalThis.innerHeight = 900;
+  // First render measures the media (natural size present).
+  const first = quoteDom(POST_TEXT('body') + PERF_MEDIA('perfcache1'));
+  const img1 = first.doc.querySelector('img');
+  Object.defineProperty(img1, 'naturalWidth', { value: 1200, configurable: true });
+  Object.defineProperty(img1, 'naturalHeight', { value: 400, configurable: true });
+  m.classifyMediaFrames(new Set([first.article]));
+  assert.equal(
+    first.doc.querySelector('.omx-media-frame').style.getPropertyValue('--omx-frame-ratio-num'),
+    '3',
+  );
+  // Fresh element, same media id, not loaded yet (natural 0): the
+  // bounded cache supplies the ratio instead of leaving the frame
+  // unsynced until load.
+  const second = quoteDom(POST_TEXT('body') + PERF_MEDIA('perfcache1'));
+  m.classifyMediaFrames(new Set([second.article]));
+  assert.equal(
+    second.doc.querySelector('.omx-media-frame').style.getPropertyValue('--omx-frame-ratio-num'),
+    '3',
+    'cached ratio applied pre-load',
+  );
 });

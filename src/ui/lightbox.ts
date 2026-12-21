@@ -160,6 +160,13 @@ function ensure(): void {
       const rawDx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX;
       const dx = normalizeWheelDelta(rawDx, event.deltaMode);
       const dy = normalizeWheelDelta(event.deltaY, event.deltaMode);
+      // Diagonal momentum tail: events failing the axis ratio
+      // still prove the gesture is alive — refresh the pager
+      // clock or a >180ms diagonal stretch false-unlocks and
+      // the resumed horizontal tail pages a second photo.
+      if (urls.length > 1 && dx !== 0 && !event.shiftKey && Math.abs(dx) <= Math.abs(dy) * 1.25) {
+        lightboxWheelPager.touch();
+      }
       if (urls.length > 1 && dx !== 0 && (event.shiftKey || Math.abs(dx) > Math.abs(dy) * 1.25)) {
         // One page per gesture: the pager accumulates trackpad
         // deltas to a threshold, then locks out the momentum
@@ -508,6 +515,19 @@ export function startLightbox(): void {
   // claim the gesture (no wrap, no scroll chaining into the
   // page) — wrapping is the arrows' behaviour, not a swipe's.
   const carouselPagers = new WeakMap<Element, WheelGesturePager>();
+  // Native viewer pager is a singleton, not per-element: React
+  // replaces the slide list node when the photo changes, and a
+  // per-element pager re-armed mid-momentum (photo/1 -> /3 in
+  // the 2026-12-20 browsing simulation).
+  const nativeViewerPager = new WheelGesturePager();
+  const pagerFor = (el: Element): WheelGesturePager => {
+    let pager = carouselPagers.get(el);
+    if (!pager) {
+      pager = new WheelGesturePager();
+      carouselPagers.set(el, pager);
+    }
+    return pager;
+  };
   document.addEventListener(
     'wheel',
     (event) => {
@@ -516,10 +536,45 @@ export function startLightbox(): void {
       const rawDx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX;
       const dx = normalizeWheelDelta(rawDx, event.deltaMode);
       const dy = normalizeWheelDelta(event.deltaY, event.deltaMode);
-      if (!dx || (!event.shiftKey && Math.abs(dx) <= Math.abs(dy) * 1.25)) return;
+      if (!dx) return;
+      const horizontal = event.shiftKey || Math.abs(dx) > Math.abs(dy) * 1.25;
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (target.closest('.omx-lightbox')) return; // own handler
+      // Native photo viewer (script lightbox off / direct
+      // /photo/N): X's own pager eats the whole trackpad
+      // momentum — one swipe jumped photo/1 -> photo/4 on
+      // /i/history (2026-12-20). The viewer is a dialog whose
+      // slides are role=list > role=listitem (verified real X);
+      // claim horizontal wheel there, page once per gesture via
+      // the viewer's own Arrow keys.
+      const nativeList = target.closest('[role="dialog"] [role="list"]');
+      if (
+        nativeList &&
+        /\/(photo|video)\/\d+/.test(location.pathname) &&
+        nativeList.querySelectorAll(':scope > [role="listitem"]').length >= 2 &&
+        nativeList.querySelector('img[src*="pbs.twimg.com/media/"], video')
+      ) {
+        const pager = nativeViewerPager;
+        if (!horizontal) {
+          pager.touch();
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        const dir = pager.feed(dx);
+        if (dir !== 0) {
+          document.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: dir > 0 ? 'ArrowRight' : 'ArrowLeft',
+              code: dir > 0 ? 'ArrowRight' : 'ArrowLeft',
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        }
+        return;
+      }
       const article = target.closest(ARTICLE_SELECTOR);
       if (!article) return;
       const scope = mediaScopeOf(article, target);
@@ -527,13 +582,14 @@ export function startLightbox(): void {
       if (!container || !container.contains(target)) return;
       const max = container.scrollWidth - container.clientWidth;
       if (max <= 4) return;
+      if (!horizontal) {
+        // Diagonal tail keeps the gesture alive (see lightbox).
+        pagerFor(container).touch();
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
-      let pager = carouselPagers.get(container);
-      if (!pager) {
-        pager = new WheelGesturePager();
-        carouselPagers.set(container, pager);
-      }
+      const pager = pagerFor(container);
       const dir = pager.feed(dx);
       if (dir === 0) return;
       if (dir > 0 && container.scrollLeft >= max - 4) return;

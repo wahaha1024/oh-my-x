@@ -1275,10 +1275,16 @@ test('read-later toggles add/remove with distinct toasts', async () => {
   const dom = makeDom(postFixture());
   const { window } = dom;
   window.eval(bundle);
-  await wait(60);
+  // Inline injection is rAF/observer-driven; fixed waits race
+  // under parallel test load (empty toast, 2026-12-20 check).
+  for (let i = 0; i < 40 && !window.document.querySelector('[data-omx-more]'); i++) {
+    await wait(50);
+  }
   const doc = window.document;
   clickOverflowItem(window, '稍后读');
-  await wait(80);
+  for (let i = 0; i < 40 && !/已加入稍后读/.test(doc.querySelector('.omx-toast')?.textContent || ''); i++) {
+    await wait(50);
+  }
   assert.match(doc.querySelector('.omx-toast')?.textContent || '', /已加入稍后读/);
   // Reopen the menu: the item reflects the active state.
   const more = doc.querySelector('[data-omx-more]');
@@ -1288,7 +1294,10 @@ test('read-later toggles add/remove with distinct toasts', async () => {
     .find((el) => el.textContent.includes('稍后读'));
   assert.equal(item.dataset.active, 'true');
   item.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
-  await wait(80);
+  for (let i = 0; i < 40 && ![...doc.querySelectorAll('.omx-toast')]
+    .some((el) => el.textContent.includes('已移除稍后读')); i++) {
+    await wait(50);
+  }
   const toasts = [...doc.querySelectorAll('.omx-toast')].map((el) => el.textContent);
   assert.ok(toasts.some((x) => x.includes('已移除稍后读')), `toasts: ${toasts}`);
 });
@@ -3554,6 +3563,47 @@ test('carousel arrows page timeline + popup, lightbox has nav', async () => {
   assert.equal(clone.car.scrollLeft, 0, 'popup prev pages back');
 });
 
+// 2026-12-20 /i/history: native photo viewer (script lightbox
+// off) ate the whole trackpad momentum, photo/1 -> photo/4 in
+// one swipe. Claim horizontal wheel in the dialog slide list
+// and page once per gesture via Arrow keys; diagonal tail
+// events keep the gesture alive.
+test('native photo viewer wheel burst pages once', async () => {
+  const dom = makeDom(`<main>
+    <div role="dialog"><div role="group"><div role="list">
+      <div role="listitem"><img src="https://pbs.twimg.com/media/n1.jpg"></div>
+      <div role="listitem"><img src="https://pbs.twimg.com/media/n2.jpg"></div>
+      <div role="listitem"><img src="https://pbs.twimg.com/media/n3.jpg"></div>
+    </div></div></div>
+  </main>`, undefined, 'https://x.com/alice/status/111/photo/1');
+  const { window } = dom;
+  window.eval(bundle);
+  await new Promise((r) => setTimeout(r, 60));
+  const doc = window.document;
+  const keys = [];
+  doc.addEventListener('keydown', (e) => keys.push(e.key));
+  const img = doc.querySelector('[role="listitem"] img');
+  const burst = (dx, dy, n) => {
+    for (let i = 0; i < n; i++) {
+      img.dispatchEvent(new window.WheelEvent('wheel',
+        { bubbles: true, cancelable: true, deltaX: dx, deltaY: dy }));
+    }
+  };
+  burst(20, 5, 10);
+  burst(3, 8, 20);
+  // React replaces the slide list node on photo change; the
+  // pager must not re-arm mid-momentum (photo/1 -> /3 live).
+  const list = doc.querySelector('[role="list"]');
+  const clone = list.cloneNode(true);
+  list.replaceWith(clone);
+  const img2 = clone.querySelector('[role="listitem"] img');
+  for (let i = 0; i < 10; i++) {
+    img2.dispatchEvent(new window.WheelEvent('wheel',
+      { bubbles: true, cancelable: true, deltaX: 20, deltaY: 5 }));
+  }
+  assert.deepEqual(keys, ['ArrowRight'], 'one swipe = one native page');
+});
+
 // --- 0.9.39: 12 interaction-hijack categories --------------------
 
 test('0.9.39 carousel: mixed media dots page timeline + popup clone, scroll-x tagged', async () => {
@@ -4206,14 +4256,30 @@ test('0.9.40 poster counting: single video not multi, carousel/quote scopes', as
     .map((f) => [...f.classList].filter((c) => c.startsWith('omx-')).sort().join('.')
       + '|' + f.style.getPropertyValue('--omx-frame-ratio-num'));
   const before = snapshot();
-  let mutations = 0;
-  const mo = new window.MutationObserver((ms) => { mutations += ms.length; });
+  let classMutations = 0;
+  const classLog = [];
+  const mo = new window.MutationObserver((ms) => {
+    for (const m of ms) if (m.attributeName === 'class') {
+      classMutations++;
+      classLog.push((m.target.className || '').toString().slice(0, 90));
+    }
+  });
   mo.observe(doc.documentElement, { attributes: true, subtree: true,
     attributeFilter: ['class', 'style'] });
   // Force two more classify passes via media style churn.
   for (const img of doc.querySelectorAll('img')) img.style.opacity = '1';
   await new Promise((r) => setTimeout(r, 250));
+  // Virtual-list transform churn (scroll) must not reclassify:
+  // no class writes at all (native-style reads are cached, so
+  // no strip/re-add churn either — scroll jank 2026-12-20).
+  classMutations = 0; classLog.length = 0;
+  for (const f of doc.querySelectorAll('.omx-media-frame')) {
+    f.style.transform = 'translateY(120px)';
+  }
+  await new Promise((r) => setTimeout(r, 250));
   mo.disconnect();
+  assert.equal(classMutations, 0,
+    'transform churn writes no classes: ' + classLog.join(' || '));
   assert.deepEqual(snapshot(), before, 'verdicts stable across reclassify passes');
 });
 

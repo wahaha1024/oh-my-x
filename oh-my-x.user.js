@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.48
+// @version      0.9.49
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -3201,6 +3201,25 @@ ${handle}`.toLowerCase();
     .omx-multi-photo [data-testid="tweetPhoto"]:has(video) div[style*="background-image"],
     .omx-cover-frame [data-testid="tweetPhoto"]:has(video) div[style*="background-image"] {
       background-size: cover !important;
+    }
+    /* Untagged multi spacer guard (phaseBD): if classification
+       has not tagged the frame yet (or capChain stopped below
+       the spacer), the native padding-bottom spacer still
+       reserves full-column height while the slides are capped
+       by the img max-height rule — hundreds of px of blank
+       below the media inside the post. Cap the spacer box
+       itself (border-box so max-height includes the padding).
+       Any media spacer: the max-height setting is meant to bound
+       media height everywhere; an untagged spacer must not
+       reserve more than the cap. */
+    :is([role="article"], article[data-testid="tweet"])
+      div[style*="padding-bottom"]:has(
+        img[src*="pbs.twimg.com/media/"],
+        img[src*="pbs.twimg.com/card_img/"],
+        video
+      ) {
+      max-height: var(--omx-image-max-height, 50vh) !important;
+      box-sizing: border-box !important;
     }
   `;
     const style = document.createElement("style");
@@ -9298,6 +9317,17 @@ ${handle}`.toLowerCase();
         const spacer = spacerRatioOf(child);
         if (spacer) return spacer;
       }
+    }
+    let anc = frame.parentElement;
+    while (anc && !anc.matches(ARTICLE_SELECTOR)) {
+      const ratio = spacerRatioOf(anc);
+      if (ratio) {
+        const ancMedia = anc.querySelectorAll(FRAME_MEDIA_SELECTOR).length;
+        if (ancMedia === media.length && !hasContentTextOutsidePlayer(anc)) {
+          return ratio;
+        }
+      }
+      anc = anc.parentElement;
     }
     return null;
   }

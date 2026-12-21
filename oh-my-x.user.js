@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.47
+// @version      0.9.48
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -1732,6 +1732,10 @@ ${handle}`.toLowerCase();
 .omx-tweet-popup .omx-tp-body .omx-media-shell:has(> .omx-media-frame, > .omx-media-shell):not(.omx-multi-photo) {
   overflow: visible !important;
 }
+.omx-tweet-popup .omx-tp-body .omx-multi-photo img[src*="pbs.twimg.com/media/"],
+.omx-tweet-popup .omx-tp-body .omx-multi-photo img[src*="pbs.twimg.com/card_img/"],
+.omx-tweet-popup .omx-tp-body .omx-quote-frame img[src*="pbs.twimg.com/media/"],
+.omx-tweet-popup .omx-tp-body .omx-quote-frame img[src*="pbs.twimg.com/card_img/"],
 .omx-tweet-popup .omx-tp-body .omx-multi-photo video,
 .omx-tweet-popup .omx-tp-body .omx-cover-frame video,
 .omx-tweet-popup .omx-tp-body .omx-multi-photo .omx-video-poster,
@@ -2822,13 +2826,29 @@ ${handle}`.toLowerCase();
       padding-bottom: 0 !important;
       margin-inline: 0 !important;
     }
+    /* Condensed thumb frame IS the native fixed box (w-24
+       shrink-0 aspect-square, phaseBB): filling 100% of the row
+       ballooned it to a 425px square. Pin it back to the native
+       width classify measured (--omx-thumb-w); square height
+       follows from aspect-ratio. */
+    .omx-media-frame:not(.omx-multi-photo)[style*="--omx-thumb-w"] {
+      width: var(--omx-thumb-w) !important;
+      max-width: var(--omx-thumb-w) !important;
+      height: auto !important;
+      max-height: var(--omx-thumb-w) !important;
+      aspect-ratio: 1 / 1 !important;
+      flex: none !important;
+    }
     /* Native condensed quote media cover-crops into the thumb
        box; contain + ratio-synced height left blank either side
-       (85x85 in a 171x87 box). */
-    .omx-quote-frame img[src*="pbs.twimg.com/media/"],
-    .omx-quote-frame img[src*="pbs.twimg.com/card_img/"],
-    .omx-quote-frame .omx-video-poster,
-    .omx-quote-frame video {
+       (85x85 in a 171x87 box). Compound frame+quote selectors:
+       the article img contain rule (0,2,2) outranked the bare
+       .omx-quote-frame img form (0,2,1), so the thumb still
+       letterboxed with ~93px blank below (phaseBB). */
+    .omx-media-frame.omx-quote-frame img[src*="pbs.twimg.com/media/"],
+    .omx-media-frame.omx-quote-frame img[src*="pbs.twimg.com/card_img/"],
+    .omx-media-frame.omx-quote-frame .omx-video-poster,
+    .omx-media-frame.omx-quote-frame video {
       object-fit: cover !important;
     }
     .omx-quote-frame [data-testid="tweetPhoto"] div[style*="background-image"] {
@@ -3141,14 +3161,26 @@ ${handle}`.toLowerCase();
       object-fit: contain !important;
     }
     /* Cover-fill where the cell/box aspect is imposed and differs
-       from the video's intrinsic aspect (phaseAC round 2): multi
+       from the medium's intrinsic aspect (phaseAC round 2): multi
        grid/carousel cells (portrait video in a near-square cell
        filled 0.59-0.89 with contain bars; native X uses cover
        there) and .omx-cover-frame (quote-card-imposed aspect).
        Crop like native, never distort, no bars. Contain stays
-       for single aspect-synced frames and for photos. */
+       for single aspect-synced frames, whose box already matches
+       the medium. Photos in multi cells were contain until
+       phaseBB (2026-12-21 user report): a landscape slide in a
+       1.176-aspect carousel cell letterboxed with 61-93px of
+       blank below the painted image — invisible to frame-box
+       measurements, which is why earlier scans read 3px. Link/
+       article card covers likewise cover: their container ratio
+       (1.91) differs from the image's (2.0). */
     /* Frame+multi/cover compound selectors: the article img
        contain rule above outranks a bare .omx-multi-photo img. */
+    .omx-media-frame.omx-multi-photo img[src*="pbs.twimg.com/media/"],
+    .omx-media-shell.omx-multi-photo img[src*="pbs.twimg.com/media/"],
+    .omx-media-frame.omx-multi-photo img[src*="pbs.twimg.com/card_img/"],
+    .omx-media-shell.omx-multi-photo img[src*="pbs.twimg.com/card_img/"],
+    .omx-media-frame.omx-ratio-frame img[src*="pbs.twimg.com/card_img/"],
     .omx-media-frame.omx-multi-photo video,
     .omx-media-shell.omx-multi-photo video,
     .omx-media-frame.omx-cover-frame video,
@@ -9046,6 +9078,7 @@ ${handle}`.toLowerCase();
   var QUOTE_CLASS = "omx-quote-frame";
   var QUOTE_BOX_CLASS = "omx-quote-box-capped";
   var QUOTE_BOX_W_VAR = "--omx-quote-box-w";
+  var THUMB_W_VAR = "--omx-thumb-w";
   var FIT_W_VAR = "--omx-frame-fit-w";
   var FIT_H_VAR = "--omx-frame-fit-h";
   var PLAYER_SELECTOR = '[data-testid="videoComponent"], [data-testid="videoPlayer"], [data-testid="tweetPhoto"], [data-testid="placementTracking"]';
@@ -9746,7 +9779,39 @@ ${handle}`.toLowerCase();
     const cardW = scope.getBoundingClientRect().width;
     const parentW = frame.parentElement?.getBoundingClientRect().width ?? 0;
     if (cardW <= 0 || parentW <= 0) return true;
-    return parentW < cardW * 0.45;
+    if (parentW < cardW * 0.45) return true;
+    if (condensedThumbWidth(frame)) {
+      const parent = frame.parentElement;
+      if (parent) {
+        const pcs = getComputedStyle(parent);
+        const rowFlex = (pcs.display === "flex" || pcs.display === "inline-flex") && !pcs.flexDirection.startsWith("column");
+        if (rowFlex) {
+          const fr = frame.getBoundingClientRect();
+          for (const t2 of scope.querySelectorAll(POST_TEXT_SELECTOR)) {
+            if (frame.contains(t2)) continue;
+            const tr = t2.getBoundingClientRect();
+            if (tr.width > 40 && fr.top < tr.bottom - 8 && tr.top < fr.bottom - 8 && (tr.right <= fr.left + 8 || tr.left >= fr.right - 8)) {
+              return true;
+            }
+          }
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  function condensedThumbWidth(frame) {
+    const cls = frame.className.toString();
+    if (!/(?:^|\s)(?:shrink-0|flex-none)(?:\s|$)/.test(cls)) return null;
+    if (!/(?:^|\s)aspect-square(?:\s|$)/.test(cls)) return null;
+    const m = cls.match(/(?:^|\s)w-(\d+(?:\.\d+)?)(?:\s|$)/);
+    if (m) {
+      const px = parseFloat(m[1]) * 4;
+      if (px >= 40 && px <= 240) return px;
+    }
+    const iw = parseFloat(frame.style.width);
+    if (frame.style.width.endsWith("px") && iw >= 40 && iw <= 240) return iw;
+    return null;
   }
   function quoteCardOf(frame) {
     const article = frame.closest(ARTICLE_SELECTOR);
@@ -9805,7 +9870,7 @@ ${handle}`.toLowerCase();
     return Array.from(el.classList).filter((c) => c.startsWith("omx-")).sort().join(" ");
   }
   function omxVarsOf(el) {
-    return [RATIO_VAR, FIT_W_VAR, FIT_H_VAR, "--omx-frame-w", QUOTE_BOX_W_VAR].map((name) => el.style.getPropertyValue(name)).join("|");
+    return [RATIO_VAR, FIT_W_VAR, FIT_H_VAR, "--omx-frame-w", QUOTE_BOX_W_VAR, THUMB_W_VAR].map((name) => el.style.getPropertyValue(name)).join("|");
   }
   function structureCount(article) {
     let count = article.querySelectorAll("*").length;
@@ -10120,6 +10185,7 @@ ${handle}`.toLowerCase();
             removeVar(el, LEGACY_RATIO_VAR);
             removeVar(el, FIT_W_VAR);
             removeVar(el, FIT_H_VAR);
+            removeVar(el, THUMB_W_VAR);
           }
           if (!frames.has(el) && !caps.has(el) && !shells.has(el)) {
             removeClass(el, SCROLL_X_CLASS);
@@ -10150,6 +10216,18 @@ ${handle}`.toLowerCase();
           classifyPerf.quoteVerdicts++;
           const quote = isQuoteFrame(frame);
           verdicts.push({
+            // Fixed thumb in a row beside text (condensed quote or
+            // summary link card): pin native width whoever owns it,
+            // or the single-frame width rule balloons it (phaseBB).
+            thumbW: (() => {
+              const tw = condensedThumbWidth(frame);
+              if (!tw) return null;
+              if (quote) return tw;
+              const parent = frame.parentElement;
+              if (!parent) return null;
+              const pcs = getComputedStyle(parent);
+              return (pcs.display === "flex" || pcs.display === "inline-flex") && !pcs.flexDirection.startsWith("column") ? tw : null;
+            })(),
             frame,
             isMulti,
             inlineW,
@@ -10192,6 +10270,8 @@ ${handle}`.toLowerCase();
           toggleClass(frame, SCROLL_X_CLASS, v.scrollX);
           toggleClass(frame, MULTI_CLASS, v.isMulti);
           toggleClass(frame, QUOTE_CLASS, v.quote);
+          if (v.thumbW) setVar(frame, THUMB_W_VAR, `${v.thumbW}px`);
+          else removeVar(frame, THUMB_W_VAR);
         } catch {
         }
       }
@@ -10434,6 +10514,7 @@ ${handle}`.toLowerCase();
       el.style.removeProperty(FIT_W_VAR);
       el.style.removeProperty(FIT_H_VAR);
       el.style.removeProperty(QUOTE_BOX_W_VAR);
+      el.style.removeProperty(THUMB_W_VAR);
     }
     for (const el of document.querySelectorAll("[data-omx-ratio-watch]")) {
       delete el.dataset.omxRatioWatch;

@@ -172,7 +172,7 @@ function ensure(): void {
         // deltas to a threshold, then locks out the momentum
         // tail (the old 250ms cooldown re-armed mid-tail and a
         // single swipe paged several photos).
-        const dir = lightboxWheelPager.feed(dx);
+        const dir = lightboxWheelPager.feed(dx, Date.now(), event.deltaMode !== 0);
         if (dir !== 0) step(dir);
         return;
       }
@@ -528,6 +528,13 @@ export function startLightbox(): void {
     }
     return pager;
   };
+  // Last carousel page time: a non-horizontal (diagonal tail)
+  // event only needs the expensive scope/container lookup to
+  // touch the locked pager when a page happened recently —
+  // otherwise touch() is a no-op and the lookup is pure cost
+  // on every vertical scroll event (Claude audit P2-4).
+  let lastCarouselPageAt = 0;
+  let lastCarouselContainer: Element | null = null;
   document.addEventListener(
     'wheel',
     (event) => {
@@ -538,6 +545,24 @@ export function startLightbox(): void {
       const dy = normalizeWheelDelta(event.deltaY, event.deltaMode);
       if (!dx) return;
       const horizontal = event.shiftKey || Math.abs(dx) > Math.abs(dy) * 1.25;
+      if (!horizontal) {
+        // Vertical/diagonal scroll (the overwhelming majority,
+        // trackpads emit tiny deltaX throughout): no DOM query,
+        // no mediaScopeOf, no scrollWidth layout read. The
+        // native pager touch is a cheap state check; the
+        // carousel touch needs its container, so only pay the
+        // lookup inside the post-page momentum window.
+        nativeViewerPager.touch();
+        if (Date.now() - lastCarouselPageAt > 2000) return;
+        const tailTarget = event.target;
+        if (!(tailTarget instanceof Element)) return;
+        // Diagonal tail is over the same container that paged:
+        // touch its pager directly, no scope lookup at all.
+        if (lastCarouselContainer?.contains(tailTarget)) {
+          pagerFor(lastCarouselContainer).touch();
+        }
+        return;
+      }
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (target.closest('.omx-lightbox')) return; // own handler
@@ -555,23 +580,37 @@ export function startLightbox(): void {
         nativeList.querySelectorAll(':scope > [role="listitem"]').length >= 2 &&
         nativeList.querySelector('img[src*="pbs.twimg.com/media/"], video')
       ) {
-        const pager = nativeViewerPager;
-        if (!horizontal) {
-          pager.touch();
-          return;
-        }
         event.preventDefault();
         event.stopPropagation();
-        const dir = pager.feed(dx);
+        const dir = nativeViewerPager.feed(dx, Date.now(), event.deltaMode !== 0);
         if (dir !== 0) {
-          document.dispatchEvent(
-            new KeyboardEvent('keydown', {
-              key: dir > 0 ? 'ArrowRight' : 'ArrowLeft',
-              code: dir > 0 ? 'ArrowRight' : 'ArrowLeft',
-              bubbles: true,
-              cancelable: true,
-            }),
-          );
+          // Dispatch from inside the dialog (focused element if
+          // it is in there, else the dialog/list) with bubbles,
+          // so the synthetic Arrow reaches listeners on the
+          // slide, dialog, document and window alike — a
+          // document-targeted event never propagates down to a
+          // dialog-bound handler (Claude audit P2-5). keyCode/
+          // which are set for handlers that read those instead
+          // of key (KeyboardEvent init cannot set them).
+          const dialog = nativeList.closest('[role="dialog"]');
+          const active = document.activeElement;
+          // Not an editable field inside the dialog (reply box):
+          // X's keyboard guard would swallow the Arrow there.
+          const activeUsable =
+            active instanceof Element &&
+            dialog?.contains(active) &&
+            !active.closest('input, textarea, [contenteditable="true"]');
+          const dispatchTarget = activeUsable ? active : (dialog ?? nativeList);
+          const keyEvent = new KeyboardEvent('keydown', {
+            key: dir > 0 ? 'ArrowRight' : 'ArrowLeft',
+            code: dir > 0 ? 'ArrowRight' : 'ArrowLeft',
+            bubbles: true,
+            cancelable: true,
+          });
+          const keyCode = dir > 0 ? 39 : 37;
+          Object.defineProperty(keyEvent, 'keyCode', { value: keyCode });
+          Object.defineProperty(keyEvent, 'which', { value: keyCode });
+          dispatchTarget.dispatchEvent(keyEvent);
         }
         return;
       }
@@ -582,16 +621,13 @@ export function startLightbox(): void {
       if (!container || !container.contains(target)) return;
       const max = container.scrollWidth - container.clientWidth;
       if (max <= 4) return;
-      if (!horizontal) {
-        // Diagonal tail keeps the gesture alive (see lightbox).
-        pagerFor(container).touch();
-        return;
-      }
       event.preventDefault();
       event.stopPropagation();
       const pager = pagerFor(container);
-      const dir = pager.feed(dx);
+      const dir = pager.feed(dx, Date.now(), event.deltaMode !== 0);
       if (dir === 0) return;
+      lastCarouselPageAt = Date.now();
+      lastCarouselContainer = container;
       if (dir > 0 && container.scrollLeft >= max - 4) return;
       if (dir < 0 && container.scrollLeft <= 4) return;
       scrollCarousel(scope, dir);

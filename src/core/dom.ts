@@ -1065,7 +1065,7 @@ export function carouselContainerOf(root: Element): HTMLElement | null {
 function carouselTargets(root: Element, container: HTMLElement): number[] {
   const max = Math.max(0, container.scrollWidth - container.clientWidth);
   const containerLeft = container.getBoundingClientRect().left;
-  const raw = carouselSlidesOf(root).map((media) => {
+  const slides = carouselSlidesOf(root).map((media) => {
     // The media element itself is the slide box (photo img, video,
     // poster img all fill their slide); fall back to the photo
     // anchor only when the img has no box of its own.
@@ -1073,14 +1073,56 @@ function carouselTargets(root: Element, container: HTMLElement): number[] {
     if (media.getBoundingClientRect().width === 0) {
       slide = media.closest('a') || media.parentElement || media;
     }
-    return container.scrollLeft + slide.getBoundingClientRect().left - containerLeft;
+    let rect = slide.getBoundingClientRect();
+    // Snap alignment lives on the slide wrapper, not the media
+    // (real X quote carousel: wrapper snap-align:center, slides
+    // narrower than the container). A left-aligned target there
+    // is unreachable — mandatory snap lands at the centred
+    // position (~130px short), so every repeated page recomputed
+    // the same target and the carousel stuck after one page
+    // (phaseBA5). Target the position snap will actually land
+    // on, measured on the snap wrapper itself. The computed
+    // value is the block/inline shorthand; the inline (second)
+    // component is the horizontal alignment.
+    let snapAlign = '';
+    for (let el: Element | null = slide; el && el !== container; el = el.parentElement) {
+      try {
+        const value = (getComputedStyle(el).scrollSnapAlign || '').trim();
+        const inline = value.split(/\s+/).pop() || '';
+        if (inline && inline !== 'none') {
+          const wrapperRect = el.getBoundingClientRect();
+          // A track-level ancestor wider than the container is
+          // not this slide's snap box; keep the media rect.
+          if (wrapperRect.width > 0 && wrapperRect.width <= container.clientWidth * 1.5) {
+            rect = wrapperRect;
+          }
+          snapAlign = inline;
+          break;
+        }
+      } catch { break; }
+    }
+    return {
+      left: container.scrollLeft + rect.left - containerLeft,
+      width: rect.width,
+      snapAlign,
+    };
   });
-  if (raw.length === 0) return [];
+  if (slides.length === 0) return [];
   // Normalise: the first slide sits at a padding/centring offset
   // (~65px real X), not 0 — unnormalised, "next" targeted that
   // offset and mandatory snap pulled straight back to 0.
-  const base = Math.min(...raw);
-  return raw.map((x) => Math.max(0, Math.min(max, x - base)));
+  const base = Math.min(...slides.map((s) => s.left));
+  return slides.map((s) => {
+    let target: number;
+    if (/\bcenter\b/.test(s.snapAlign)) {
+      target = s.left - (container.clientWidth - s.width) / 2;
+    } else if (/\bend\b/.test(s.snapAlign)) {
+      target = s.left - container.clientWidth + s.width + base;
+    } else {
+      target = s.left - base;
+    }
+    return Math.max(0, Math.min(max, target));
+  });
 }
 
 function applyCarouselScroll(container: HTMLElement, next: number): void {

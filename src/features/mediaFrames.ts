@@ -120,7 +120,8 @@
  * the scroller's own viewport.
  */
 
-import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselDotsOf, hasContentTextOutsidePlayer, isLikelyVideoPoster, allPostImagesOf, isQuoteCard, mediaScopeOf, quotedRegionsOf, tweetIdOf, isPotentialScrollX, isVideoPoster, postElements } from '../core/dom';
+import { ARTICLE_SELECTOR, COMMUNITY_NOTE_RE, POST_TEXT_SELECTOR, TRANSLATION_CHROME_RE, carouselArrowsOf, carouselDotsOf, hasContentTextOutsidePlayer, isLikelyVideoPoster, allPostImagesOf, isQuoteCard, mediaScopeOf, quotedRegionsOf, tweetIdOf, isPotentialScrollX, isVideoPoster, postElements } from '../core/dom';
+import { textSignal } from '../core/utils';
 
 const OLD_FRAME_SELECTOR =
   ':is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"])';
@@ -137,6 +138,8 @@ const POSTER_CLASS = 'omx-video-poster';
 const FIT_CLASS = 'omx-fit-frame';
 const ARROW_HIDDEN_CLASS = 'omx-arrow-hidden';
 const QUOTE_CLASS = 'omx-quote-frame';
+const QUOTE_BOX_CLASS = 'omx-quote-box-capped';
+const QUOTE_BOX_W_VAR = '--omx-quote-box-w';
 const FIT_W_VAR = '--omx-frame-fit-w';
 const FIT_H_VAR = '--omx-frame-fit-h';
 const PLAYER_SELECTOR =
@@ -1452,6 +1455,67 @@ export function isQuoteFrame(frame: HTMLElement): boolean {
   return parentW < cardW * 0.45;
 }
 
+/**
+ * The quote card box holding a wide-quote frame (the bordered
+ * role="link" card / nested quoted article / legacy region
+ * mediaScopeOf names, widened like isQuoteFrame), or null when
+ * the frame is the post's own media. Used to shrink the card
+ * box to its height-capped media (0.9.47): a double-vertical
+ * multi frame caps at max-height * ratio and left-aligns, but
+ * the quote box stayed full column width with a large blank on
+ * its right (bookmarks sim, popup + timeline).
+ */
+function quoteCardOf(frame: HTMLElement): HTMLElement | null {
+  const article = frame.closest<HTMLElement>(ARTICLE_SELECTOR);
+  if (!article) return null;
+  let root: Element = article;
+  let scope = mediaScopeOf(article, frame);
+  if (scope === article) {
+    const outer = article.parentElement?.closest<HTMLElement>(ARTICLE_SELECTOR);
+    if (!outer || !tweetIdOf(outer)) return null;
+    const inQuotedRegion = quotedRegionsOf(outer).some(
+      (region) => region === frame || region.contains(frame),
+    );
+    if (!inQuotedRegion) return null;
+    root = outer;
+    scope = mediaScopeOf(outer, frame);
+    if (scope === outer) return null;
+  }
+  for (
+    let card = frame.closest<HTMLElement>('[role="link"]');
+    card && root.contains(card);
+    card = card.parentElement?.closest<HTMLElement>('[role="link"]') ?? null
+  ) {
+    if (card === scope) break;
+    if (card.contains(scope) && isQuoteCard(root, card)) {
+      scope = card;
+      break;
+    }
+  }
+  if (scope === root || scope === frame) return null;
+  return scope as HTMLElement;
+}
+
+/**
+ * Narrowest readable inner width for a shrunk quote box. The
+ * media width wins when it is wider; long quoted text keeps a
+ * sane measure instead of being squeezed into a portrait
+ * frame's width, and the author row (name/handle/time, native
+ * ellipsis) never goes below 320px.
+ */
+function quoteBoxFloor(card: HTMLElement): number {
+  let textLen = 0;
+  for (const el of card.querySelectorAll(POST_TEXT_SELECTOR)) {
+    textLen += (el.textContent || '').trim().length;
+  }
+  const byText =
+    textLen <= 40 ? 280 : textLen <= 140 ? 400 : textLen <= 280 ? 480 : 560;
+  const hasAuthor = !!card.querySelector(
+    '[data-testid="User-Name"], img[src*="profile_images/"]',
+  );
+  return Math.max(byText, hasAuthor ? 320 : 280);
+}
+
 /** Processed-article signature (scroll jank): the layout observer
  *  queues an article for ANY element churn inside it (counts,
  *  player chrome, lazy placeholders), and reclassifying an
@@ -1463,7 +1527,11 @@ export function isQuoteFrame(frame: HTMLElement): boolean {
  *  + intrinsic dims, each medium's ancestor chain (identity,
  *  non-omx class, non-omx/transform inline style, role/testid/
  *  href), structure counts (post text / time / engagement / quote
- *  cards / buttons+labels / text length), frame + scroller
+ *  cards / buttons+labels), post-text content signal (length+hash
+ *  per body block, translation/community-note chrome flags,
+ *  quote-card residual presence — verdicts read that text, so an
+ *  in-place text swap must flip the signature; live counts and
+ *  player time are not body text and stay out), frame + scroller
  *  geometry buckets, and the environment (viewport, root class,
  *  full-media flag, image scale/max-height vars). Anything a
  *  verdict reads that changes flips the signature; resize and
@@ -1489,7 +1557,7 @@ function stripSignatureStyle(style: string): string {
   return relevantStyle(style, SIGNATURE_STYLE_PROPS);
 }
 const TAGGED_SELECTOR =
-  `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}, .${RATIO_CLASS}, .${COVER_CLASS}, .${POSTER_CLASS}, .${FIT_CLASS}, .${QUOTE_CLASS}, .${ARROW_HIDDEN_CLASS}`;
+  `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}, .${RATIO_CLASS}, .${COVER_CLASS}, .${POSTER_CLASS}, .${FIT_CLASS}, .${QUOTE_CLASS}, .${QUOTE_BOX_CLASS}, .${ARROW_HIDDEN_CLASS}`;
 function omxTokensOf(el: HTMLElement): string {
   return Array.from(el.classList)
     .filter((c) => c.startsWith('omx-'))
@@ -1497,7 +1565,7 @@ function omxTokensOf(el: HTMLElement): string {
     .join(' ');
 }
 function omxVarsOf(el: HTMLElement): string {
-  return [RATIO_VAR, FIT_W_VAR, FIT_H_VAR, '--omx-frame-w']
+  return [RATIO_VAR, FIT_W_VAR, FIT_H_VAR, '--omx-frame-w', QUOTE_BOX_W_VAR]
     .map((name) => el.style.getPropertyValue(name))
     .join('|');
 }
@@ -1514,8 +1582,9 @@ function structureCount(article: HTMLElement): number {
 function articleSignature(article: HTMLElement, env: string): string {
   const parts: string[] = [env];
   try {
+    const postTexts = article.querySelectorAll<HTMLElement>(POST_TEXT_SELECTOR);
     parts.push(
-      // Structure count, not text length: live counts / video
+      // Structure count, not raw text length: live counts / video
       // time text churn length without changing any verdict,
       // while a late card title / overlay arriving changes the
       // element count. No geometry reads here: clientWidth/
@@ -1524,18 +1593,57 @@ function articleSignature(article: HTMLElement, env: string): string {
       // column changes arrive via resize/settings (forced full
       // pass) or the environment part of the signature.
       `n${structureCount(article)}`,
-      `pt${article.querySelectorAll(POST_TEXT_SELECTOR).length}`,
+      `pt${postTexts.length}`,
       `tm${article.querySelectorAll('a[href*="/status/"] time').length}`,
       `eg${article.querySelectorAll('.x-engagement-button').length}`,
       `tp${article.querySelectorAll(PHOTO_SELECTOR).length}`,
     );
+    // Body-text content (Claude audit P2-2): quote/legacy
+    // verdicts read post text, translation chrome and
+    // community-note headers, but the signature captured none
+    // of it — X swapping text in place (译文/显示原文 or a note
+    // header appearing in an existing node, no element churn)
+    // left the article skipped with a stale quote verdict.
+    // Hash each body block (few KB at most); chrome flags only
+    // when a second body block makes the legacy-quote path
+    // reachable, matching legacyQuotedRegionOf's own gate, so
+    // ordinary posts pay no leaf scan.
+    for (const text of postTexts) {
+      parts.push(`tx${textSignal(text.textContent || '')}`);
+    }
+    if (postTexts.length >= 2) {
+      let hasTranslation = false;
+      let hasCommunityNote = false;
+      for (const el of article.querySelectorAll('span, div, button, a')) {
+        if (el.children.length !== 0) continue;
+        const leaf = (el.textContent || '').trim();
+        if (!leaf) continue;
+        if (!hasTranslation && TRANSLATION_CHROME_RE.test(leaf)) hasTranslation = true;
+        if (!hasCommunityNote && COMMUNITY_NOTE_RE.test(leaf)) hasCommunityNote = true;
+        if (hasTranslation && hasCommunityNote) break;
+      }
+      parts.push(`ch${hasTranslation ? 't' : ''}${hasCommunityNote ? 'c' : ''}`);
+    }
     for (const link of article.querySelectorAll<HTMLAnchorElement>(
       'a[href*="/status/"]',
     )) {
       parts.push(`s${link.getAttribute('href') || ''}`);
     }
     for (const card of article.querySelectorAll<HTMLElement>('[role="link"]')) {
-      parts.push(`q${elementId(card)}:${relevantClasses(card)}`);
+      // Residual presence for cards without a body block:
+      // isQuoteCard's time-only branch reads card text minus
+      // timestamps/separators. Presence only (not content), so
+      // player-duration/count churn inside a media card does
+      // not flip the signature every second.
+      let residual = '';
+      if (!card.querySelector(POST_TEXT_SELECTOR)) {
+        let text = card.textContent || '';
+        for (const time of card.querySelectorAll('time')) {
+          text = text.replace(time.textContent || '', ' ');
+        }
+        residual = /[^\s·•|/\\\-–—\d:]/u.test(text) ? 'r' : '';
+      }
+      parts.push(`q${elementId(card)}:${relevantClasses(card)}:${residual}`);
     }
     for (const btn of article.querySelectorAll<HTMLElement>(
       'button, [role="button"], [role="tab"], [role="radio"]',
@@ -2124,6 +2232,282 @@ export function classifyMediaFrames(
         /* best effort per element */
       }
     }
+    // Quote-box shrink (0.9.47): wide-quote media height-caps
+    // narrower than the quote card (double-vertical multi at
+    // max-height * ratio, left-aligned), leaving a large blank
+    // inside the bordered box on the right — popup and timeline
+    // alike. Tag the card with the capped media width (floored
+    // for readable quoted text/author) and let CSS shrink the
+    // box to it. Only frame widths that are stable under the
+    // shrink qualify: multi (min(100%, cap * ratio) — the box
+    // inner width lands on the frame width, a fixed point),
+    // popup frames (vw/680/cap formula, no % of the card),
+    // inline-px frames (definite px), and single frames at
+    // full-media/scale >= 1. A scaled single frame
+    // (scale * 100% of the card) would shrink again inside the
+    // shrunk box and spiral, so it keeps the full-width box.
+    // Condensed quote thumbs (v.quote) sit beside the text and
+    // never shrink the box. Hysteresis: once tagged, the
+    // current right blank is ~padding by construction, so the
+    // keep verdict compares the target against the card's
+    // available (parent) width instead of re-measuring blank —
+    // otherwise tag/remove would oscillate every pass.
+    try {
+      const layoutOn = !!document.getElementById('omx-layout-style');
+      const rootEl = document.documentElement;
+      const fullMedia = rootEl.getAttribute('data-omx-full-media') === '1';
+      let imageScale = 0.5;
+      try {
+        const parsed = parseFloat(
+          getComputedStyle(rootEl).getPropertyValue('--omx-image-scale'),
+        );
+        if (parsed > 0) imageScale = parsed;
+      } catch {
+        /* keep default */
+      }
+      // Timeline height cap in px, for the un-clamped formula
+      // floor below (--omx-image-max-height is a vh value).
+      let capPx = (globalThis.innerHeight || 0) / 2;
+      try {
+        const raw = getComputedStyle(rootEl)
+          .getPropertyValue('--omx-image-max-height')
+          .trim();
+        const parsed = parseFloat(raw);
+        if (parsed > 0) {
+          capPx = raw.endsWith('vh')
+            ? (parsed / 100) * (globalThis.innerHeight || 0)
+            : parsed;
+        }
+      } catch {
+        /* keep 50vh default */
+      }
+      interface QuoteBoxGroup {
+        frameW: number;
+        frameRight: number;
+        frameTop: number;
+        frameLeft: number;
+        // Un-clamped cap * ratio width (timeline): once the box
+        // shrinks, the frame's 100% clamps to the shrunk inner
+        // width, so a resize / max-height increase would never
+        // grow it back from the measured rect alone (ratchet-
+        // down, Gemini audit 0.9.47). The formula floor lets the
+        // target grow again; bounded by available width at the
+        // card stage. Fit frames are exempt: their measured
+        // shrink-to-content width is intentionally below cap.
+        formulaCapW: number;
+      }
+      const groups = new Map<HTMLElement, QuoteBoxGroup>();
+      for (const v of verdicts) {
+        try {
+          if (v.quote || v.cover) continue;
+          // Outermost frame only: a slide/cell frame inside the
+          // capped container must not drive the box width.
+          if (verdicts.some((o) => o !== v && o.frame.contains(v.frame))) {
+            continue;
+          }
+          const inPopup = !!v.frame.closest('.omx-tweet-popup');
+          if (!inPopup && !layoutOn) continue;
+          if (
+            !v.isMulti &&
+            !inPopup &&
+            !v.inlineW &&
+            !fullMedia &&
+            imageScale < 0.999
+          ) {
+            continue;
+          }
+          const card = quoteCardOf(v.frame);
+          if (!card) continue;
+          // A poll / link card inside the quote has its own
+          // full-width rows; shrinking to the media width could
+          // squeeze them, so those cards keep the full box.
+          if (
+            card.querySelector(
+              '[role="radio"], [data-testid="card.wrapper"]',
+            )
+          ) {
+            continue;
+          }
+          if (
+            card.classList.contains(FRAME_CLASS) ||
+            card.classList.contains(SHELL_CLASS)
+          ) {
+            continue;
+          }
+          const fr = v.frame.getBoundingClientRect();
+          const cr = card.getBoundingClientRect();
+          if (fr.width < 120 || cr.width < 320) continue;
+          // Media beside the quoted text (condensed layout the
+          // quote verdict missed): shrinking the box would
+          // squeeze the text column, never do it.
+          let besideText = false;
+          for (const t of card.querySelectorAll(POST_TEXT_SELECTOR)) {
+            const tr = t.getBoundingClientRect();
+            if (
+              tr.width > 40 &&
+              fr.top < tr.bottom - 8 &&
+              fr.left > tr.left + 40 &&
+              tr.right <= fr.left + 8
+            ) {
+              besideText = true;
+              break;
+            }
+          }
+          if (besideText) continue;
+          // Popup transient guard: classify can run during the
+          // modal rise animation / before the clone column
+          // settles, when the frame rect is scaled or flex-shrunk
+          // below its formula width (live phaseAZ: frame measured
+          // 602, box shrunk to 628, settled frame 680 overflowed
+          // the card by 53px and no later mutation reclassified).
+          // The popup width formula is definite (vw/680/52vh *
+          // ratio, natural-capped for single), so floor the
+          // target at the formula width, not the transient rect.
+          let formulaW = 0;
+          if (inPopup) {
+            formulaW = Math.min(
+              (globalThis.innerWidth || 0) * 0.64,
+              680,
+              (globalThis.innerHeight || 0) * 0.52 * (v.ratio || 999),
+            );
+            if (!v.isMulti) {
+              const natural = parseFloat(
+                v.frame.style.getPropertyValue('--omx-natural-w'),
+              );
+              if (natural > 0) formulaW = Math.min(formulaW, natural);
+            }
+          }
+          const formulaCapW =
+            !inPopup && v.ratio && !v.inlineW && !v.frame.classList.contains(FIT_CLASS)
+              ? capPx * v.ratio
+              : 0;
+          const group = groups.get(card);
+          if (group) {
+            group.frameW = Math.max(group.frameW, fr.width, formulaW);
+            group.formulaCapW = Math.max(group.formulaCapW, formulaCapW);
+            group.frameRight = Math.max(group.frameRight, fr.right);
+            group.frameTop = Math.min(group.frameTop, fr.top);
+            group.frameLeft = Math.min(group.frameLeft, fr.left);
+          } else {
+            groups.set(card, {
+              frameW: Math.max(fr.width, formulaW),
+              formulaCapW,
+              frameRight: fr.right,
+              frameTop: fr.top,
+              frameLeft: fr.left,
+            });
+          }
+        } catch {
+          /* best effort per frame */
+        }
+      }
+      const desired = new Set<HTMLElement>();
+      for (const [card, group] of groups) {
+        try {
+          const parent = card.parentElement;
+          if (!parent) continue;
+          const pcs = getComputedStyle(parent);
+          // A row-flex parent allocates the card a share of a
+          // row (condensed thumb layout); its content width is
+          // not the card's available width.
+          if (
+            (pcs.display === 'flex' || pcs.display === 'inline-flex') &&
+            !pcs.flexDirection.startsWith('column')
+          ) {
+            continue;
+          }
+          const pr = parent.getBoundingClientRect();
+          const available =
+            pr.width -
+            (parseFloat(pcs.paddingLeft) || 0) -
+            (parseFloat(pcs.paddingRight) || 0);
+          const cs = getComputedStyle(card);
+          const chromeX =
+            (parseFloat(cs.paddingLeft) || 0) +
+            (parseFloat(cs.paddingRight) || 0) +
+            (parseFloat(cs.borderLeftWidth) || 0) +
+            (parseFloat(cs.borderRightWidth) || 0);
+          const cr = card.getBoundingClientRect();
+          const contentRight =
+            cr.right -
+            (parseFloat(cs.paddingRight) || 0) -
+            (parseFloat(cs.borderRightWidth) || 0);
+          const effectiveFrameW = Math.max(
+            group.frameW,
+            Math.min(group.formulaCapW, Math.max(0, available - chromeX)),
+          );
+          const target = Math.ceil(
+            Math.max(effectiveFrameW, quoteBoxFloor(card)) + chromeX,
+          );
+          const blankRight = contentRight - group.frameRight;
+          const tagged = card.classList.contains(QUOTE_BOX_CLASS);
+          // Shrink-to-fit parent: available == current card
+          // width by construction, so a tagged steady state
+          // (target == card width) must keep the tag or it
+          // would remove/re-add every pass. Only a parent with
+          // real room beyond the card proves the box can grow
+          // back to full width.
+          const fitsAvailable =
+            target < available - 24 ||
+            (tagged && available <= cr.width + 24);
+          if (fitsAvailable && (blankRight > 56 || tagged)) {
+            setVar(card, QUOTE_BOX_W_VAR, `${target}px`);
+            addClass(card, QUOTE_BOX_CLASS);
+            desired.add(card);
+          }
+        } catch {
+          /* best effort per card */
+        }
+      }
+      // Stale shrink cleanup: cards in the classified articles
+      // (plus quote-box ancestors of a nested-article batch)
+      // that no longer qualify — media removed, recycled node,
+      // layout/scale change — lose the tag. A card whose frame
+      // was not in this batch (batch was a sibling subtree) is
+      // left for the pass that classifies its frame.
+      const cleanup = new Set<HTMLElement>();
+      if (onlyArticles) {
+        for (const article of activeArticles) {
+          for (const el of article.querySelectorAll<HTMLElement>(
+            `.${QUOTE_BOX_CLASS}`,
+          )) {
+            cleanup.add(el);
+          }
+          for (
+            let el: HTMLElement | null = article.parentElement;
+            el && !el.classList.contains('omx-tp-body');
+            el = el.parentElement
+          ) {
+            if (el.classList.contains(QUOTE_BOX_CLASS)) cleanup.add(el);
+          }
+        }
+      } else {
+        for (const el of document.querySelectorAll<HTMLElement>(
+          `.${QUOTE_BOX_CLASS}`,
+        )) {
+          cleanup.add(el);
+        }
+      }
+      for (const card of cleanup) {
+        try {
+          if (desired.has(card)) continue;
+          const frameOutsideBatch = Array.from(
+            card.querySelectorAll<HTMLElement>(`.${FRAME_CLASS}`),
+          ).some(
+            (f) =>
+              !verdicts.some((v) => v.frame === f) &&
+              !activeArticles.some((a) => a.contains(f)),
+          );
+          if (frameOutsideBatch && onlyArticles) continue;
+          removeClass(card, QUOTE_BOX_CLASS);
+          removeVar(card, QUOTE_BOX_W_VAR);
+        } catch {
+          /* best effort per card */
+        }
+      }
+    } catch {
+      /* quote-box shrink is best-effort */
+    }
     // Record processed signatures AFTER tagging, so the stored
     // signature describes the tagged steady state the next batch
     // will compare against.
@@ -2143,13 +2527,22 @@ export function classifyMediaFrames(
  *  lightbox/popup frame detection and leave inline vars behind. */
 export function clearMediaFrames(): void {
   const taggedSelector =
-    `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}, .${RATIO_CLASS}, .${COVER_CLASS}, .${POSTER_CLASS}, .${FIT_CLASS}, .${ARROW_HIDDEN_CLASS}, .${QUOTE_CLASS}`;
+    `.${FRAME_CLASS}, .${CAP_CLASS}, .${SHELL_CLASS}, .${MULTI_CLASS}, .${INLINE_CLASS}, .${SCROLL_X_CLASS}, .${RATIO_CLASS}, .${COVER_CLASS}, .${POSTER_CLASS}, .${FIT_CLASS}, .${ARROW_HIDDEN_CLASS}, .${QUOTE_CLASS}, .${QUOTE_BOX_CLASS}`;
   for (const el of document.querySelectorAll<HTMLElement>(taggedSelector)) {
-    el.classList.remove(FRAME_CLASS, CAP_CLASS, SHELL_CLASS, MULTI_CLASS, INLINE_CLASS, SCROLL_X_CLASS, RATIO_CLASS, COVER_CLASS, POSTER_CLASS, FIT_CLASS, ARROW_HIDDEN_CLASS, QUOTE_CLASS);
+    el.classList.remove(FRAME_CLASS, CAP_CLASS, SHELL_CLASS, MULTI_CLASS, INLINE_CLASS, SCROLL_X_CLASS, RATIO_CLASS, COVER_CLASS, POSTER_CLASS, FIT_CLASS, ARROW_HIDDEN_CLASS, QUOTE_CLASS, QUOTE_BOX_CLASS);
     el.style.removeProperty('--omx-frame-w');
     el.style.removeProperty(RATIO_VAR);
     el.style.removeProperty(LEGACY_RATIO_VAR);
     el.style.removeProperty(FIT_W_VAR);
     el.style.removeProperty(FIT_H_VAR);
+    el.style.removeProperty(QUOTE_BOX_W_VAR);
+  }
+  // Pending ratio watches: the once listener stays armed, but
+  // its dedupe flag must not survive an off->on cycle — if the
+  // media loads while disabled (listener fires, classify is
+  // skipped) or never fires, a stale flag would block
+  // watchMediaRatio from ever re-arming that medium.
+  for (const el of document.querySelectorAll<HTMLElement>('[data-omx-ratio-watch]')) {
+    delete el.dataset.omxRatioWatch;
   }
 }

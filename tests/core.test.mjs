@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clamp, debounce, renderFilename, safeFilename, formatRelativeTime, withMediaName, WheelGesturePager, normalizeWheelDelta } from './.build/utils.mjs';
+import { clamp, debounce, renderFilename, safeFilename, formatRelativeTime, withMediaName, WheelGesturePager, normalizeWheelDelta, textSignal, shapeClassChanged } from './.build/utils.mjs';
 
 test('renderFilename replaces known vars and keeps unknown ones', () => {
   assert.equal(
@@ -126,6 +126,53 @@ test('WheelGesturePager: trackpad momentum burst pages once, next gesture pages 
   assert.equal(keep.feed(60, 0), 1);
   for (let t2 = 100; t2 <= 3000; t2 += 100) keep.touch(t2);
   assert.equal(keep.feed(60, 3100), 1, 'touch cap releases after momentum window');
+  // Rapid intentional mouse notches inside the lock window
+  // each page (Claude audit P2-3): pixel-mode 120px notches
+  // 80ms apart, and line-mode (discrete) notches likewise.
+  const rapid = new WheelGesturePager();
+  assert.equal(rapid.feed(120, 0), 1);
+  assert.equal(rapid.feed(120, 80), 1, 'second rapid notch pages');
+  assert.equal(rapid.feed(120, 160), 1, 'third rapid notch pages');
+  assert.equal(rapid.feed(-120, 240), -1, 'rapid reverse notch pages back');
+  const lines = new WheelGesturePager();
+  assert.equal(lines.feed(normalizeWheelDelta(3, 1), 0, true), 1);
+  assert.equal(lines.feed(normalizeWheelDelta(3, 1), 90, true), 1,
+    'line-mode notch inside lock pages');
+  // Trackpad momentum with large deltas at high frequency is
+  // still one page: no >=40ms gap before the large deltas.
+  const flick = new WheelGesturePager();
+  const flickPages = [];
+  let ft = 0;
+  for (const d of [30, 90, 110, 95, 80, 60, 40, 25, 15, 8, 4, 2]) {
+    const dir = flick.feed(d, ft); if (dir) flickPages.push(dir); ft += 16;
+  }
+  assert.deepEqual(flickPages, [1], 'fast flick momentum pages once');
+  // A large delta <50ms after the previous event (free-spin /
+  // resumed tail) does not re-page.
+  const spin = new WheelGesturePager();
+  assert.equal(spin.feed(120, 0), 1);
+  assert.equal(spin.feed(120, 20), 0, 'notch <50ms later swallowed');
+  // Coalesced momentum after a jank stall can exceed a notch's
+  // ~120px; >200px in pixel mode is not treated as a notch.
+  const coalesced = new WheelGesturePager();
+  assert.equal(coalesced.feed(60, 0), 1);
+  assert.equal(coalesced.feed(260, 120), 0, 'oversized delta not a notch');
+});
+
+test('textSignal / shapeClassChanged: signature + class-observer gates', () => {
+  assert.equal(textSignal('hello'), textSignal('hello'));
+  assert.notEqual(textSignal('hello'), textSignal('hellp'), 'in-place edit flips');
+  assert.notEqual(textSignal('显示原文'), textSignal('翻译自 英语'));
+  assert.notEqual(textSignal(''), textSignal('x'));
+  // Our own tagging never qualifies; state churn neither.
+  assert.equal(shapeClassChanged('a b', 'a b omx-media-frame omx-multi-photo'), false);
+  assert.equal(shapeClassChanged('hover:bg-x opacity-50', 'hover:bg-y opacity-100'), false);
+  assert.equal(shapeClassChanged('aspect-video overflow-hidden', 'aspect-square overflow-hidden'), true);
+  assert.equal(shapeClassChanged('w-full', 'w-1/2'), true);
+  assert.equal(shapeClassChanged(null, 'flex flex-col'), true);
+  assert.equal(shapeClassChanged('flex', 'flex'), false);
+  // RNW atomic r-* churn (colour/hover) must not pass the gate.
+  assert.equal(shapeClassChanged('r-1a2b3c', 'r-4d5e6f'), false);
 });
 
 test('shouldInspectUrl: tweet endpoints in, DM/settings/upload out', async () => {
@@ -1491,6 +1538,73 @@ test('classify signature: unchanged article skipped, wipe/change reclassifies', 
   const skippedBeforeForce = m.classifyPerf.skipped;
   m.classifyMediaFrames(new Set([article]), { force: true });
   assert.equal(m.classifyPerf.skipped, skippedBeforeForce, 'force bypasses signature');
+});
+
+test('classify signature: in-place text/chrome swap reclassifies (P2-2)', async () => {
+  const m = await quoteScopeModule;
+  globalThis.innerWidth = 1600;
+  globalThis.innerHeight = 900;
+  // Two body blocks (legacy-quote candidate) + a chrome leaf
+  // whose text X can swap in place with no element churn.
+  const { doc, article } = quoteDom(
+    POST_TEXT('outer body') +
+    `<div class="legacy-block">${POST_TEXT('second body')}<span class="chrome-leaf"></span></div>` +
+    PERF_MEDIA('textsig1'),
+  );
+  const img = doc.querySelector('img');
+  Object.defineProperty(img, 'naturalWidth', { value: 800, configurable: true });
+  Object.defineProperty(img, 'naturalHeight', { value: 400, configurable: true });
+  m.classifyMediaFrames(new Set([article]));
+  let skipped = m.classifyPerf.skipped;
+  m.classifyMediaFrames(new Set([article]));
+  assert.equal(m.classifyPerf.skipped, skipped + 1, 'unchanged skipped');
+
+  // Translation chrome appears in the existing leaf: signature
+  // must flip (legacy verdict would change), not skip.
+  doc.querySelector('.chrome-leaf').textContent = '翻译自 英语';
+  skipped = m.classifyPerf.skipped;
+  m.classifyMediaFrames(new Set([article]));
+  assert.equal(m.classifyPerf.skipped, skipped, 'chrome text swap not skipped');
+
+  // Body text edited in place likewise.
+  skipped = m.classifyPerf.skipped;
+  m.classifyMediaFrames(new Set([article]));
+  assert.equal(m.classifyPerf.skipped, skipped + 1, 'settled again skipped');
+  doc.querySelectorAll('.text-body')[1].textContent = 'second body edited';
+  skipped = m.classifyPerf.skipped;
+  m.classifyMediaFrames(new Set([article]));
+  assert.equal(m.classifyPerf.skipped, skipped, 'body text edit not skipped');
+});
+
+test('scrollCarousel: snap-align center slides page repeatedly (phaseBA5)', async () => {
+  const m = await quoteScopeModule;
+  const slide = (n) =>
+    `<div class="slide" style="scroll-snap-align:center"><img src="https://pbs.twimg.com/media/snap${n}.jpg"></div>`;
+  const { doc, article } = quoteDom(
+    POST_TEXT('carousel') +
+    `<div class="cont" style="overflow-x:auto;scroll-snap-type:x mandatory">${slide(1)}${slide(2)}${slide(3)}</div>`,
+  );
+  const cont = doc.querySelector('.cont');
+  Object.defineProperty(cont, 'clientWidth', { value: 579, configurable: true });
+  Object.defineProperty(cont, 'scrollWidth', { value: 1200, configurable: true });
+  cont.getBoundingClientRect = () => ({ left: 0, width: 579, height: 400, right: 579, top: 0, bottom: 400 });
+  // Slide content lefts 13/311/608, width 292 (real-X quote
+  // carousel geometry): centre-snap landings are
+  // left - (579-292)/2 = -130/168/465, clamped to 0/168/465.
+  const lefts = [13, 311, 608];
+  doc.querySelectorAll('img').forEach((img, i) => {
+    img.getBoundingClientRect = () => ({
+      left: lefts[i] - cont.scrollLeft, width: 292, height: 400,
+      right: lefts[i] - cont.scrollLeft + 292, top: 0, bottom: 400,
+    });
+  });
+  cont.scrollLeft = 0;
+  assert.equal(m.scrollCarousel(article, 1), true);
+  assert.equal(Math.round(cont.scrollLeft), 168, 'first page lands at centre snap');
+  assert.equal(m.scrollCarousel(article, 1), true);
+  assert.equal(Math.round(cont.scrollLeft), 465, 'second page advances (not stuck)');
+  assert.equal(m.scrollCarousel(article, -1), true);
+  assert.equal(Math.round(cont.scrollLeft), 168, 'page back');
 });
 
 test('classify ratio cache: known media ratio reused before load', async () => {

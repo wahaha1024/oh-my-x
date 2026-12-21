@@ -684,6 +684,42 @@ ${post(418, 'timeOnly', `<div role="link" class="time-card">
     <a href="/alice/status/418"><time>1h</time></a>
   </div>
   ${videoCase('timeOnly', '16/9', 1920, 1080, thumb)}`)}
+${post(419, 'quoteMulti', `<div role="link" class="quoteMulti-card"
+    style="border:1px solid #333;border-radius:16px;padding:12px">
+    <div><a href="/bob"><span>Bob</span></a>
+    <a href="/bob/status/4191"><time>2h</time></a></div>
+    <div dir="auto" class="text-body font-normal quoteMulti-text">quoted double vertical photos</div>
+    <div class="quoteMulti-frame relative w-full overflow-hidden" style="aspect-ratio: 1/1">
+      <div style="display:grid;grid-template-columns:1fr 1fr;height:100%">
+        <div class="relative overflow-hidden">
+          <a href="/bob/status/4191/photo/1"><img class="absolute inset-0 w-full h-full" alt=""
+            src="https://pbs.twimg.com/media/qm1.jpg"></a>
+        </div>
+        <div class="relative overflow-hidden">
+          <a href="/bob/status/4191/photo/2"><img class="absolute inset-0 w-full h-full" alt=""
+            src="https://pbs.twimg.com/media/qm2.jpg"></a>
+        </div>
+      </div>
+    </div>
+  </div>`)}
+${post(420, 'quoteMultiLong', `<div role="link" class="quoteMultiLong-card"
+    style="border:1px solid #333;border-radius:16px;padding:12px">
+    <div><a href="/bob"><span>Bob</span></a>
+    <a href="/bob/status/4201"><time>2h</time></a></div>
+    <div dir="auto" class="text-body font-normal quoteMultiLong-text">${'A long quoted post that needs a readable measure and must not be squeezed into the portrait media width. '.repeat(6)}</div>
+    <div class="quoteMultiLong-frame relative w-full overflow-hidden" style="aspect-ratio: 3/4">
+      <div style="display:grid;grid-template-columns:1fr 1fr;height:100%">
+        <div class="relative overflow-hidden">
+          <a href="/bob/status/4201/photo/1"><img class="absolute inset-0 w-full h-full" alt=""
+            src="https://pbs.twimg.com/media/ql1.jpg"></a>
+        </div>
+        <div class="relative overflow-hidden">
+          <a href="/bob/status/4201/photo/2"><img class="absolute inset-0 w-full h-full" alt=""
+            src="https://pbs.twimg.com/media/ql2.jpg"></a>
+        </div>
+      </div>
+    </div>
+  </div>`)}
 </main>
 <div id="result">pending</div>
 <script>
@@ -767,6 +803,45 @@ ${post(418, 'timeOnly', `<div role="link" class="time-card">
     // Quote-frame scope sync (finding 7): pure-media quote thumb
     // is tagged, link-card cover and own frame beside a
     // time-only card are not.
+    // Quote-box shrink (0.9.47): height-capped wide-quote media
+    // must shrink the bordered card to the media width (floored
+    // for long text); condensed pure-media quote keeps its box.
+    const quoteBox = (cls, root = document) => {
+      const card = root.querySelector('.' + cls + '-card');
+      const frame = root.querySelector('.' + cls + '-frame');
+      const text = root.querySelector('.' + cls + '-text');
+      if (!card || !frame) return null;
+      const cr = card.getBoundingClientRect();
+      const fr = frame.getBoundingClientRect();
+      return {
+        cardW: Math.round(cr.width), frameW: Math.round(fr.width),
+        frameH: Math.round(fr.height),
+        blankRight: Math.round(cr.right - fr.right),
+        blankLeft: Math.round(fr.left - cr.left),
+        tagged: card.classList.contains('omx-quote-box-capped'),
+        varW: card.style.getPropertyValue('--omx-quote-box-w') || null,
+        textW: text ? Math.round(text.getBoundingClientRect().width) : null,
+        textOverflow: text ? text.scrollWidth - text.clientWidth : null,
+      };
+    };
+    cases.quoteMultiBox = quoteBox('quoteMulti');
+    cases.quoteMultiLongBox = quoteBox('quoteMultiLong');
+    cases.quoteWideBox = (() => {
+      const card = document.querySelector('[data-case="quoteWide"] .quote-card');
+      const frame = document.querySelector('.quoteWide-frame');
+      if (!card || !frame) return null;
+      const cr = card.getBoundingClientRect();
+      const fr = frame.getBoundingClientRect();
+      return { cardW: Math.round(cr.width), frameW: Math.round(fr.width),
+        blankRight: Math.round(cr.right - fr.right),
+        tagged: card.classList.contains('omx-quote-box-capped') };
+    })();
+    cases.quotePureBox = (() => {
+      const card = document.querySelector('[data-case="quotePure"] .quote-card');
+      if (!card) return null;
+      return { cardW: Math.round(card.getBoundingClientRect().width),
+        tagged: card.classList.contains('omx-quote-box-capped') };
+    })();
     cases.quoteFrameTags = {
       quotePure: !!document.querySelector('[data-case="quotePure"] .omx-quote-frame'),
       linkCard: !!document.querySelector('[data-case="linkCard"] .omx-quote-frame'),
@@ -803,11 +878,28 @@ ${post(418, 'timeOnly', `<div role="link" class="time-card">
           component: box(popup3.querySelector('.oldPort-component')),
           controls: box(popup3.querySelector('.oldPort-controls')),
         } : null;
+        popup3?.querySelector('.omx-tp-close')?.click();
+        document.querySelector('[data-case="quoteMulti"] .text-body').click();
+        setTimeout(() => {
+        const popup4 = document.querySelector('.omx-tweet-popup');
+        cases.popupQuoteMultiBox = popup4 && !popup4.hidden
+          ? quoteBox('quoteMulti', popup4) : null;
+        popup4?.querySelector('.omx-tp-close')?.click();
+        // Ratchet-down guard (Gemini audit): raising the height
+        // cap must grow the shrunk quote box back — the frame's
+        // 100% is clamped by the shrunk card, so only the
+        // un-clamped cap*ratio formula floor can recover it.
+        document.documentElement.style.setProperty('--omx-image-max-height', '80vh');
+        window.dispatchEvent(new Event('resize'));
+        setTimeout(() => {
+        cases.quoteMultiBoxCapUp = quoteBox('quoteMulti');
         document.getElementById('result').textContent = JSON.stringify({
           innerWidth: window.innerWidth, innerHeight: window.innerHeight,
           column: Math.round(document.querySelector('main').getBoundingClientRect().width),
           cases,
         });
+        }, 900);
+        }, 600);
         }, 600);
       }, 600);
     }, 600);
@@ -934,6 +1026,68 @@ test('video geometry: aspect-synced frames, no letterbox, wide column short view
       `${name} link-card cover not a quote frame`);
     assert.equal(r.cases.quoteFrameTags.timeOnly, false,
       `${name} own frame beside time-only card not a quote frame`);
+    // Quote-box shrink (0.9.47): double-vertical multi frame
+    // caps at cap * 1 = ~427 in the 1700 column; the bordered
+    // card must shrink to frame + padding/border instead of
+    // leaving ~1250px blank inside its right border.
+    const qm = r.cases.quoteMultiBox;
+    assert.ok(qm, `${name} quoteMulti box measured`);
+    assert.equal(qm.tagged, true, `${name} quoteMulti card shrink-tagged`);
+    assert.ok(Math.abs(qm.frameW - cap) <= 3,
+      `${name} quoteMulti frame ~cap ${Math.round(cap)}, got ${qm.frameW}`);
+    assert.ok(Math.abs(qm.cardW - (qm.frameW + 26)) <= 3,
+      `${name} quoteMulti card ${qm.cardW} == frame ${qm.frameW} + chrome`);
+    assert.ok(qm.blankRight <= 16 && qm.blankLeft <= 16,
+      `${name} quoteMulti blanks L${qm.blankLeft}/R${qm.blankRight} are padding only`);
+    assert.ok(qm.textW <= qm.cardW - 24 && qm.textOverflow <= 1,
+      `${name} quoteMulti text wraps in box (w ${qm.textW}, overflow ${qm.textOverflow})`);
+    // Long quoted text: box floors at 560 inner instead of
+    // squeezing into the 3/4 frame (~320), still far below the
+    // 1700 column.
+    const ql = r.cases.quoteMultiLongBox;
+    assert.ok(ql, `${name} quoteMultiLong box measured`);
+    assert.equal(ql.tagged, true, `${name} quoteMultiLong card shrink-tagged`);
+    assert.ok(Math.abs(ql.frameW - cap * 3 / 4) <= 3,
+      `${name} quoteMultiLong frame ~${Math.round(cap * 3 / 4)}, got ${ql.frameW}`);
+    assert.ok(ql.cardW >= 560 + 26 - 3 && ql.cardW <= 560 + 26 + 3,
+      `${name} quoteMultiLong card floored ~586, got ${ql.cardW}`);
+    assert.ok(ql.textW >= 540 && ql.textOverflow <= 1,
+      `${name} quoteMultiLong text readable (w ${ql.textW}, overflow ${ql.textOverflow})`);
+    // Condensed pure-media quote: thumb beside text, box untouched.
+    assert.equal(r.cases.quotePureBox.tagged, false,
+      `${name} condensed quote box not shrunk`);
+    assert.ok(r.cases.quotePureBox.cardW > 1600,
+      `${name} condensed quote card full width, got ${r.cases.quotePureBox.cardW}`);
+    // Single wide-quote video: shrinks only when the frame width
+    // is stable under the shrink (scale 1 / full-media); at
+    // scale 0.5 the % width would spiral, box stays full.
+    const qw = r.cases.quoteWideBox;
+    if (name === 'scale 0.5') {
+      assert.equal(qw.tagged, false, `${name} scaled single quote box not shrunk`);
+      assert.ok(qw.cardW > 1600, `${name} scaled single quote card full, got ${qw.cardW}`);
+    } else {
+      assert.equal(qw.tagged, true, `${name} single quote box shrink-tagged`);
+      assert.ok(qw.cardW <= 340 && qw.blankRight <= 64,
+        `${name} single quote card ${qw.cardW} hugs frame ${qw.frameW} (blankR ${qw.blankRight})`);
+    }
+    // Popup clone: quote card shrinks to the popup-capped frame
+    // (52vh * 1) + chrome, no large blank inside the border.
+    const pq = r.cases.popupQuoteMultiBox;
+    assert.ok(pq, `${name} popup quoteMulti box measured`);
+    assert.equal(pq.tagged, true, `${name} popup quote card shrink-tagged`);
+    assert.ok(pq.blankRight <= 20 && pq.blankLeft <= 20,
+      `${name} popup quote blanks L${pq.blankLeft}/R${pq.blankRight} are padding only`);
+    assert.ok(Math.abs(pq.cardW - (pq.frameW + 26)) <= 4,
+      `${name} popup quote card ${pq.cardW} == frame ${pq.frameW} + chrome`);
+    assert.ok(pq.textOverflow <= 1,
+      `${name} popup quote text no overflow (${pq.textOverflow})`);
+    const qu = r.cases.quoteMultiBoxCapUp;
+    assert.ok(qu, `${name} quoteMulti cap-up box measured`);
+    assert.equal(qu.tagged, true, `${name} quoteMulti still shrink-tagged after cap up`);
+    assert.ok(Math.abs(qu.frameW - r.innerHeight * 0.8) <= 4,
+      `${name} quoteMulti frame grows to 80vh cap ${Math.round(r.innerHeight * 0.8)}, got ${qu.frameW}`);
+    assert.ok(Math.abs(qu.cardW - (qu.frameW + 26)) <= 4 && qu.blankRight <= 16,
+      `${name} quoteMulti card grows with frame (${qu.cardW} vs frame ${qu.frameW}, blankR ${qu.blankRight})`);
     // Carousel still scrolls horizontally inside the shrunk frame.
     assert.equal(r.cases.multiTrack.overflowX, 'auto', `${name} track overflow-x auto`);
     assert.ok(r.cases.multiTrack.scrollWidth > r.cases.multiTrack.clientWidth,
@@ -1133,6 +1287,60 @@ ${post(508, 'tall2', `<div class="flex flex-col">
     </div>
   </nav>
 </div>`)}
+
+${post(509, 'spacerMulti', `<div class="flex flex-col">
+  <div class="spacerMulti-frame relative w-full">
+    <div style="padding-bottom:25%"></div>
+    <div class="absolute inset-0">
+      <div class="spacerMulti-scroller flex h-full" style="gap:6px;overflow-x:auto;scroll-snap-type:x mandatory">
+        <div class="spacerMulti-slide relative overflow-hidden" style="flex:0 0 auto;height:100%;aspect-ratio:225/402">
+          <div data-testid="tweetPhoto" class="relative w-full h-full">
+            <img class="spacerMulti-poster absolute inset-0 w-full h-full" alt="嵌入式视频" src="${thumb}">
+            <video class="spacerMulti-video absolute inset-0 w-full h-full" poster="${thumb}"></video>
+          </div>
+        </div>
+        <div class="spacerMulti-slide relative overflow-hidden" style="flex:0 0 auto;height:100%;aspect-ratio:301/402">
+          <a href="/alice/status/509/photo/2"><div data-testid="tweetPhoto" class="relative w-full h-full">
+            <img class="spacerMulti-img absolute inset-0 w-full h-full" alt=""
+              src="https://pbs.twimg.com/media/spacermulti.jpg">
+          </div></a>
+        </div>
+      </div>
+    </div>${arrows('spacerMulti')}
+  </div>
+</div>`)}
+${post(510, 'spacerGrid', `<div class="flex flex-col">
+  <div class="spacerGrid-frame relative w-full overflow-hidden">
+    <div style="padding-bottom:50%"></div>
+    <div class="absolute inset-0">
+      <div style="display:grid;grid-template-columns:1fr 1fr;height:100%;gap:6px">
+        <div class="relative overflow-hidden">
+          <div data-testid="tweetPhoto" class="relative w-full h-full">
+            <img class="spacerGrid-img absolute inset-0 w-full h-full" alt=""
+              src="https://pbs.twimg.com/media/spacergrid1.jpg">
+          </div>
+        </div>
+        <div class="relative overflow-hidden">
+          <div data-testid="tweetPhoto" class="relative w-full h-full">
+            <img class="spacerGrid-img2 absolute inset-0 w-full h-full" alt=""
+              src="https://pbs.twimg.com/media/spacergrid2.jpg">
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>`)}
+${post(511, 'singlePort', `<div class="flex flex-col">
+  <div class="singlePort-frame relative w-full overflow-hidden">
+    <div style="padding-bottom:177.78%"></div>
+    <div class="absolute inset-0">
+      <div data-testid="tweetPhoto" class="relative w-full h-full">
+        <img class="singlePort-img absolute inset-0 w-full h-full" alt=""
+          src="https://pbs.twimg.com/media/singleport.jpg">
+      </div>
+    </div>
+  </div>
+</div>`)}
 </main>
 <div id="result">pending</div>
 <script>
@@ -1234,6 +1442,9 @@ ${post(508, 'tall2', `<div class="flex flex-col">
       tall2: box(document.querySelector('.tall2-nav')),
       fit: measure('fit').frame,
       grid: box(document.querySelector('.grid-frame')),
+      spacerMulti: measure('spacerMulti').frame,
+      spacerGrid: box(document.querySelector('.spacerGrid-frame')),
+      singlePort: box(document.querySelector('.singlePort-frame')),
     };
     document.getElementById('result').textContent = JSON.stringify(out);
   })();
@@ -1368,6 +1579,27 @@ test('carousel fit geometry: shrink-to-content, dead arrows, grid/overflow uncha
     `full-media fit left-aligned, got x=${r.fullMedia.fit.x}`);
   assert.ok(Math.abs(r.fullMedia.grid.x) <= 3,
     `full-media grid left-aligned, got x=${r.fullMedia.grid.x}`);
+  // Claude audit P1: old-DOM spacer multi frames (spacer
+  // selector outranked the multi left-align) and top-level fit
+  // spacer carousels (centring rule, left patch nested-only)
+  // must left-align in full-media too.
+  assert.ok(r.fullMedia.spacerMulti.cls.includes('omx-multi-photo'),
+    `spacerMulti multi (${r.fullMedia.spacerMulti.cls})`);
+  assert.ok(Math.abs(r.fullMedia.spacerMulti.x) <= 3,
+    `full-media top-level fit spacer left-aligned, got x=${r.fullMedia.spacerMulti.x} w=${r.fullMedia.spacerMulti.w} cls=${r.fullMedia.spacerMulti.cls}`);
+  assert.ok(r.fullMedia.spacerGrid.cls.includes('omx-multi-photo'),
+    `spacerGrid multi (${r.fullMedia.spacerGrid.cls})`);
+  assert.ok(r.fullMedia.spacerGrid.w < 1700,
+    `spacerGrid height-capped, got w=${r.fullMedia.spacerGrid.w}`);
+  assert.ok(Math.abs(r.fullMedia.spacerGrid.x) <= 3,
+    `full-media old-DOM spacer multi left-aligned, got x=${r.fullMedia.spacerGrid.x}`);
+  // P2-1 design: a height-capped SINGLE photo centres in
+  // full-media (symmetric blank, same as default mode);
+  // only multi/carousel frames left-align.
+  assert.ok(!r.fullMedia.singlePort.cls.includes('omx-multi-photo'),
+    `singlePort single (${r.fullMedia.singlePort.cls})`);
+  assert.ok(r.fullMedia.singlePort.w < 600 && r.fullMedia.singlePort.x > 300,
+    `full-media single portrait centred by design, got x=${r.fullMedia.singlePort.x} w=${r.fullMedia.singlePort.w}`);
 
   // Resize: narrower than the extent caps the fit frame at the
   // column and restores arrows (the measured fit is kept, not

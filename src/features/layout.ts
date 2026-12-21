@@ -2,6 +2,7 @@ import { applyLayout } from '../core/styles';
 import { getSettings, onSettingsChange } from '../core/config';
 import { ARTICLE_SELECTOR } from '../core/dom';
 import { classifyMediaFrames, clearMediaFrames } from './mediaFrames';
+import { shapeClassChanged } from '../core/utils';
 
 const ROOT_ATTR = 'data-omx-layout-root';
 const INNER_ATTR = 'data-omx-layout-inner';
@@ -143,6 +144,26 @@ export function startLayout(): void {
         // elements, style on media elements / tagged frames /
         // containers that actually hold media (recycled shells).
         if (!(target instanceof Element)) continue;
+        if (m.attributeName === 'class') {
+          // Class-only recycling (Claude audit P2-6): X can
+          // reshape a reused shell by swapping Tailwind shape
+          // classes (aspect-*/overflow-*/w-*/flex…) with no
+          // style/src/childList mutation. Narrow gate, cheapest
+          // first: a non-omx shape token must actually have
+          // changed (our own omx-* tagging never qualifies, so
+          // no self-trigger loop; hover/focus/colour churn is
+          // filtered by the token regex before any DOM query),
+          // and the target must be/hold media inside an article.
+          if (!shapeClassChanged(m.oldValue, target.getAttribute('class'))) continue;
+          const tag = target.tagName;
+          if (
+            tag !== 'IMG' && tag !== 'VIDEO' &&
+            !target.querySelector('img, video')
+          ) continue;
+          const article = target.closest?.<HTMLElement>(ARTICLE_SELECTOR);
+          if (article) dirty.add(article);
+          continue;
+        }
         // Our own classify writes only --omx-* vars on frames;
         // queueing the article again for those kept a permanent
         // reclassify loop alive. Ignore style mutations whose
@@ -233,15 +254,17 @@ export function startLayout(): void {
   // Virtual-list recycling often reuses a cell changing only
   // style/src attributes (no childList mutation): without these,
   // a recycled frame keeps stale tags/inline vars and can render
-  // zero-size after scroll (real-X 2026-12-13). class excluded:
-  // our own tagging would retrigger the observer forever.
+  // zero-size after scroll (real-X 2026-12-13). class is watched
+  // too but gated in the callback to non-omx shape-token changes
+  // on media-holding nodes, so our own tagging cannot retrigger
+  // the observer and state-class churn stays free.
   let observing = false;
   const syncObserver = (): void => {
     const enabled = getSettings().enabled;
     if (enabled && !observing) {
       observer.observe(document.documentElement, {
         childList: true, subtree: true, attributes: true,
-        attributeFilter: ['style', 'src'], attributeOldValue: true,
+        attributeFilter: ['style', 'src', 'class'], attributeOldValue: true,
       });
       observing = true;
     } else if (!enabled && observing) {

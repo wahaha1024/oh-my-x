@@ -520,6 +520,16 @@ export function normalizeWheelDelta(delta: number, deltaMode: number): number {
  * lifted and momentum decayed), or on a strong deliberate
  * reversal. A mouse notch (single large delta) pages instantly;
  * notches spaced by a normal human interval are new gestures.
+ * Rapid intentional notches (60-150ms apart, inside the gap/lock
+ * window) must each page too (Claude audit P2-3): a discrete
+ * notch is told apart from trackpad momentum by deltaMode
+ * (line/page = mouse, passed in as `discrete`) or, in pixel
+ * mode, by a large single delta (>=80px, a notch's ~100-120)
+ * arriving after a >=50ms event gap — momentum events arrive
+ * every ~8-16ms with decaying deltas, so a large delta with a
+ * real gap before it is a fresh notch, not tail. A free-spin
+ * wheel firing notches <50ms apart still pages once per lock
+ * window rather than flying through every slide.
  */
 export class WheelGesturePager {
   private acc = 0;
@@ -553,9 +563,14 @@ export class WheelGesturePager {
     if (this.lockedDir !== 0 && now - this.pagedAt <= 1500) this.lastAt = now;
   }
 
-  /** Feed one horizontal delta (px); returns page direction or 0. */
-  feed(deltaPx: number, now: number = Date.now()): -1 | 0 | 1 {
+  /** Feed one horizontal delta (px); returns page direction or 0.
+   *  `discrete` marks a deltaMode line/page event (mouse notch). */
+  feed(deltaPx: number, now: number = Date.now(), discrete = false): -1 | 0 | 1 {
     if (!deltaPx) return 0;
+    const gapSinceLast = now - this.lastAt;
+    const isNotch =
+      discrete ||
+      (Math.abs(deltaPx) >= 80 && Math.abs(deltaPx) <= 200 && gapSinceLast >= 50);
     // Gesture end: a real gap in events AND enough time since
     // the page itself — decode jank can stall event delivery
     // mid-tail, and a bare gap check would false-unlock and let
@@ -586,6 +601,13 @@ export class WheelGesturePager {
         }
       } else {
         this.reverseAcc = 0;
+        // Rapid intentional mouse notch inside the lock window:
+        // page again instead of swallowing it as momentum.
+        if (isNotch) {
+          this.pagedAt = now;
+          this.acc = 0;
+          return this.lockedDir as -1 | 1;
+        }
       }
       return 0;
     }
@@ -604,4 +626,50 @@ export class WheelGesturePager {
     }
     return 0;
   }
+}
+
+/** Cheap text signal for classification signatures: length +
+ *  FNV-1a hash. Post text is at most a few KB, so hashing it
+ *  whole is far cheaper than the subtree queries the signature
+ *  already pays; sampling would miss in-place edits. */
+export function textSignal(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${text.length}:${(hash >>> 0).toString(36)}`;
+}
+
+// Class tokens that can change a media frame's shape/verdict
+// when X recycles a virtual-list shell by class alone (aspect,
+// overflow, sizing, flex/grid, positioning, display). State
+// churn (hover/focus/playing/colour) is deliberately absent,
+// and so is r-*: React Native Web atomic classes (colour,
+// hover, opacity…) all carry that prefix, so including it
+// would pass nearly every class mutation on X through the
+// gate (Gemini verify, 2026-12-21).
+const SHAPE_CLASS_RE =
+  /^(?:[a-z-]+:)?(?:aspect-.+|overflow.*|w-.+|h-.+|max-w-.+|max-h-.+|min-w-.+|min-h-.+|basis-.+|grow.*|shrink.*|flex.*|grid.*|col-.+|row-.+|order-.+|absolute|relative|fixed|sticky|static|inset-.+|top-.+|left-.+|right-.+|bottom-.+|block|inline.*|hidden|object-.+|snap-.+)$/;
+
+/** Did a class attribute change alter any non-omx shape token?
+ *  Our own tagging writes only omx-* tokens, so those changes
+ *  never requeue classification (no self-trigger loop). */
+export function shapeClassChanged(
+  oldValue: string | null,
+  newValue: string | null,
+): boolean {
+  const before = new Set((oldValue || '').split(/\s+/).filter(Boolean));
+  const after = new Set((newValue || '').split(/\s+/).filter(Boolean));
+  for (const token of before) {
+    if (!after.has(token) && !token.startsWith('omx-') && SHAPE_CLASS_RE.test(token)) {
+      return true;
+    }
+  }
+  for (const token of after) {
+    if (!before.has(token) && !token.startsWith('omx-') && SHAPE_CLASS_RE.test(token)) {
+      return true;
+    }
+  }
+  return false;
 }

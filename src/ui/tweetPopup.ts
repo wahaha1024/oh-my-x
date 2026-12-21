@@ -2096,6 +2096,14 @@ function prepareCloneMedia(clone: Element): void {
   clone.querySelectorAll<HTMLElement>('.omx-arrow-hidden').forEach((el) => {
     el.classList.remove('omx-arrow-hidden');
   });
+  // Quote-box shrink was measured at timeline column geometry;
+  // in the clone the frame caps at 680px/52vh, so the inherited
+  // box width could clip or over-shrink the card. Strip it:
+  // classify re-verdicts the clone at popup geometry.
+  clone.querySelectorAll<HTMLElement>('.omx-quote-box-capped').forEach((el) => {
+    el.classList.remove('omx-quote-box-capped');
+    el.style.removeProperty('--omx-quote-box-w');
+  });
   syncCloneMediaAncestors(clone);
   clone.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
     if (!/pbs\.twimg\.com\/(media|card_img|amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(img.src)) return;

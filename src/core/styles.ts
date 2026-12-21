@@ -550,6 +550,31 @@ const BASE_CSS = `
   outline: 2px solid #1d9bf0;
   outline-offset: 2px;
 }
+/* Quote-box shrink (0.9.47): mediaFrames tags a wide-quote
+   card whose media height-capped narrower than the box
+   (double-vertical multi left-aligned, large blank inside the
+   bordered box on the right) with the capped media width,
+   floored for readable quoted text/author. The box shrinks to
+   it, left-aligned like the media; min(100%, ...) keeps a
+   narrower column/popup authoritative. In BASE (not layout)
+   CSS so the popup clone — whose caps are base rules — shrinks
+   even with layout off; timeline tags only land while the
+   layout caps that create the blank are active. */
+.omx-quote-box-capped {
+  /* The var is the whole box (media + card padding/border);
+     pin border-box so a content-box card does not add its
+     chrome on top of the measured target. */
+  box-sizing: border-box !important;
+  width: min(100%, var(--omx-quote-box-w, 100%)) !important;
+  max-width: min(100%, var(--omx-quote-box-w, 100%)) !important;
+  min-width: 0 !important;
+}
+/* Quoted text wraps inside the shrunk box; a long URL/handle
+   must not overflow the border. */
+.omx-quote-box-capped div[dir="auto"],
+.omx-quote-box-capped .text-body {
+  overflow-wrap: anywhere !important;
+}
 /* Popup media caps (live 2026-12-15): clone frames are sized for
    the widened timeline column; at 66.7vw they upscale past natural
    size and fill the first screen. Cap width at natural/680px and
@@ -1834,7 +1859,17 @@ export function applyLayout(layout: LayoutSettings): void {
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
     html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
-    html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+    /* :not(.omx-multi-photo): this spacer selector (0,3,3)
+       outranks the full-media multi left-align rule below
+       (0,3,1), so an old-DOM spacer multi frame re-centred and
+       the left blank returned (Claude audit P1, 2026-12-21).
+       Multi frames get the same width formula from the
+       .omx-media-frame/.omx-multi-photo rules; single frames
+       keep margin-inline:auto — a height-capped single photo
+       centring with symmetric blank is the design in both
+       modes (default mode centres scaled singles too); only
+       multi/carousel frames left-align like native media. */
+    html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo) {
       width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       margin-inline: auto !important;
@@ -1858,6 +1893,13 @@ export function applyLayout(layout: LayoutSettings): void {
     html[data-omx-full-media="1"] .omx-media-frame.omx-multi-photo,
     html[data-omx-full-media="1"] .omx-media-shell.omx-multi-photo {
       margin-inline: 0 auto !important;
+    }
+    /* …but the popup clone still centres in full-media mode:
+       the left-align rule above (0,3,1) outranks the popup
+       frame margin (0,3,0) for plain multi frames. */
+    html[data-omx-full-media="1"] .omx-tweet-popup .omx-tp-body .omx-media-frame.omx-multi-photo,
+    html[data-omx-full-media="1"] .omx-tweet-popup .omx-tp-body .omx-media-shell.omx-multi-photo {
+      margin-inline: auto !important;
     }
 
     /* Media size: the photo block takes a share of the post column
@@ -2108,19 +2150,38 @@ export function applyLayout(layout: LayoutSettings): void {
     /* A fit spacer frame nested in a shell/frame: the nested
        spacer fill rule above outranks the plain fit rule. */
     .omx-media-shell :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
-    .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
-    html[data-omx-full-media="1"] :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+    .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
       width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
       max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
       margin-inline: auto !important;
     }
-    /* …but in full-media mode the timeline fit frame left-aligns
-       like other multi frames (this selector outranks the popup
-       centring rule, so it is scoped to full-media only; the
-       popup gif geometry regression caught the unscoped form). */
+    /* Top-level fit spacer frame in full-media mode: the
+       full-media spacer/frame width rules outrank the plain
+       fit width, so restate it at spacer specificity — but
+       left-aligned like other multi frames. This selector
+       was previously folded into the centring rule above, so
+       a top-level fit carousel stayed centred in full-media
+       (Claude audit P1, 2026-12-21); the left-align patch
+       only covered nested fit frames. Popup fit centring
+       carries more classes and still wins inside the popup. */
+    html[data-omx-full-media="1"] :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
+      max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
+      margin-inline: 0 auto !important;
+    }
+    /* …and in full-media mode the nested timeline fit frame
+       left-aligns like other multi frames (this selector
+       outranks the popup centring rule, so it is scoped to
+       full-media only; the popup gif geometry regression
+       caught the unscoped form). The popup guard below
+       re-centres a nested fit frame inside the clone, which
+       the nested selector would otherwise also match. */
     html[data-omx-full-media="1"] .omx-media-shell :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     html[data-omx-full-media="1"] .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
       margin-inline: 0 auto !important;
+    }
+    html[data-omx-full-media="1"] .omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+      margin-inline: auto !important;
     }
     /* The direct parent of the photo no longer sets the width (it used
        to, and that is what cropped the sides); it just fills the frame.

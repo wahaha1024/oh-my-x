@@ -183,6 +183,19 @@ ${post(312, `<div class="flex flex-col">
     </article></div>
   </div>
 </div>`)}
+${post(313, `<div class="flex flex-col">
+  <div class="ancspacer relative h-0" style="padding-bottom: 75.3148%">
+    <div class="absolute inset-0 overflow-hidden">
+      <div class="flex h-full" style="overflow-x:auto">
+        ${[1, 2, 3, 4].map((n) => `<div class="relative overflow-hidden" style="flex:0 0 auto;height:100%;aspect-ratio:0.8">
+          <a class="block h-full w-full" href="/alice/status/313/photo/${n}" style="display:block">
+            <img class="ancspacer-img h-full w-full" alt=""
+              src="https://pbs.twimg.com/media/anc${n}.jpg"></a>
+        </div>`).join('')}
+      </div>
+    </div>
+  </div>
+</div>`)}
 <ul style="margin:0;padding:0">
 <li class="tall-cell" style="list-style:none;height:1100px">
   <div role="article" style="height:100%"><article role="none" style="display:flex;gap:12px;height:100%">
@@ -272,6 +285,10 @@ ${post(312, `<div class="flex flex-col">
       condensedImg: box('.condensed-img'),
       condensedFit: getComputedStyle(document.querySelector('.condensed-img')).objectFit,
       condensedCard: box('.condensed-quote'),
+      ancSpacer: box('.ancspacer'), ancImg: box('.ancspacer-img'),
+      ancBelow: Math.round(
+        document.querySelector('.ancspacer').getBoundingClientRect().bottom -
+        document.querySelector('.ancspacer-img').getBoundingClientRect().bottom),
       cardFit: getComputedStyle(document.querySelector('.card-img')).objectFit,
       tallCellH: Math.round(document.querySelector('.tall-cell').getBoundingClientRect().height),
       tallGap: Math.round(document.querySelector('.tall-bar').getBoundingClientRect().top -
@@ -409,6 +426,15 @@ test('media geometry: frames render at scaled width, shells height-capped', asyn
   assert.equal(r.condensedFit, 'cover', `condensed thumb cover, got ${r.condensedFit}`);
   assert.ok(r.condensedCard.w >= 900,
     `condensed quote card not shrunk around thumb, got ${r.condensedCard.w}`);
+
+  // Ancestor spacer above the carousel track (phaseBD screenshot:
+  // media row ends ~y360, action bar ~y785): the spacer reserves
+  // 75% of the column while slides are height-capped. The spacer
+  // box itself must be capped, no blank below the slides.
+  assert.ok(r.ancSpacer.h <= cap + 3,
+    `ancestor spacer height <= cap ${cap}, got ${r.ancSpacer.h}`);
+  assert.ok(r.ancBelow <= 4,
+    `ancestor spacer belowBlank <= 4, got ${r.ancBelow}`);
 });
 
 // Layout-variant geometry: grid shell variants must fill the

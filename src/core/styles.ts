@@ -2346,6 +2346,25 @@ export function applyLayout(layout: LayoutSettings): void {
     .omx-cover-frame [data-testid="tweetPhoto"]:has(video) div[style*="background-image"] {
       background-size: cover !important;
     }
+    /* Untagged multi spacer guard (phaseBD): if classification
+       has not tagged the frame yet (or capChain stopped below
+       the spacer), the native padding-bottom spacer still
+       reserves full-column height while the slides are capped
+       by the img max-height rule — hundreds of px of blank
+       below the media inside the post. Cap the spacer box
+       itself (border-box so max-height includes the padding).
+       Any media spacer: the max-height setting is meant to bound
+       media height everywhere; an untagged spacer must not
+       reserve more than the cap. */
+    :is([role="article"], article[data-testid="tweet"])
+      div[style*="padding-bottom"]:has(
+        img[src*="pbs.twimg.com/media/"],
+        img[src*="pbs.twimg.com/card_img/"],
+        video
+      ) {
+      max-height: var(--omx-image-max-height, 50vh) !important;
+      box-sizing: border-box !important;
+    }
   `;
   const style = document.createElement('style');
   style.id = LAYOUT_STYLE_ID;

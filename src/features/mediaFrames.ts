@@ -521,6 +521,28 @@ function containerRatioOf(frame: HTMLElement, isMulti: boolean): number | null {
       if (spacer) return spacer;
     }
   }
+  // Spacer ancestor above the frame (phaseBD, 2026-12-21 user
+  // screenshot): capChain can stop at the carousel track while
+  // the padding-bottom spacer that reserves the post height sits
+  // one layer higher. Without its ratio the frame stayed full
+  // column, slides were height-capped, and the spacer reserved
+  // ~425px of blank below them inside the post. The ancestor
+  // must hold exactly this frame's media and no post text, so a
+  // quote/content column spacer never leaks in.
+  let anc = frame.parentElement;
+  while (anc && !anc.matches(ARTICLE_SELECTOR)) {
+    const ratio = spacerRatioOf(anc);
+    if (ratio) {
+      const ancMedia = anc.querySelectorAll(FRAME_MEDIA_SELECTOR).length;
+      if (
+        ancMedia === media.length &&
+        !hasContentTextOutsidePlayer(anc)
+      ) {
+        return ratio;
+      }
+    }
+    anc = anc.parentElement;
+  }
   return null;
 }
 

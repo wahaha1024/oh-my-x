@@ -649,13 +649,22 @@ function imposedRatioAbove(frame: HTMLElement): number | null {
 /** --omx-image-max-height in px, read once per classify pass
  *  (root getComputedStyle per multi frame was pure repetition). */
 let passCapPx: number | null | undefined;
+/** Root image vars read once per pass (classifyEnv), reused by
+ *  maxHeightCapPx and the quote-box stage instead of three
+ *  separate root getComputedStyle reads per pass. */
+let passRootVars: { maxHeight: string; scale: string } | null = null;
+function rootVars(): { maxHeight: string; scale: string } | null {
+  return inClassifyPass ? passRootVars : null;
+}
 function maxHeightCapPx(): number {
   if (inClassifyPass && passCapPx !== undefined) return passCapPx ?? NaN;
   let capPx = NaN;
   try {
-    const raw = getComputedStyle(document.documentElement)
-      .getPropertyValue('--omx-image-max-height')
-      .trim();
+    const raw = (inClassifyPass && passRootVars
+      ? passRootVars.maxHeight
+      : getComputedStyle(document.documentElement)
+          .getPropertyValue('--omx-image-max-height')
+    ).trim();
     capPx = raw.endsWith('vh')
       ? (parseFloat(raw) / 100) * (globalThis.innerHeight || 0)
       : parseFloat(raw);
@@ -803,6 +812,22 @@ function frameRatioOf(
  * listener per media element; the flag is cleared when it fires
  * so a recycled node can be watched again.
  */
+// Ratio reclassify shares layout's single classify scheduler
+// (Claude P2-8): a second queue here ran its own hard-coded
+// slices in the same frame as layout's, double-processing
+// articles and bypassing sliceSize/heavyRoute budgeting.
+// layout registers its enqueue on start; before that (or in
+// tests without layout) fall back to a direct classify.
+let ratioEnqueue: ((article: HTMLElement) => void) | null = null;
+export function registerClassifyEnqueue(
+  fn: ((article: HTMLElement) => void) | null,
+): void {
+  ratioEnqueue = fn;
+}
+function queueRatioReclassify(article: HTMLElement): void {
+  if (ratioEnqueue) ratioEnqueue(article);
+  else classifyMediaFrames(new Set([article]));
+}
 function watchMediaRatio(frame: HTMLElement): void {
   for (const media of frame.querySelectorAll<HTMLVideoElement | HTMLImageElement>(
     'video, img',
@@ -816,13 +841,16 @@ function watchMediaRatio(frame: HTMLElement): void {
     media.dataset.omxRatioWatch = '1';
     const event = media.tagName === 'VIDEO' ? 'loadedmetadata' : 'load';
     media.addEventListener(
+      'error',
+      () => { delete media.dataset.omxRatioWatch; },
+      { once: true },
+    );
+    media.addEventListener(
       event,
       () => {
         delete media.dataset.omxRatioWatch;
         const article = media.closest<HTMLElement>(ARTICLE_SELECTOR);
-        if (article && article.isConnected) {
-          classifyMediaFrames(new Set([article]));
-        }
+        if (article && article.isConnected) queueRatioReclassify(article);
       },
       { once: true },
     );
@@ -1634,7 +1662,7 @@ function elementId(el: Element): number {
   return id;
 }
 const SIGNATURE_STYLE_PROPS =
-  /^(?:width|height|min-width|max-width|min-height|max-height|padding|padding-.+|margin|margin-.+|aspect-ratio|overflow|overflow-.+|position|display|flex|flex-.+|top|left|right|bottom|inset|inset-.+|align-self|justify-self|order)$/;
+  /^(?:width|height|min-width|max-width|min-height|max-height|padding|padding-.+|margin|margin-.+|aspect-ratio|overflow|overflow-.+|position|display|flex|flex-.+|top|left|right|bottom|inset|inset-.+|align-self|justify-self|order|grid-.+|gap|row-gap|column-gap|border|border-.+|box-sizing)$/;
 function stripSignatureStyle(style: string): string {
   return relevantStyle(style, SIGNATURE_STYLE_PROPS);
 }
@@ -1652,13 +1680,20 @@ function omxVarsOf(el: HTMLElement): string {
     .join('|');
 }
 function structureCount(article: HTMLElement): number {
-  let count = article.querySelectorAll('*').length;
-  const players = Array.from(article.querySelectorAll(PLAYER_SELECTOR)).filter(
-    (el) => !el.parentElement?.closest(PLAYER_SELECTOR),
-  );
-  for (const player of players) {
-    count -= player.querySelectorAll('*').length + 1;
-  }
+  // Single walk pruning player subtrees via FILTER_REJECT
+  // (chrome churns without changing verdicts). Same count as
+  // total descendants minus outermost players + descendants.
+  let count = 0;
+  // Numeric NodeFilter constants: the global is absent in some
+  // test/embedded contexts, and a throw here made every
+  // signature uncomputable (never skipped).
+  const walker = document.createTreeWalker(article, 1 /* SHOW_ELEMENT */, {
+    acceptNode: (node: Node) =>
+      (node as Element).matches(PLAYER_SELECTOR)
+        ? 2 /* FILTER_REJECT */
+        : 1 /* FILTER_ACCEPT */,
+  });
+  while (walker.nextNode()) count++;
   return count;
 }
 function articleSignature(article: HTMLElement, env: string): string {
@@ -1841,9 +1876,14 @@ function articleUnchanged(
 function classifyEnv(): string {
   const root = document.documentElement;
   let vars = '';
+  passRootVars = null;
   try {
     const cs = getComputedStyle(root);
-    vars = `${cs.getPropertyValue('--omx-image-max-height')}|${cs.getPropertyValue('--omx-image-scale')}`;
+    passRootVars = {
+      maxHeight: cs.getPropertyValue('--omx-image-max-height'),
+      scale: cs.getPropertyValue('--omx-image-scale'),
+    };
+    vars = `${passRootVars.maxHeight}|${passRootVars.scale}`;
   } catch {
     /* vars unreadable: viewport/root still key the signature */
   }
@@ -1869,6 +1909,7 @@ export function classifyMediaFrames(
   classifyPass++;
   inClassifyPass = true;
   passCapPx = undefined;
+  passRootVars = null;
   classifyPerf.passes++;
   try {
     const env = classifyEnv();
@@ -2265,13 +2306,24 @@ export function classifyMediaFrames(
     const multiFrames = new Set(
       Array.from(frames).filter(([, m]) => m).map(([f]) => f),
     );
+    const multiAncestors = new Set<Element>();
+    for (const f of multiFrames) {
+      for (let n = f.parentElement; n; n = n.parentElement) {
+        if (multiAncestors.has(n)) break;
+        multiAncestors.add(n);
+      }
+    }
+    const hasMultiAncestor = (el: Element): boolean => {
+      for (let n = el.parentElement; n; n = n.parentElement) {
+        if (multiFrames.has(n as HTMLElement)) return true;
+      }
+      return false;
+    };
     const fitVerdicts: Array<{ frame: HTMLElement; fit: FitVerdict }> = [];
     for (const v of verdicts) {
       try {
         classifyPerf.fitVerdicts++;
-        const nestedInMultiFrame = Array.from(multiFrames).some(
-          (f) => f !== v.frame && f.contains(v.frame),
-        );
+        const nestedInMultiFrame = hasMultiAncestor(v.frame);
         fitVerdicts.push({
           frame: v.frame,
           fit: fitVerdictOf(v.frame, v.isMulti, nestedInMultiFrame),
@@ -2291,9 +2343,7 @@ export function classifyMediaFrames(
     for (const el of new Set([...caps, ...shells])) {
       try {
         if (frames.has(el)) continue; // handled with its verdict above
-        const inMulti = Array.from(multiFrames).some(
-          (f) => f.contains(el) || el.contains(f),
-        );
+        const inMulti = multiAncestors.has(el) || hasMultiAncestor(el);
         chainScrollX.push([el, inMulti && isScrollXElement(el)]);
       } catch {
         /* best effort per element */
@@ -2372,7 +2422,8 @@ export function classifyMediaFrames(
       let imageScale = 0.5;
       try {
         const parsed = parseFloat(
-          getComputedStyle(rootEl).getPropertyValue('--omx-image-scale'),
+          rootVars()?.scale ??
+            getComputedStyle(rootEl).getPropertyValue('--omx-image-scale'),
         );
         if (parsed > 0) imageScale = parsed;
       } catch {
@@ -2382,9 +2433,9 @@ export function classifyMediaFrames(
       // floor below (--omx-image-max-height is a vh value).
       let capPx = (globalThis.innerHeight || 0) / 2;
       try {
-        const raw = getComputedStyle(rootEl)
-          .getPropertyValue('--omx-image-max-height')
-          .trim();
+        const raw = (rootVars()?.maxHeight ??
+          getComputedStyle(rootEl).getPropertyValue('--omx-image-max-height')
+        ).trim();
         const parsed = parseFloat(raw);
         if (parsed > 0) {
           capPx = raw.endsWith('vh')
@@ -2515,6 +2566,12 @@ export function classifyMediaFrames(
         }
       }
       const desired = new Set<HTMLElement>();
+      // Read phase first, writes after: interleaving rect reads
+      // with setVar/addClass forced a synchronous layout per
+      // quote card (both audits). Targets are formula/frame
+      // based, so a nested card measured before its outer card
+      // shrinks still fits its own frame width.
+      const quoteWrites: Array<[HTMLElement, number]> = [];
       for (const [card, group] of groups) {
         try {
           const parent = card.parentElement;
@@ -2564,13 +2621,16 @@ export function classifyMediaFrames(
             target < available - 24 ||
             (tagged && available <= cr.width + 24);
           if (fitsAvailable && (blankRight > 56 || tagged)) {
-            setVar(card, QUOTE_BOX_W_VAR, `${target}px`);
-            addClass(card, QUOTE_BOX_CLASS);
+            quoteWrites.push([card, target]);
             desired.add(card);
           }
         } catch {
           /* best effort per card */
         }
+      }
+      for (const [card, target] of quoteWrites) {
+        setVar(card, QUOTE_BOX_W_VAR, `${target}px`);
+        addClass(card, QUOTE_BOX_CLASS);
       }
       // Stale shrink cleanup: cards in the classified articles
       // (plus quote-box ancestors of a nested-article batch)

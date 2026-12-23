@@ -1,7 +1,7 @@
 import { applyLayout } from '../core/styles';
 import { getSettings, onSettingsChange } from '../core/config';
-import { ARTICLE_SELECTOR } from '../core/dom';
-import { classifyMediaFrames, clearMediaFrames } from './mediaFrames';
+import { ARTICLE_SELECTOR, postElements } from '../core/dom';
+import { classifyMediaFrames, clearMediaFrames, registerClassifyEnqueue } from './mediaFrames';
 import { shapeClassChanged } from '../core/utils';
 
 const ROOT_ATTR = 'data-omx-layout-root';
@@ -80,6 +80,7 @@ function markLayoutRoot(): void {
   tagOnly(node, ROOT_ATTR);
 }
 
+let initialForce = false;
 export function startLayout(): void {
   applyLayout(getSettings().layout);
   if (getSettings().enabled) {
@@ -88,7 +89,9 @@ export function startLayout(): void {
     // re-tags frames that arrive later (infinite scroll). Runs
     // even when the layout toggle is off, because the photo rules
     // are not gated by it — but never when the master switch is.
-    classifyMediaFrames(undefined, { force: true });
+    // Force pass is sliced through the scheduler below
+    // (Claude P2-2), not one synchronous full-document pass.
+    initialForce = true;
   }
 
   // X re-renders the shell on navigation; keep the marker on the
@@ -97,6 +100,7 @@ export function startLayout(): void {
   // rules actually key off it — previously every mutation batch
   // paid a full-document media classification.
   const dirty = new Set<HTMLElement>();
+  const dirtyForce = new Set<HTMLElement>();
   let shellDirty = true;
   // Classify in a microtask, not after a 400ms throttle and not
   // deferred to rAF: MutationObserver callbacks already run as
@@ -109,8 +113,11 @@ export function startLayout(): void {
   // one flush; unchanged articles are signature-skipped inside
   // classifyMediaFrames, so a flush per mutation task stays cheap
   // during scroll churn.
-  let refreshQueued = false;
-  let sliceQueued = false;
+  // Single scheduler (Claude P2-1): refresh and slice
+  // continuation share one queued flag, so a mutation arriving
+  // while a slice continuation is pending cannot register a
+  // second rAF and run two slices in one frame.
+  let flushQueued = false;
   // Search results (and any mutation flood) can queue dozens of
   // media-heavy articles before first paint; classifying them all
   // in the observer microtask starved rendering (user Mac Chrome:
@@ -126,10 +133,26 @@ export function startLayout(): void {
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(cb);
     else setTimeout(cb, 16);
   };
-  const SLICE_BUDGET_MS = 8;
-  const SLICE_MAX_ARTICLES = 4;
+  const SLICE_MAX_ARTICLES = 16; // cap; starts at 4, grows only when slices are fast
+  // Adaptive: a slice that overran a frame shrinks the next
+  // slice (the old in-loop budget check ran before classify,
+  // so it never measured the work it meant to bound).
+  let sliceSize = 4;
+  let forceSliceSize = SLICE_MAX_ARTICLES;
+  // Detail pages flood replies the same way search floods
+  // results (user Mac Chrome froze entering detail on 0.9.50,
+  // which only yielded on /search). Both routes yield to paint
+  // and slice; any route with a large queue or back-to-back
+  // flushes (mutation flood) does too, so chained small sync
+  // batches cannot starve rendering either.
+  const heavyRoute = (): boolean => {
+    const p = safePathname();
+    return p.startsWith('/search') || /\/status\/\d+/.test(p);
+  };
+  let lastClassifyAt = 0;
+  let lastUrgentAt = 0;
   const flushDirty = (budgeted: boolean): void => {
-    if (!getSettings().enabled) { dirty.clear(); shellDirty = false; return; }
+    if (!getSettings().enabled) { dirty.clear(); dirtyForce.clear(); shellDirty = false; return; }
     if (
       shellDirty &&
       (getSettings().layout.enabled || getSettings().reading.focusMode)
@@ -138,11 +161,15 @@ export function startLayout(): void {
     }
     shellDirty = false;
     if (dirty.size === 0) return;
-    const onSearch = safePathname().startsWith('/search');
-    if (!budgeted && !onSearch && dirty.size <= SLICE_MAX_ARTICLES) {
-      const batch = new Set(dirty);
+    const onSearch = heavyRoute();
+    if (!budgeted && !onSearch && dirty.size <= 4) {
+      const batch = new Set([...dirty].filter((a) => a.isConnected));
+      const force = [...batch].some((a) => dirtyForce.has(a));
       dirty.clear();
-      classifyMediaFrames(batch);
+      dirtyForce.clear();
+      if (batch.size === 0) return;
+      lastClassifyAt = performance.now();
+      classifyMediaFrames(batch, force ? { force: true } : undefined);
       return;
     }
     // Nearest first; far-offscreen articles go last (they are
@@ -152,48 +179,100 @@ export function startLayout(): void {
     const vh = window.innerHeight || 800;
     // SPA navigation can strand queued articles from the old
     // route; never measure/classify detached nodes.
-    const ordered = [...dirty].filter((a) => a.isConnected).sort((a, b) => {
-      const da = Math.abs(a.getBoundingClientRect().top - vh / 2);
-      const db = Math.abs(b.getBoundingClientRect().top - vh / 2);
-      return da - db;
-    });
+    // Precompute distances once: rect reads inside the sort
+    // comparator paid O(n log n) forced layouts per slice.
+    const ordered = [...dirty]
+      .filter((a) => a.isConnected)
+      .map((a) => ({ a, d: Math.abs(a.getBoundingClientRect().top - vh / 2) }))
+      .sort((x, y) => x.d - y.d)
+      .map((x) => x.a);
     dirty.clear();
-    const batch = new Set<HTMLElement>();
-    const start = performance.now();
-    for (const article of ordered) {
-      batch.add(article);
-      if (
-        batch.size >= SLICE_MAX_ARTICLES ||
-        performance.now() - start > SLICE_BUDGET_MS
-      ) break;
+    for (const a of [...dirtyForce]) if (!a.isConnected) dirtyForce.delete(a);
+    if (ordered.length === 0) return;
+    // Time-budgeted: cheap articles continue in the same task
+    // until ~8ms is spent, so slicing a force pass does not
+    // leave later posts untagged for many frames; expensive
+    // batches stop after one slice and yield via refresh().
+    const flushStart = performance.now();
+    let idx = 0;
+    while (idx < ordered.length) {
+      const batch = new Set(ordered.slice(idx, idx + (dirtyForce.size > 0 ? forceSliceSize : sliceSize)));
+      idx += batch.size;
+      const force = [...batch].some((a) => dirtyForce.has(a));
+      for (const a of batch) dirtyForce.delete(a);
+      const start = performance.now();
+      classifyMediaFrames(batch, force ? { force: true } : undefined);
+      const took = performance.now() - start;
+      sliceSize =
+        took > 10 ? Math.max(1, sliceSize - 1)
+        : took < 6 ? Math.min(SLICE_MAX_ARTICLES, sliceSize * 2)
+        : sliceSize;
+      if (force) {
+        forceSliceSize =
+          took > 10 ? Math.max(4, Math.floor(forceSliceSize / 2))
+          : Math.min(SLICE_MAX_ARTICLES, forceSliceSize * 2);
+      }
+      if (performance.now() - flushStart >= 8) break;
     }
-    for (const article of ordered.slice(batch.size)) dirty.add(article);
-    classifyMediaFrames(batch);
-    if (dirty.size > 0 && !sliceQueued) {
-      sliceQueued = true;
-      raf(() => {
-        sliceQueued = false;
-        flushDirty(true);
-      });
-    }
+    for (const article of ordered.slice(idx)) dirty.add(article);
+    lastClassifyAt = performance.now();
+    if (dirty.size > 0) refresh(false, true);
   };
-  const refresh = (): void => {
-    if (refreshQueued) return;
-    refreshQueued = true;
-    // On search, yield to paint first: results must render before
-    // we spend frames tagging media.
-    if (safePathname().startsWith('/search')) {
-      raf(() => {
-        refreshQueued = false;
+  const refresh = (urgent = false, continuation = false): void => {
+    if (flushQueued) return;
+    flushQueued = true;
+    // On heavy routes / floods, yield to paint first: results
+    // and detail replies must render before we spend frames
+    // tagging media. A flush that just ran also yields, so a
+    // mutation flood cannot chain sync microtask batches.
+    if (
+      heavyRoute() ||
+      dirty.size > 4 ||
+      (!urgent && performance.now() - lastClassifyAt < 32)
+    ) {
+      // First yield on heavy routes is rAF (paint results
+      // first); slice continuations use a macrotask, which
+      // still yields to paint/input but does not wait a full
+      // frame per slice (virtual-time tests, background tabs).
+      const schedule = continuation
+        ? (cb: () => void) => setTimeout(cb, 0)
+        : raf;
+      schedule(() => {
+        flushQueued = false;
         flushDirty(true);
       });
     } else {
       queueMicrotask(() => {
-        refreshQueued = false;
+        flushQueued = false;
         flushDirty(false);
       });
     }
   };
+  const enqueueForceAll = (): void => {
+    sliceSize = 4;
+    forceSliceSize = SLICE_MAX_ARTICLES;
+    for (const a of postElements()) {
+      dirty.add(a);
+      dirtyForce.add(a);
+    }
+    if (dirty.size > 0) refresh(false, true);
+  };
+  registerClassifyEnqueue((article) => {
+    dirty.add(article);
+    // Media just loaded: re-tag before next paint (microtask)
+    // for a small queue, as the old ratio queue did; a load
+    // burst (>slice) still yields and slices via refresh().
+    // Rate-limited: a trickle of loads cannot bypass the
+    // 32ms gate repeatedly (Gemini review).
+    const now = performance.now();
+    const urgent = now - lastUrgentAt >= 32;
+    if (urgent) lastUrgentAt = now;
+    refresh(urgent);
+  });
+  if (initialForce) {
+    initialForce = false;
+    enqueueForceAll();
+  }
   const observer = new MutationObserver((mutations) => {
     if (!getSettings().enabled) return;
     for (const m of mutations) {
@@ -245,29 +324,29 @@ export function startLayout(): void {
           // its spacer padding-bottom / inline px size / aspect
           // must still reclassify — no childList/src mutation
           // accompanies it.)
-          const declarations = (v: string): Map<string, string> => {
-            const map = new Map<string, string>();
-            for (const part of v.split(';')) {
-              const colon = part.indexOf(':');
-              if (colon <= 0) continue;
-              const prop = part.slice(0, colon).trim().toLowerCase();
-              if (prop.startsWith('--omx-')) continue;
-              map.set(prop, part.slice(colon + 1).trim());
-            }
-            return map;
-          };
-          const before = declarations(m.oldValue);
-          const after = declarations(target.getAttribute('style') || '');
-          const relevant =
-            /^(?:width|height|min-width|max-width|min-height|max-height|padding|padding-.+|margin|margin-.+|aspect-ratio|overflow|overflow-.+|position|display|flex|flex-.+|top|left|right|bottom|inset|inset-.+|align-self|justify-self|order)$/;
-          let changed = false;
-          for (const prop of new Set([...before.keys(), ...after.keys()])) {
-            if (relevant.test(prop) && before.get(prop) !== after.get(prop)) {
-              changed = true;
-              break;
-            }
+          // Extract only relevant declarations (scroll style
+          // churn is mostly transform/opacity: one regex scan,
+          // no split/Map allocation per mutation). Duplicate
+          // props compare as a list, so a duplicate removal
+          // queues one extra classify — safe direction.
+          const relevantDecls = (v: string): string =>
+            (v.match(
+              /(?:^|;)\s*(?:width|height|min-width|max-width|min-height|max-height|padding(?:-[a-z-]+)?|margin(?:-[a-z-]+)?|aspect-ratio|overflow(?:-[a-z-]+)?|position|display|flex(?:-[a-z-]+)?|top|left|right|bottom|inset(?:-[a-z-]+)?|align-self|justify-self|order|grid-[a-z-]+|gap|row-gap|column-gap|border(?:-[a-z-]+)?|box-sizing)\s*:[^;]*/gi,
+            ) || [])
+              .map((d) => {
+                const t = d.replace(/^;\s*/, '').trim();
+                const colon = t.indexOf(':');
+                return colon > 0
+                  ? t.slice(0, colon).trim().toLowerCase() + ':' + t.slice(colon + 1).trim()
+                  : t;
+              })
+              .join(';');
+          if (
+            relevantDecls(m.oldValue) ===
+            relevantDecls(target.getAttribute('style') || '')
+          ) {
+            continue;
           }
-          if (!changed) continue;
         }
         const tag = target.tagName;
         const isMediaEl = tag === 'IMG' || tag === 'VIDEO' || tag === 'SOURCE';
@@ -335,6 +414,7 @@ export function startLayout(): void {
       observer.disconnect();
       observing = false;
       dirty.clear();
+      dirtyForce.clear();
     }
   };
   syncObserver();
@@ -350,7 +430,7 @@ export function startLayout(): void {
     if (fitRefreshTimer) clearTimeout(fitRefreshTimer);
     fitRefreshTimer = setTimeout(() => {
       fitRefreshTimer = null;
-      if (getSettings().enabled) classifyMediaFrames(undefined, { force: true });
+      if (getSettings().enabled) enqueueForceAll();
     }, 300);
   };
   window.addEventListener('resize', scheduleFitRefresh);
@@ -382,7 +462,7 @@ export function startLayout(): void {
     // full-document classification each time. Media-size edits
     // still need one trailing pass or measured fit widths stay
     // at the old slide size.
-    if (!wasEnabled) classifyMediaFrames(undefined, { force: true });
+    if (!wasEnabled) enqueueForceAll();
     else if (mediaSizeKey() !== prevMediaSize) scheduleFitRefresh();
     prevMediaSize = mediaSizeKey();
     wasEnabled = true;

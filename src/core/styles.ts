@@ -1862,7 +1862,7 @@ export function applyLayout(layout: LayoutSettings): void {
        leaves full width standing. */
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
-    html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
+    html[data-omx-full-media="1"] :where(main, .omx-tweet-popup, [role="dialog"]) div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
     /* :not(.omx-multi-photo): this spacer selector (0,3,3)
        outranks the full-media multi left-align rule below
        (0,3,1), so an old-DOM spacer multi frame re-centred and
@@ -1873,7 +1873,7 @@ export function applyLayout(layout: LayoutSettings): void {
        centring with symmetric blank is the design in both
        modes (default mode centres scaled singles too); only
        multi/carousel frames left-align like native media. */
-    html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo) {
+    html[data-omx-full-media="1"] :where(main, .omx-tweet-popup, [role="dialog"]) :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo) {
       width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       margin-inline: auto !important;
@@ -1938,7 +1938,7 @@ export function applyLayout(layout: LayoutSettings): void {
        at the 50vh cap distorted the frame (16:9 at 455x427) and
        the contain-fit video letterboxed; now width and the
        aspect-ratio height below shrink together. */
-    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo),
+    :where(main, .omx-tweet-popup, [role="dialog"]) :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo),
     .omx-media-frame:not(.omx-multi-photo) {
       width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       max-width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
@@ -2207,7 +2207,7 @@ export function applyLayout(layout: LayoutSettings): void {
        to, and that is what cropped the sides); it just fills the frame.
        Keep the absolute-centering pins so a single photo stays centred
        inside the narrowed frame. */
-    div:has(> [data-testid="tweetPhoto"]) {
+    :where(main, .omx-tweet-popup, [role="dialog"]) div:has(> [data-testid="tweetPhoto"]) {
       width: 100% !important;
       max-width: 100% !important;
       /* The wrapper is position:absolute, so margin:auto alone cannot
@@ -2246,9 +2246,9 @@ export function applyLayout(layout: LayoutSettings): void {
        hover). Transparent lets the page background show instead, so
        the gap around a portrait photo is invisible rather than a
        coloured slab. (v0.9.14) */
-    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    :where(main, .omx-tweet-popup, [role="dialog"]) :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     [data-testid="tweetPhoto"],
-    div:has(> [data-testid="tweetPhoto"]),
+    :where(main, .omx-tweet-popup, [role="dialog"]) div:has(> [data-testid="tweetPhoto"]),
     .omx-media-frame,
     .omx-media-shell,
     .omx-media-cap {
@@ -2262,7 +2262,7 @@ export function applyLayout(layout: LayoutSettings): void {
        overflow-hidden container or the layout box keeps its uncapped
        height; mediaFrames.ts tags that whole chain .omx-media-cap
        (verified live). The frame is the outermost capped ancestor. */
-    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    :where(main, .omx-tweet-popup, [role="dialog"]) :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     [data-testid="tweetPhoto"],
     .omx-media-frame,
     .omx-media-shell,

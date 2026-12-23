@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.50
+// @version      0.9.52
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -2718,7 +2718,7 @@ ${handle}`.toLowerCase();
        leaves full width standing. */
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] { max-width: 100% !important; }
     html[data-omx-full-media="1"] [data-testid="tweetPhoto"] img { width: 100% !important; height: auto !important; }
-    html[data-omx-full-media="1"] div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
+    html[data-omx-full-media="1"] :where(main, .omx-tweet-popup, [role="dialog"]) div:has(> [data-testid="tweetPhoto"]) { width: 100% !important; }
     /* :not(.omx-multi-photo): this spacer selector (0,3,3)
        outranks the full-media multi left-align rule below
        (0,3,1), so an old-DOM spacer multi frame re-centred and
@@ -2729,7 +2729,7 @@ ${handle}`.toLowerCase();
        centring with symmetric blank is the design in both
        modes (default mode centres scaled singles too); only
        multi/carousel frames left-align like native media. */
-    html[data-omx-full-media="1"] :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo) {
+    html[data-omx-full-media="1"] :where(main, .omx-tweet-popup, [role="dialog"]) :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo) {
       width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       max-width: min(100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       margin-inline: auto !important;
@@ -2794,7 +2794,7 @@ ${handle}`.toLowerCase();
        at the 50vh cap distorted the frame (16:9 at 455x427) and
        the contain-fit video letterboxed; now width and the
        aspect-ratio height below shrink together. */
-    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo),
+    :where(main, .omx-tweet-popup, [role="dialog"]) :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]):not(.omx-multi-photo),
     .omx-media-frame:not(.omx-multi-photo) {
       width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
       max-width: min(calc(var(--omx-image-scale, 0.5) * 100%), 100%, calc(var(--omx-image-max-height, 50vh) * var(--omx-frame-ratio-num, 999))) !important;
@@ -3063,7 +3063,7 @@ ${handle}`.toLowerCase();
        to, and that is what cropped the sides); it just fills the frame.
        Keep the absolute-centering pins so a single photo stays centred
        inside the narrowed frame. */
-    div:has(> [data-testid="tweetPhoto"]) {
+    :where(main, .omx-tweet-popup, [role="dialog"]) div:has(> [data-testid="tweetPhoto"]) {
       width: 100% !important;
       max-width: 100% !important;
       /* The wrapper is position:absolute, so margin:auto alone cannot
@@ -3102,9 +3102,9 @@ ${handle}`.toLowerCase();
        hover). Transparent lets the page background show instead, so
        the gap around a portrait photo is invisible rather than a
        coloured slab. (v0.9.14) */
-    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    :where(main, .omx-tweet-popup, [role="dialog"]) :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     [data-testid="tweetPhoto"],
-    div:has(> [data-testid="tweetPhoto"]),
+    :where(main, .omx-tweet-popup, [role="dialog"]) div:has(> [data-testid="tweetPhoto"]),
     .omx-media-frame,
     .omx-media-shell,
     .omx-media-cap {
@@ -3118,7 +3118,7 @@ ${handle}`.toLowerCase();
        overflow-hidden container or the layout box keeps its uncapped
        height; mediaFrames.ts tags that whole chain .omx-media-cap
        (verified live). The frame is the outermost capped ancestor. */
-    :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
+    :where(main, .omx-tweet-popup, [role="dialog"]) :is(div, a):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     [data-testid="tweetPhoto"],
     .omx-media-frame,
     .omx-media-shell,
@@ -9386,11 +9386,15 @@ ${handle}`.toLowerCase();
     return null;
   }
   var passCapPx;
+  var passRootVars = null;
+  function rootVars() {
+    return inClassifyPass ? passRootVars : null;
+  }
   function maxHeightCapPx() {
     if (inClassifyPass && passCapPx !== void 0) return passCapPx ?? NaN;
     let capPx = NaN;
     try {
-      const raw = getComputedStyle(document.documentElement).getPropertyValue("--omx-image-max-height").trim();
+      const raw = (inClassifyPass && passRootVars ? passRootVars.maxHeight : getComputedStyle(document.documentElement).getPropertyValue("--omx-image-max-height")).trim();
       capPx = raw.endsWith("vh") ? parseFloat(raw) / 100 * (globalThis.innerHeight || 0) : parseFloat(raw);
     } catch {
     }
@@ -9492,6 +9496,14 @@ ${handle}`.toLowerCase();
     }
     return { ratio: intrinsic, cover: false, intrinsicKnown: true };
   }
+  var ratioEnqueue = null;
+  function registerClassifyEnqueue(fn) {
+    ratioEnqueue = fn;
+  }
+  function queueRatioReclassify(article) {
+    if (ratioEnqueue) ratioEnqueue(article);
+    else classifyMediaFrames(/* @__PURE__ */ new Set([article]));
+  }
   function watchMediaRatio(frame) {
     for (const media of frame.querySelectorAll(
       "video, img"
@@ -9501,13 +9513,18 @@ ${handle}`.toLowerCase();
       media.dataset.omxRatioWatch = "1";
       const event = media.tagName === "VIDEO" ? "loadedmetadata" : "load";
       media.addEventListener(
+        "error",
+        () => {
+          delete media.dataset.omxRatioWatch;
+        },
+        { once: true }
+      );
+      media.addEventListener(
         event,
         () => {
           delete media.dataset.omxRatioWatch;
           const article = media.closest(ARTICLE_SELECTOR);
-          if (article && article.isConnected) {
-            classifyMediaFrames(/* @__PURE__ */ new Set([article]));
-          }
+          if (article && article.isConnected) queueRatioReclassify(article);
         },
         { once: true }
       );
@@ -9891,7 +9908,7 @@ ${handle}`.toLowerCase();
     }
     return id;
   }
-  var SIGNATURE_STYLE_PROPS = /^(?:width|height|min-width|max-width|min-height|max-height|padding|padding-.+|margin|margin-.+|aspect-ratio|overflow|overflow-.+|position|display|flex|flex-.+|top|left|right|bottom|inset|inset-.+|align-self|justify-self|order)$/;
+  var SIGNATURE_STYLE_PROPS = /^(?:width|height|min-width|max-width|min-height|max-height|padding|padding-.+|margin|margin-.+|aspect-ratio|overflow|overflow-.+|position|display|flex|flex-.+|top|left|right|bottom|inset|inset-.+|align-self|justify-self|order|grid-.+|gap|row-gap|column-gap|border|border-.+|box-sizing)$/;
   function stripSignatureStyle(style) {
     return relevantStyle(style, SIGNATURE_STYLE_PROPS);
   }
@@ -9903,13 +9920,11 @@ ${handle}`.toLowerCase();
     return [RATIO_VAR, FIT_W_VAR, FIT_H_VAR, "--omx-frame-w", QUOTE_BOX_W_VAR, THUMB_W_VAR].map((name) => el.style.getPropertyValue(name)).join("|");
   }
   function structureCount(article) {
-    let count = article.querySelectorAll("*").length;
-    const players = Array.from(article.querySelectorAll(PLAYER_SELECTOR)).filter(
-      (el) => !el.parentElement?.closest(PLAYER_SELECTOR)
-    );
-    for (const player of players) {
-      count -= player.querySelectorAll("*").length + 1;
-    }
+    let count = 0;
+    const walker = document.createTreeWalker(article, 1, {
+      acceptNode: (node) => node.matches(PLAYER_SELECTOR) ? 2 : 1
+    });
+    while (walker.nextNode()) count++;
     return count;
   }
   function articleSignature(article, env) {
@@ -10054,9 +10069,14 @@ ${handle}`.toLowerCase();
   function classifyEnv() {
     const root2 = document.documentElement;
     let vars = "";
+    passRootVars = null;
     try {
       const cs = getComputedStyle(root2);
-      vars = `${cs.getPropertyValue("--omx-image-max-height")}|${cs.getPropertyValue("--omx-image-scale")}`;
+      passRootVars = {
+        maxHeight: cs.getPropertyValue("--omx-image-max-height"),
+        scale: cs.getPropertyValue("--omx-image-scale")
+      };
+      vars = `${passRootVars.maxHeight}|${passRootVars.scale}`;
     } catch {
     }
     return [
@@ -10071,6 +10091,7 @@ ${handle}`.toLowerCase();
     classifyPass++;
     inClassifyPass = true;
     passCapPx = void 0;
+    passRootVars = null;
     classifyPerf.passes++;
     try {
       const env = classifyEnv();
@@ -10316,13 +10337,24 @@ ${handle}`.toLowerCase();
       const multiFrames = new Set(
         Array.from(frames).filter(([, m]) => m).map(([f]) => f)
       );
+      const multiAncestors = /* @__PURE__ */ new Set();
+      for (const f of multiFrames) {
+        for (let n = f.parentElement; n; n = n.parentElement) {
+          if (multiAncestors.has(n)) break;
+          multiAncestors.add(n);
+        }
+      }
+      const hasMultiAncestor = (el) => {
+        for (let n = el.parentElement; n; n = n.parentElement) {
+          if (multiFrames.has(n)) return true;
+        }
+        return false;
+      };
       const fitVerdicts = [];
       for (const v of verdicts) {
         try {
           classifyPerf.fitVerdicts++;
-          const nestedInMultiFrame = Array.from(multiFrames).some(
-            (f) => f !== v.frame && f.contains(v.frame)
-          );
+          const nestedInMultiFrame = hasMultiAncestor(v.frame);
           fitVerdicts.push({
             frame: v.frame,
             fit: fitVerdictOf(v.frame, v.isMulti, nestedInMultiFrame)
@@ -10334,9 +10366,7 @@ ${handle}`.toLowerCase();
       for (const el of /* @__PURE__ */ new Set([...caps, ...shells])) {
         try {
           if (frames.has(el)) continue;
-          const inMulti = Array.from(multiFrames).some(
-            (f) => f.contains(el) || el.contains(f)
-          );
+          const inMulti = multiAncestors.has(el) || hasMultiAncestor(el);
           chainScrollX.push([el, inMulti && isScrollXElement(el)]);
         } catch {
         }
@@ -10383,14 +10413,14 @@ ${handle}`.toLowerCase();
         let imageScale = 0.5;
         try {
           const parsed = parseFloat(
-            getComputedStyle(rootEl).getPropertyValue("--omx-image-scale")
+            rootVars()?.scale ?? getComputedStyle(rootEl).getPropertyValue("--omx-image-scale")
           );
           if (parsed > 0) imageScale = parsed;
         } catch {
         }
         let capPx = (globalThis.innerHeight || 0) / 2;
         try {
-          const raw = getComputedStyle(rootEl).getPropertyValue("--omx-image-max-height").trim();
+          const raw = (rootVars()?.maxHeight ?? getComputedStyle(rootEl).getPropertyValue("--omx-image-max-height")).trim();
           const parsed = parseFloat(raw);
           if (parsed > 0) {
             capPx = raw.endsWith("vh") ? parsed / 100 * (globalThis.innerHeight || 0) : parsed;
@@ -10466,6 +10496,7 @@ ${handle}`.toLowerCase();
           }
         }
         const desired = /* @__PURE__ */ new Set();
+        const quoteWrites = [];
         for (const [card, group] of groups) {
           try {
             const parent = card.parentElement;
@@ -10491,12 +10522,15 @@ ${handle}`.toLowerCase();
             const tagged2 = card.classList.contains(QUOTE_BOX_CLASS);
             const fitsAvailable = target < available - 24 || tagged2 && available <= cr.width + 24;
             if (fitsAvailable && (blankRight > 56 || tagged2)) {
-              setVar(card, QUOTE_BOX_W_VAR, `${target}px`);
-              addClass(card, QUOTE_BOX_CLASS);
+              quoteWrites.push([card, target]);
               desired.add(card);
             }
           } catch {
           }
+        }
+        for (const [card, target] of quoteWrites) {
+          setVar(card, QUOTE_BOX_W_VAR, `${target}px`);
+          addClass(card, QUOTE_BOX_CLASS);
         }
         const cleanup = /* @__PURE__ */ new Set();
         if (onlyArticles) {
@@ -10603,16 +10637,17 @@ ${handle}`.toLowerCase();
     if (node === document.body || node === document.documentElement) return;
     tagOnly(node, ROOT_ATTR);
   }
+  var initialForce = false;
   function startLayout() {
     applyLayout(getSettings().layout);
     if (getSettings().enabled) {
       markLayoutRoot();
-      classifyMediaFrames(void 0, { force: true });
+      initialForce = true;
     }
     const dirty = /* @__PURE__ */ new Set();
+    const dirtyForce = /* @__PURE__ */ new Set();
     let shellDirty = true;
-    let refreshQueued = false;
-    let sliceQueued = false;
+    let flushQueued = false;
     const safePathname = () => {
       try {
         return location.pathname || "";
@@ -10624,11 +10659,19 @@ ${handle}`.toLowerCase();
       if (typeof requestAnimationFrame === "function") requestAnimationFrame(cb);
       else setTimeout(cb, 16);
     };
-    const SLICE_BUDGET_MS = 8;
-    const SLICE_MAX_ARTICLES = 4;
+    const SLICE_MAX_ARTICLES = 16;
+    let sliceSize = 4;
+    let forceSliceSize = SLICE_MAX_ARTICLES;
+    const heavyRoute = () => {
+      const p = safePathname();
+      return p.startsWith("/search") || /\/status\/\d+/.test(p);
+    };
+    let lastClassifyAt = 0;
+    let lastUrgentAt = 0;
     const flushDirty = (budgeted) => {
       if (!getSettings().enabled) {
         dirty.clear();
+        dirtyForce.clear();
         shellDirty = false;
         return;
       }
@@ -10637,51 +10680,78 @@ ${handle}`.toLowerCase();
       }
       shellDirty = false;
       if (dirty.size === 0) return;
-      const onSearch = safePathname().startsWith("/search");
-      if (!budgeted && !onSearch && dirty.size <= SLICE_MAX_ARTICLES) {
-        const batch2 = new Set(dirty);
+      const onSearch = heavyRoute();
+      if (!budgeted && !onSearch && dirty.size <= 4) {
+        const batch = new Set([...dirty].filter((a) => a.isConnected));
+        const force = [...batch].some((a) => dirtyForce.has(a));
         dirty.clear();
-        classifyMediaFrames(batch2);
+        dirtyForce.clear();
+        if (batch.size === 0) return;
+        lastClassifyAt = performance.now();
+        classifyMediaFrames(batch, force ? { force: true } : void 0);
         return;
       }
       const vh = window.innerHeight || 800;
-      const ordered = [...dirty].filter((a) => a.isConnected).sort((a, b) => {
-        const da = Math.abs(a.getBoundingClientRect().top - vh / 2);
-        const db = Math.abs(b.getBoundingClientRect().top - vh / 2);
-        return da - db;
-      });
+      const ordered = [...dirty].filter((a) => a.isConnected).map((a) => ({ a, d: Math.abs(a.getBoundingClientRect().top - vh / 2) })).sort((x2, y) => x2.d - y.d).map((x2) => x2.a);
       dirty.clear();
-      const batch = /* @__PURE__ */ new Set();
-      const start2 = performance.now();
-      for (const article of ordered) {
-        batch.add(article);
-        if (batch.size >= SLICE_MAX_ARTICLES || performance.now() - start2 > SLICE_BUDGET_MS) break;
+      for (const a of [...dirtyForce]) if (!a.isConnected) dirtyForce.delete(a);
+      if (ordered.length === 0) return;
+      const flushStart = performance.now();
+      let idx = 0;
+      while (idx < ordered.length) {
+        const batch = new Set(ordered.slice(idx, idx + (dirtyForce.size > 0 ? forceSliceSize : sliceSize)));
+        idx += batch.size;
+        const force = [...batch].some((a) => dirtyForce.has(a));
+        for (const a of batch) dirtyForce.delete(a);
+        const start2 = performance.now();
+        classifyMediaFrames(batch, force ? { force: true } : void 0);
+        const took = performance.now() - start2;
+        sliceSize = took > 10 ? Math.max(1, sliceSize - 1) : took < 6 ? Math.min(SLICE_MAX_ARTICLES, sliceSize * 2) : sliceSize;
+        if (force) {
+          forceSliceSize = took > 10 ? Math.max(4, Math.floor(forceSliceSize / 2)) : Math.min(SLICE_MAX_ARTICLES, forceSliceSize * 2);
+        }
+        if (performance.now() - flushStart >= 8) break;
       }
-      for (const article of ordered.slice(batch.size)) dirty.add(article);
-      classifyMediaFrames(batch);
-      if (dirty.size > 0 && !sliceQueued) {
-        sliceQueued = true;
-        raf(() => {
-          sliceQueued = false;
-          flushDirty(true);
-        });
-      }
+      for (const article of ordered.slice(idx)) dirty.add(article);
+      lastClassifyAt = performance.now();
+      if (dirty.size > 0) refresh(false, true);
     };
-    const refresh = () => {
-      if (refreshQueued) return;
-      refreshQueued = true;
-      if (safePathname().startsWith("/search")) {
-        raf(() => {
-          refreshQueued = false;
+    const refresh = (urgent = false, continuation = false) => {
+      if (flushQueued) return;
+      flushQueued = true;
+      if (heavyRoute() || dirty.size > 4 || !urgent && performance.now() - lastClassifyAt < 32) {
+        const schedule = continuation ? (cb) => setTimeout(cb, 0) : raf;
+        schedule(() => {
+          flushQueued = false;
           flushDirty(true);
         });
       } else {
         queueMicrotask(() => {
-          refreshQueued = false;
+          flushQueued = false;
           flushDirty(false);
         });
       }
     };
+    const enqueueForceAll = () => {
+      sliceSize = 4;
+      forceSliceSize = SLICE_MAX_ARTICLES;
+      for (const a of postElements()) {
+        dirty.add(a);
+        dirtyForce.add(a);
+      }
+      if (dirty.size > 0) refresh(false, true);
+    };
+    registerClassifyEnqueue((article) => {
+      dirty.add(article);
+      const now = performance.now();
+      const urgent = now - lastUrgentAt >= 32;
+      if (urgent) lastUrgentAt = now;
+      refresh(urgent);
+    });
+    if (initialForce) {
+      initialForce = false;
+      enqueueForceAll();
+    }
     const observer2 = new MutationObserver((mutations) => {
       if (!getSettings().enabled) return;
       for (const m of mutations) {
@@ -10697,28 +10767,16 @@ ${handle}`.toLowerCase();
             continue;
           }
           if (m.attributeName === "style" && m.oldValue !== null) {
-            const declarations = (v) => {
-              const map = /* @__PURE__ */ new Map();
-              for (const part of v.split(";")) {
-                const colon = part.indexOf(":");
-                if (colon <= 0) continue;
-                const prop = part.slice(0, colon).trim().toLowerCase();
-                if (prop.startsWith("--omx-")) continue;
-                map.set(prop, part.slice(colon + 1).trim());
-              }
-              return map;
-            };
-            const before = declarations(m.oldValue);
-            const after = declarations(target.getAttribute("style") || "");
-            const relevant = /^(?:width|height|min-width|max-width|min-height|max-height|padding|padding-.+|margin|margin-.+|aspect-ratio|overflow|overflow-.+|position|display|flex|flex-.+|top|left|right|bottom|inset|inset-.+|align-self|justify-self|order)$/;
-            let changed = false;
-            for (const prop of /* @__PURE__ */ new Set([...before.keys(), ...after.keys()])) {
-              if (relevant.test(prop) && before.get(prop) !== after.get(prop)) {
-                changed = true;
-                break;
-              }
+            const relevantDecls = (v) => (v.match(
+              /(?:^|;)\s*(?:width|height|min-width|max-width|min-height|max-height|padding(?:-[a-z-]+)?|margin(?:-[a-z-]+)?|aspect-ratio|overflow(?:-[a-z-]+)?|position|display|flex(?:-[a-z-]+)?|top|left|right|bottom|inset(?:-[a-z-]+)?|align-self|justify-self|order|grid-[a-z-]+|gap|row-gap|column-gap|border(?:-[a-z-]+)?|box-sizing)\s*:[^;]*/gi
+            ) || []).map((d) => {
+              const t2 = d.replace(/^;\s*/, "").trim();
+              const colon = t2.indexOf(":");
+              return colon > 0 ? t2.slice(0, colon).trim().toLowerCase() + ":" + t2.slice(colon + 1).trim() : t2;
+            }).join(";");
+            if (relevantDecls(m.oldValue) === relevantDecls(target.getAttribute("style") || "")) {
+              continue;
             }
-            if (!changed) continue;
           }
           const tag = target.tagName;
           const isMediaEl = tag === "IMG" || tag === "VIDEO" || tag === "SOURCE";
@@ -10768,6 +10826,7 @@ ${handle}`.toLowerCase();
         observer2.disconnect();
         observing2 = false;
         dirty.clear();
+        dirtyForce.clear();
       }
     };
     syncObserver();
@@ -10776,7 +10835,7 @@ ${handle}`.toLowerCase();
       if (fitRefreshTimer) clearTimeout(fitRefreshTimer);
       fitRefreshTimer = setTimeout(() => {
         fitRefreshTimer = null;
-        if (getSettings().enabled) classifyMediaFrames(void 0, { force: true });
+        if (getSettings().enabled) enqueueForceAll();
       }, 300);
     };
     window.addEventListener("resize", scheduleFitRefresh);
@@ -10798,7 +10857,7 @@ ${handle}`.toLowerCase();
         return;
       }
       if (settings.layout.enabled || settings.reading.focusMode) markLayoutRoot();
-      if (!wasEnabled) classifyMediaFrames(void 0, { force: true });
+      if (!wasEnabled) enqueueForceAll();
       else if (mediaSizeKey() !== prevMediaSize) scheduleFitRefresh();
       prevMediaSize = mediaSizeKey();
       wasEnabled = true;

@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.49
+// @version      0.9.50
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -3213,7 +3213,7 @@ ${handle}`.toLowerCase();
        media height everywhere; an untagged spacer must not
        reserve more than the cap. */
     :is([role="article"], article[data-testid="tweet"])
-      div[style*="padding-bottom"]:has(
+      div[style*="padding-bottom"]:not(.omx-media-frame):not(.omx-media-shell):has(
         img[src*="pbs.twimg.com/media/"],
         img[src*="pbs.twimg.com/card_img/"],
         video
@@ -10018,22 +10018,29 @@ ${handle}`.toLowerCase();
     }
     return parts.join(";");
   }
-  function recordArticle(article, env) {
+  function recordArticle(article, env, knownSig) {
     try {
       const tagged = [];
       for (const el of article.querySelectorAll(TAGGED_SELECTOR)) {
         tagged.push([el, omxTokensOf(el), omxVarsOf(el)]);
       }
       articleRecords.set(article, {
-        sig: articleSignature(article, env),
+        // Reuse the signature computed for the unchanged check:
+        // tagging only adds omx-* classes/vars, which the signature
+        // deliberately excludes, so recomputing it (full subtree +
+        // ancestor-chain scan) after every pass was pure waste —
+        // on media-heavy search results it doubled classify cost.
+        sig: knownSig ?? articleSignature(article, env),
         tagged
       });
     } catch {
     }
   }
-  function articleUnchanged(article, env) {
+  function articleUnchanged(article, env, sigOut) {
     const record = articleRecords.get(article);
-    if (!record || record.sig !== articleSignature(article, env)) return false;
+    const sig = articleSignature(article, env);
+    sigOut?.set(article, sig);
+    if (!record || record.sig !== sig) return false;
     for (const [el, tokens, vars] of record.tagged) {
       if (!el.isConnected || !article.contains(el)) return false;
       const now = new Set(omxTokensOf(el).split(" ").filter(Boolean));
@@ -10068,8 +10075,9 @@ ${handle}`.toLowerCase();
     try {
       const env = classifyEnv();
       const allArticles = onlyArticles ? Array.from(onlyArticles) : postElements();
+      const knownSigs = /* @__PURE__ */ new Map();
       const activeArticles = onlyArticles && !opts?.force ? allArticles.filter((article) => {
-        if (articleUnchanged(article, env)) {
+        if (articleUnchanged(article, env, knownSigs)) {
           classifyPerf.skipped++;
           return false;
         }
@@ -10526,7 +10534,9 @@ ${handle}`.toLowerCase();
       } catch {
       }
       for (const article of activeArticles) {
-        if (article.isConnected) recordArticle(article, env);
+        if (article.isConnected) {
+          recordArticle(article, env, knownSigs.get(article));
+        }
       }
     } catch {
     } finally {
@@ -10602,26 +10612,75 @@ ${handle}`.toLowerCase();
     const dirty = /* @__PURE__ */ new Set();
     let shellDirty = true;
     let refreshQueued = false;
+    let sliceQueued = false;
+    const safePathname = () => {
+      try {
+        return location.pathname || "";
+      } catch {
+        return "";
+      }
+    };
+    const raf = (cb) => {
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(cb);
+      else setTimeout(cb, 16);
+    };
+    const SLICE_BUDGET_MS = 8;
+    const SLICE_MAX_ARTICLES = 4;
+    const flushDirty = (budgeted) => {
+      if (!getSettings().enabled) {
+        dirty.clear();
+        shellDirty = false;
+        return;
+      }
+      if (shellDirty && (getSettings().layout.enabled || getSettings().reading.focusMode)) {
+        markLayoutRoot();
+      }
+      shellDirty = false;
+      if (dirty.size === 0) return;
+      const onSearch = safePathname().startsWith("/search");
+      if (!budgeted && !onSearch && dirty.size <= SLICE_MAX_ARTICLES) {
+        const batch2 = new Set(dirty);
+        dirty.clear();
+        classifyMediaFrames(batch2);
+        return;
+      }
+      const vh = window.innerHeight || 800;
+      const ordered = [...dirty].filter((a) => a.isConnected).sort((a, b) => {
+        const da = Math.abs(a.getBoundingClientRect().top - vh / 2);
+        const db = Math.abs(b.getBoundingClientRect().top - vh / 2);
+        return da - db;
+      });
+      dirty.clear();
+      const batch = /* @__PURE__ */ new Set();
+      const start2 = performance.now();
+      for (const article of ordered) {
+        batch.add(article);
+        if (batch.size >= SLICE_MAX_ARTICLES || performance.now() - start2 > SLICE_BUDGET_MS) break;
+      }
+      for (const article of ordered.slice(batch.size)) dirty.add(article);
+      classifyMediaFrames(batch);
+      if (dirty.size > 0 && !sliceQueued) {
+        sliceQueued = true;
+        raf(() => {
+          sliceQueued = false;
+          flushDirty(true);
+        });
+      }
+    };
     const refresh = () => {
       if (refreshQueued) return;
       refreshQueued = true;
-      queueMicrotask(() => {
-        refreshQueued = false;
-        if (!getSettings().enabled) {
-          dirty.clear();
-          shellDirty = false;
-          return;
-        }
-        if (shellDirty && (getSettings().layout.enabled || getSettings().reading.focusMode)) {
-          markLayoutRoot();
-        }
-        shellDirty = false;
-        if (dirty.size > 0) {
-          const batch = new Set(dirty);
-          dirty.clear();
-          classifyMediaFrames(batch);
-        }
-      });
+      if (safePathname().startsWith("/search")) {
+        raf(() => {
+          refreshQueued = false;
+          flushDirty(true);
+        });
+      } else {
+        queueMicrotask(() => {
+          refreshQueued = false;
+          flushDirty(false);
+        });
+      }
     };
     const observer2 = new MutationObserver((mutations) => {
       if (!getSettings().enabled) return;

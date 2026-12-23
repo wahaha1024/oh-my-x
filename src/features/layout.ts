@@ -110,25 +110,89 @@ export function startLayout(): void {
   // classifyMediaFrames, so a flush per mutation task stays cheap
   // during scroll churn.
   let refreshQueued = false;
+  let sliceQueued = false;
+  // Search results (and any mutation flood) can queue dozens of
+  // media-heavy articles before first paint; classifying them all
+  // in the observer microtask starved rendering (user Mac Chrome:
+  // search page froze before posts appeared; Camoucat p95 332ms
+  // vs 99ms script-off). Slice large batches: a few articles per
+  // animation frame, nearest-to-viewport first, so the page
+  // paints and stays responsive while the rest catch up. Small
+  // batches keep the synchronous microtask path (no flash).
+  const safePathname = (): string => {
+    try { return location.pathname || ''; } catch { return ''; }
+  };
+  const raf = (cb: () => void): void => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(cb);
+    else setTimeout(cb, 16);
+  };
+  const SLICE_BUDGET_MS = 8;
+  const SLICE_MAX_ARTICLES = 4;
+  const flushDirty = (budgeted: boolean): void => {
+    if (!getSettings().enabled) { dirty.clear(); shellDirty = false; return; }
+    if (
+      shellDirty &&
+      (getSettings().layout.enabled || getSettings().reading.focusMode)
+    ) {
+      markLayoutRoot();
+    }
+    shellDirty = false;
+    if (dirty.size === 0) return;
+    const onSearch = safePathname().startsWith('/search');
+    if (!budgeted && !onSearch && dirty.size <= SLICE_MAX_ARTICLES) {
+      const batch = new Set(dirty);
+      dirty.clear();
+      classifyMediaFrames(batch);
+      return;
+    }
+    // Nearest first; far-offscreen articles go last (they are
+    // classified in later slices, before the user scrolls to them
+    // in all but a fast fling, where the spacer CSS guard covers
+    // the interim height).
+    const vh = window.innerHeight || 800;
+    // SPA navigation can strand queued articles from the old
+    // route; never measure/classify detached nodes.
+    const ordered = [...dirty].filter((a) => a.isConnected).sort((a, b) => {
+      const da = Math.abs(a.getBoundingClientRect().top - vh / 2);
+      const db = Math.abs(b.getBoundingClientRect().top - vh / 2);
+      return da - db;
+    });
+    dirty.clear();
+    const batch = new Set<HTMLElement>();
+    const start = performance.now();
+    for (const article of ordered) {
+      batch.add(article);
+      if (
+        batch.size >= SLICE_MAX_ARTICLES ||
+        performance.now() - start > SLICE_BUDGET_MS
+      ) break;
+    }
+    for (const article of ordered.slice(batch.size)) dirty.add(article);
+    classifyMediaFrames(batch);
+    if (dirty.size > 0 && !sliceQueued) {
+      sliceQueued = true;
+      raf(() => {
+        sliceQueued = false;
+        flushDirty(true);
+      });
+    }
+  };
   const refresh = (): void => {
     if (refreshQueued) return;
     refreshQueued = true;
-    queueMicrotask(() => {
-      refreshQueued = false;
-      if (!getSettings().enabled) { dirty.clear(); shellDirty = false; return; }
-      if (
-        shellDirty &&
-        (getSettings().layout.enabled || getSettings().reading.focusMode)
-      ) {
-        markLayoutRoot();
-      }
-      shellDirty = false;
-      if (dirty.size > 0) {
-        const batch = new Set(dirty);
-        dirty.clear();
-        classifyMediaFrames(batch);
-      }
-    });
+    // On search, yield to paint first: results must render before
+    // we spend frames tagging media.
+    if (safePathname().startsWith('/search')) {
+      raf(() => {
+        refreshQueued = false;
+        flushDirty(true);
+      });
+    } else {
+      queueMicrotask(() => {
+        refreshQueued = false;
+        flushDirty(false);
+      });
+    }
   };
   const observer = new MutationObserver((mutations) => {
     if (!getSettings().enabled) return;

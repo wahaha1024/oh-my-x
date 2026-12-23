@@ -1797,23 +1797,34 @@ function articleSignature(article: HTMLElement, env: string): string {
   }
   return parts.join(';');
 }
-function recordArticle(article: HTMLElement, env: string): void {
+function recordArticle(article: HTMLElement, env: string, knownSig?: string): void {
   try {
     const tagged: ArticleRecord['tagged'] = [];
     for (const el of article.querySelectorAll<HTMLElement>(TAGGED_SELECTOR)) {
       tagged.push([el, omxTokensOf(el), omxVarsOf(el)]);
     }
     articleRecords.set(article, {
-      sig: articleSignature(article, env),
+      // Reuse the signature computed for the unchanged check:
+      // tagging only adds omx-* classes/vars, which the signature
+      // deliberately excludes, so recomputing it (full subtree +
+      // ancestor-chain scan) after every pass was pure waste —
+      // on media-heavy search results it doubled classify cost.
+      sig: knownSig ?? articleSignature(article, env),
       tagged,
     });
   } catch {
     /* best effort */
   }
 }
-function articleUnchanged(article: HTMLElement, env: string): boolean {
+function articleUnchanged(
+  article: HTMLElement,
+  env: string,
+  sigOut?: Map<HTMLElement, string>,
+): boolean {
   const record = articleRecords.get(article);
-  if (!record || record.sig !== articleSignature(article, env)) return false;
+  const sig = articleSignature(article, env);
+  sigOut?.set(article, sig);
+  if (!record || record.sig !== sig) return false;
   // React wiping our classes/vars (re-render) must reclassify even
   // when every input is unchanged.
   for (const [el, tokens, vars] of record.tagged) {
@@ -1869,10 +1880,11 @@ export function classifyMediaFrames(
     const allArticles = onlyArticles
       ? Array.from(onlyArticles)
       : postElements();
+    const knownSigs = new Map<HTMLElement, string>();
     const activeArticles =
       onlyArticles && !opts?.force
         ? allArticles.filter((article) => {
-            if (articleUnchanged(article, env)) {
+            if (articleUnchanged(article, env, knownSigs)) {
               classifyPerf.skipped++;
               return false;
             }
@@ -2613,7 +2625,9 @@ export function classifyMediaFrames(
     // signature describes the tagged steady state the next batch
     // will compare against.
     for (const article of activeArticles) {
-      if (article.isConnected) recordArticle(article, env);
+      if (article.isConnected) {
+        recordArticle(article, env, knownSigs.get(article));
+      }
     }
   } catch {
     // Classification is best-effort; it must never break the page.

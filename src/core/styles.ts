@@ -2357,7 +2357,7 @@ export function applyLayout(layout: LayoutSettings): void {
        media height everywhere; an untagged spacer must not
        reserve more than the cap. */
     :is([role="article"], article[data-testid="tweet"])
-      div[style*="padding-bottom"]:has(
+      div[style*="padding-bottom"]:not(.omx-media-frame):not(.omx-media-shell):has(
         img[src*="pbs.twimg.com/media/"],
         img[src*="pbs.twimg.com/card_img/"],
         video

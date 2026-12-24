@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.52
+// @version      0.9.53
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -6561,7 +6561,19 @@ ${handle}`.toLowerCase();
         if (dirty.size === 0) return;
         const batch = Array.from(dirty);
         dirty.clear();
-        scanArticles(batch, { prune: false });
+        const CHUNK = 12;
+        scanArticles(batch.slice(0, CHUNK), { prune: false });
+        let idx = CHUNK;
+        const step2 = () => {
+          if (idx >= batch.length) return;
+          const start2 = performance.now();
+          while (idx < batch.length && performance.now() - start2 < 8) {
+            scanArticles(batch.slice(idx, idx + CHUNK), { prune: false });
+            idx += CHUNK;
+          }
+          if (idx < batch.length) setTimeout(step2, 0);
+        };
+        if (idx < batch.length) setTimeout(step2, 0);
       });
     };
     const flushMaintenance = debounce(() => {
@@ -6668,7 +6680,11 @@ ${handle}`.toLowerCase();
         f.whitelist,
         f.adultSpam,
         f.adultSpamLevel,
-        f.ads
+        f.ads,
+        f.hideGrokTweets,
+        f.retweets,
+        f.quoteTweets,
+        f.minEngagement
       ]);
       if (lastFilterKey && key !== lastFilterKey) {
         const prev = JSON.parse(lastFilterKey);
@@ -6694,9 +6710,14 @@ ${handle}`.toLowerCase();
       }
       lastFilterKey = key;
     };
+    let scannedOnce = false;
     const syncObserver = () => {
+      const prevKey = lastFilterKey;
       invalidateStaleVerdicts();
-      scanAll();
+      if (!scannedOnce || lastFilterKey !== prevKey) {
+        scannedOnce = true;
+        scanAll();
+      }
       if (filterActive() && !observing) {
         observer?.observe(document.documentElement, {
           childList: true,
@@ -10661,7 +10682,7 @@ ${handle}`.toLowerCase();
     };
     const SLICE_MAX_ARTICLES = 16;
     let sliceSize = 4;
-    let forceSliceSize = SLICE_MAX_ARTICLES;
+    let forceSliceSize = 8;
     const heavyRoute = () => {
       const p = safePathname();
       return p.startsWith("/search") || /\/status\/\d+/.test(p);
@@ -10676,7 +10697,9 @@ ${handle}`.toLowerCase();
         return;
       }
       if (shellDirty && (getSettings().layout.enabled || getSettings().reading.focusMode)) {
-        markLayoutRoot();
+        const main = document.querySelector("main");
+        const root2 = document.querySelector(`[${ROOT_ATTR}]`);
+        if (!main || !root2 || !root2.contains(main)) markLayoutRoot();
       }
       shellDirty = false;
       if (dirty.size === 0) return;
@@ -10699,7 +10722,11 @@ ${handle}`.toLowerCase();
       const flushStart = performance.now();
       let idx = 0;
       while (idx < ordered.length) {
-        const batch = new Set(ordered.slice(idx, idx + (dirtyForce.size > 0 ? forceSliceSize : sliceSize)));
+        const headForce = dirtyForce.has(ordered[idx]);
+        const cap = headForce ? forceSliceSize : sliceSize;
+        let end = idx;
+        while (end < ordered.length && end - idx < cap && dirtyForce.has(ordered[end]) === headForce) end++;
+        const batch = new Set(ordered.slice(idx, end));
         idx += batch.size;
         const force = [...batch].some((a) => dirtyForce.has(a));
         for (const a of batch) dirtyForce.delete(a);
@@ -10708,7 +10735,7 @@ ${handle}`.toLowerCase();
         const took = performance.now() - start2;
         sliceSize = took > 10 ? Math.max(1, sliceSize - 1) : took < 6 ? Math.min(SLICE_MAX_ARTICLES, sliceSize * 2) : sliceSize;
         if (force) {
-          forceSliceSize = took > 10 ? Math.max(4, Math.floor(forceSliceSize / 2)) : Math.min(SLICE_MAX_ARTICLES, forceSliceSize * 2);
+          forceSliceSize = took > 10 ? Math.max(1, Math.floor(forceSliceSize / 2)) : took < 6 ? Math.min(SLICE_MAX_ARTICLES, forceSliceSize * 2) : forceSliceSize;
         }
         if (performance.now() - flushStart >= 8) break;
       }
@@ -10734,7 +10761,7 @@ ${handle}`.toLowerCase();
     };
     const enqueueForceAll = () => {
       sliceSize = 4;
-      forceSliceSize = SLICE_MAX_ARTICLES;
+      forceSliceSize = 8;
       for (const a of postElements()) {
         dirty.add(a);
         dirtyForce.add(a);
@@ -10756,6 +10783,7 @@ ${handle}`.toLowerCase();
       if (!getSettings().enabled) return;
       for (const m of mutations) {
         const target = m.target;
+        if (target instanceof Element && target.closest(".omx-lightbox, #omx-root")) continue;
         if (m.type === "attributes") {
           if (!(target instanceof Element)) continue;
           if (m.attributeName === "class") {
@@ -18531,14 +18559,14 @@ ${handle}`.toLowerCase();
         if (event.defaultPrevented) return;
         const target = event.target;
         if (!(target instanceof Element)) return;
-        if (target.closest(".omx-tweet-popup")) return;
+        if (target.closest(".omx-tweet-popup, #omx-root, .omx-lightbox")) return;
+        if (isVideoTarget(target)) return;
+        const article = target.closest(ARTICLE_SELECTOR);
+        if (!article) return;
         if (nativeOverlayOpen()) {
           cancelPendingOpen();
           return;
         }
-        if (isVideoTarget(target)) return;
-        const article = target.closest(ARTICLE_SELECTOR);
-        if (!article) return;
         const current = location.pathname.match(/\/status\/(\d+)/)?.[1];
         if (current && tweetIdOf(article) === current) return;
         {

@@ -138,7 +138,7 @@ export function startLayout(): void {
   // slice (the old in-loop budget check ran before classify,
   // so it never measured the work it meant to bound).
   let sliceSize = 4;
-  let forceSliceSize = SLICE_MAX_ARTICLES;
+  let forceSliceSize = 8;
   // Detail pages flood replies the same way search floods
   // results (user Mac Chrome froze entering detail on 0.9.50,
   // which only yielded on /search). Both routes yield to paint
@@ -157,7 +157,12 @@ export function startLayout(): void {
       shellDirty &&
       (getSettings().layout.enabled || getSettings().reading.focusMode)
     ) {
-      markLayoutRoot();
+      // Skip the full-document tag scan when the marked root
+      // still wraps <main> (scroll cell churn sets shellDirty
+      // constantly; SPA shell replacement unmarks it).
+      const main = document.querySelector('main');
+      const root = document.querySelector(`[${ROOT_ATTR}]`);
+      if (!main || !root || !root.contains(main)) markLayoutRoot();
     }
     shellDirty = false;
     if (dirty.size === 0) return;
@@ -196,7 +201,13 @@ export function startLayout(): void {
     const flushStart = performance.now();
     let idx = 0;
     while (idx < ordered.length) {
-      const batch = new Set(ordered.slice(idx, idx + (dirtyForce.size > 0 ? forceSliceSize : sliceSize)));
+      // Homogeneous batches: mixing force+normal made every
+      // article pay force reclassify (cross-review consensus).
+      const headForce = dirtyForce.has(ordered[idx]);
+      const cap = headForce ? forceSliceSize : sliceSize;
+      let end = idx;
+      while (end < ordered.length && end - idx < cap && dirtyForce.has(ordered[end]) === headForce) end++;
+      const batch = new Set(ordered.slice(idx, end));
       idx += batch.size;
       const force = [...batch].some((a) => dirtyForce.has(a));
       for (const a of batch) dirtyForce.delete(a);
@@ -209,8 +220,9 @@ export function startLayout(): void {
         : sliceSize;
       if (force) {
         forceSliceSize =
-          took > 10 ? Math.max(4, Math.floor(forceSliceSize / 2))
-          : Math.min(SLICE_MAX_ARTICLES, forceSliceSize * 2);
+          took > 10 ? Math.max(1, Math.floor(forceSliceSize / 2))
+          : took < 6 ? Math.min(SLICE_MAX_ARTICLES, forceSliceSize * 2)
+          : forceSliceSize;
       }
       if (performance.now() - flushStart >= 8) break;
     }
@@ -250,7 +262,7 @@ export function startLayout(): void {
   };
   const enqueueForceAll = (): void => {
     sliceSize = 4;
-    forceSliceSize = SLICE_MAX_ARTICLES;
+    forceSliceSize = 8;
     for (const a of postElements()) {
       dirty.add(a);
       dirtyForce.add(a);
@@ -277,6 +289,7 @@ export function startLayout(): void {
     if (!getSettings().enabled) return;
     for (const m of mutations) {
       const target = m.target as Element;
+      if (target instanceof Element && target.closest('.omx-lightbox, #omx-root')) continue;
       if (m.type === 'attributes') {
         // Only media-relevant attribute churn can change frame
         // classification. Video progress bars, count animations

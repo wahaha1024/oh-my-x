@@ -4664,16 +4664,12 @@ export function startTweetPopup(): void {
       if (event.defaultPrevented) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (target.closest('.omx-tweet-popup')) return;
+      if (target.closest('.omx-tweet-popup, #omx-root, .omx-lightbox')) return;
       // A native X menu/dialog overlay is open: this click is
       // X's dismiss gesture (or a click inside the menu itself).
       // Let it pass untouched — capturing it into a popup open
       // stranded the menu over the popup. Any pending popup open
       // is dropped for the same reason.
-      if (nativeOverlayOpen()) {
-        cancelPendingOpen();
-        return;
-      }
       // Video player / poster / play button keeps native behaviour.
       if (isVideoTarget(target)) return;
       // Both DOM generations: old article[data-testid="tweet"] and
@@ -4681,6 +4677,10 @@ export function startTweetPopup(): void {
       // and grid shells alike — post-level structure is the same).
       const article = target.closest(ARTICLE_SELECTOR);
       if (!article) return;
+      if (nativeOverlayOpen()) {
+        cancelPendingOpen();
+        return;
+      }
       // Already viewing this tweet's detail page: no need for a popup.
       const current = location.pathname.match(/\/status\/(\d+)/)?.[1];
       if (current && tweetIdOf(article) === current) return;

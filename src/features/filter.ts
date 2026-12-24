@@ -2481,7 +2481,22 @@ export function startFiltering(): void {
       if (dirty.size === 0) return;
       const batch = Array.from(dirty);
       dirty.clear();
-      scanArticles(batch, { prune: false });
+      // Small batches judge before paint (anti-drift). Floods
+      // (search/detail mount) slice: first chunk sync, rest in
+      // macrotask chunks so rendering/input are not starved.
+      const CHUNK = 12;
+      scanArticles(batch.slice(0, CHUNK), { prune: false });
+      let idx = CHUNK;
+      const step = (): void => {
+        if (idx >= batch.length) return;
+        const start = performance.now();
+        while (idx < batch.length && performance.now() - start < 8) {
+          scanArticles(batch.slice(idx, idx + CHUNK), { prune: false });
+          idx += CHUNK;
+        }
+        if (idx < batch.length) setTimeout(step, 0);
+      };
+      if (idx < batch.length) setTimeout(step, 0);
     });
   };
   const flushMaintenance = debounce(() => {
@@ -2671,6 +2686,7 @@ export function startFiltering(): void {
       settings.enabled,
       f.customBlockWords, f.excludeWords, f.whitelist,
       f.adultSpam, f.adultSpamLevel, f.ads,
+      f.hideGrokTweets, f.retweets, f.quoteTweets, f.minEngagement,
     ]);
     if (lastFilterKey && key !== lastFilterKey) {
       const prev = JSON.parse(lastFilterKey) as unknown[];
@@ -2702,11 +2718,17 @@ export function startFiltering(): void {
     lastFilterKey = key;
   };
 
+  let scannedOnce = false;
   const syncObserver = (): void => {
+    const prevKey = lastFilterKey;
     invalidateStaleVerdicts();
-    // One full scan on every settings change: applies new rules
-    // and unhides cells that no longer match.
-    scanAll();
+    // Full scan only when filter-relevant settings changed
+    // (layout slider drags patch settings every ~90ms and paid
+    // a full timeline rescan each time; cross-review consensus).
+    if (!scannedOnce || lastFilterKey !== prevKey) {
+      scannedOnce = true;
+      scanAll();
+    }
     if (filterActive() && !observing) {
       observer?.observe(document.documentElement, {
         childList: true, subtree: true, attributes: true, attributeFilter: ['href'],

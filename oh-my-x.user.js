@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.53
+// @version      0.9.54
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -566,7 +566,9 @@
   }
   function textOf(result) {
     const obj = result;
-    return obj?.note_tweet?.note_tweet_results?.result?.text || obj?.legacy?.full_text || "";
+    const article = obj?.article?.article_results?.result;
+    const articleText2 = [article?.title, article?.preview_text].filter(Boolean).join("\n");
+    return obj?.note_tweet?.note_tweet_results?.result?.text || obj?.legacy?.full_text || articleText2 || "";
   }
   function handleOf(result) {
     const obj = result;
@@ -699,6 +701,10 @@ ${handle}`.toLowerCase();
       };
       const prior = byId.get(id);
       if (prior) {
+        if (!prior.text && tweet.text) prior.text = tweet.text;
+        if (!prior.author && tweet.author) prior.author = tweet.author;
+        if (!prior.handle && tweet.handle) prior.handle = tweet.handle;
+        if (!prior.media.length && tweet.media.length) prior.media = tweet.media;
         prior.isPromoted = prior.isPromoted || tweet.isPromoted;
         if (!prior.isAdultSpam && tweet.isAdultSpam) {
           prior.isAdultSpam = true;
@@ -1055,8 +1061,8 @@ ${handle}`.toLowerCase();
 #${ROOT_ID} {
   position: fixed;
   z-index: 2147483000;
-  right: 18px;
-  top: 76px;
+  right: 12px;
+  bottom: 150px;
 }
 
 /* Toast/menu layer: full-viewport but click-through; only its
@@ -1284,10 +1290,10 @@ ${handle}`.toLowerCase();
 
 .omx-backtop {
   position: fixed;
-  right: 18px;
+  right: 12px;
   /* Sit in the same right-edge stack as X's Grok/messages buttons
      with a clear gap above them instead of overlapping. */
-  bottom: 168px;
+  bottom: 96px;
   width: 40px;
   height: 40px;
   display: grid;
@@ -1893,7 +1899,7 @@ ${handle}`.toLowerCase();
   border: 1px solid rgba(128, 128, 128, .4);
 }
 .omx-tp-open[data-variant="ghost"]:hover { background: rgba(128, 128, 128, .12); }
-.omx-item-actions { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
+.omx-item-actions { display: flex; flex-wrap: wrap; gap: 2px; align-content: flex-start; justify-content: flex-end; max-width: 76px; }
 .omx-icon-btn {
   appearance: none;
   border: 0;
@@ -2066,7 +2072,7 @@ ${handle}`.toLowerCase();
   right: 18px;
   /* Above the back-to-top button (bottom:150px) and X's chat
      button, which the old bottom:74px overlapped. */
-  bottom: 282px;
+  bottom: 214px;
   max-width: min(420px, calc(100vw - 36px));
   background: var(--omx-glass-bg);
   -webkit-backdrop-filter: var(--omx-glass-blur);
@@ -2133,7 +2139,7 @@ ${handle}`.toLowerCase();
   font-size: 12px;
   line-height: 1.4;
   text-align: left;
-  padding: 6px 16px;
+  padding: 3px 16px;
   cursor: pointer;
 }
 .omx-hidden-bar:hover { color: var(--omx-accent, #1d9bf0); background: rgba(127, 127, 127, .12); }
@@ -2308,7 +2314,7 @@ ${handle}`.toLowerCase();
   }
   function detectXTheme() {
     try {
-      for (const el of [document.body, document.documentElement]) {
+      for (const el of [document.querySelector("main"), document.querySelector("aside"), document.body, document.documentElement]) {
         if (!el) continue;
         const bg = getComputedStyle(el).backgroundColor || "";
         const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)/);
@@ -2370,7 +2376,6 @@ ${handle}`.toLowerCase();
       rightGap: Number.isFinite(layout.rightGap) ? Math.min(200, Math.max(0, layout.rightGap)) : 16
     };
     const centerRight = layout.centerPct + layout.rightPct;
-    const innerCenterShare = centerRight > 0 ? layout.centerPct / centerRight * 100 : 100;
     const innerRightShare = centerRight > 0 ? layout.rightPct / centerRight * 100 : 0;
     const gridRootColumns = hideLeft ? "minmax(0, 1fr)" : `${pct(layout.leftPct)} ${pct(100 - layout.leftPct)}`;
     let gridInnerColumns;
@@ -2378,18 +2383,18 @@ ${handle}`.toLowerCase();
     if (hideSidebar) {
       gridInnerColumns = "minmax(0, 1fr)";
     } else if (hideLeft && centerFill) {
-      gridInnerColumns = `minmax(0, 1fr) ${pct(layout.rightPct)}`;
+      gridInnerColumns = `minmax(0, 1fr) minmax(min(320px, 42vw), ${pct(layout.rightPct)})`;
     } else if (hideLeft) {
-      gridInnerColumns = `${pct(layout.centerPct)} ${pct(layout.rightPct)}`;
+      gridInnerColumns = `minmax(0, ${pct(layout.centerPct)}) minmax(min(320px, 42vw), ${pct(layout.rightPct)})`;
       gridInnerJustify = layout.align === "center" ? "justify-content: center !important;" : "justify-content: space-between !important;";
     } else if (centerFill) {
-      gridInnerColumns = `${pct(innerCenterShare)} ${pct(innerRightShare)}`;
+      gridInnerColumns = `minmax(0, 1fr) minmax(min(320px, 42vw), ${pct(innerRightShare)})`;
     } else {
       const innerWidth = 100 - layout.leftPct;
       const denom = Math.max(innerWidth, layout.centerPct + layout.rightPct);
-      const centerShare = denom > 0 ? layout.centerPct / denom * 100 : 100;
       const rightShare = denom > 0 ? layout.rightPct / denom * 100 : 0;
-      gridInnerColumns = `${pct(centerShare)} ${pct(rightShare)}`;
+      const centerShare = denom > 0 ? layout.centerPct / denom * 100 : 100;
+      gridInnerColumns = `minmax(0, ${pct(centerShare)}) minmax(min(320px, 42vw), ${pct(rightShare)})`;
       if (layout.centerPct + layout.rightPct < innerWidth - 1e-3) {
         gridInnerJustify = layout.align === "center" ? "justify-content: center !important;" : "justify-content: space-between !important;";
       }
@@ -2399,7 +2404,7 @@ ${handle}`.toLowerCase();
       /* Column widths are viewport percentages (three sum to 100),
          so the layout scales with the window instead of fixed px. */
       --omx-left-width: ${layout.leftPct}vw;
-      --omx-right-width: ${layout.rightPct}vw;
+      --omx-right-width: max(${layout.rightPct}vw, min(320px, 42vw));
       --omx-center-width: ${layout.centerPct}vw;
       --omx-right-gap: ${layout.rightGap}px;
       --omx-image-scale: ${imageScale};
@@ -3221,6 +3226,58 @@ ${handle}`.toLowerCase();
       max-height: var(--omx-image-max-height, 50vh) !important;
       box-sizing: border-box !important;
     }
+    /* Carousel snap: slides are snap-center with a start bleed;
+       when the height cap narrows the frame the last slide's
+       centre is past max scrollLeft, so arrows/swipe land with
+       the previous slide still showing. End padding makes every
+       centre reachable; scroll-padding keeps the start bleed. */
+    .omx-media-frame.omx-multi-photo div[class*="overflow-x-auto"],
+    .omx-media-shell.omx-multi-photo div[class*="overflow-x-auto"] {
+      padding-inline-end: 50% !important;
+      scroll-padding-inline: 64px !important;
+      cursor: grab;
+    }
+    .omx-media-frame.omx-multi-photo img, .omx-media-shell.omx-multi-photo img {
+      -webkit-user-drag: none;
+      user-select: none;
+    }
+    /* Article/link cover in a quote card: the wide centre column
+       stretched it to the 50vh cap with title pushed below the
+       fold. Covers are banners, not photos: cap at 320px and
+       cover-fill so no letterbox blank shows inside. */
+    .omx-media-frame:has([data-testid="article-cover-image"]),
+    .omx-media-frame:has(img[src*="pbs.twimg.com/card_img/"]) {
+      max-height: min(var(--omx-image-max-height, 50vh), 320px) !important;
+    }
+    .omx-media-frame.omx-quote-frame img[src*="pbs.twimg.com/card_img/"],
+    .omx-media-frame.omx-cover-frame img[src*="pbs.twimg.com/card_img/"],
+    .omx-media-frame.omx-cover-frame img[src*="pbs.twimg.com/media/"] {
+      object-fit: cover !important;
+    }
+    /* Search highlight spans must keep their surrounding spaces
+       (Windows grid DOM rendered ClaudeOpus): force inline flow
+       and pre-wrap on post text in search/detail routes. */
+    html[data-omx-route="search"] main .text-body,
+    html[data-omx-route="search"] main [data-testid="tweetText"],
+    html[data-omx-route="detail"] main .text-body,
+    html[data-omx-route="detail"] main [data-testid="tweetText"] {
+      white-space: pre-wrap !important;
+      word-spacing: normal !important;
+      letter-spacing: normal !important;
+    }
+    html[data-omx-route="search"] main .text-body span,
+    html[data-omx-route="search"] main [data-testid="tweetText"] span {
+      white-space: pre-wrap !important;
+    }
+    /* Detail focal long post: never clamp its text (Windows
+       detail showed truncation with no show-more). */
+    html[data-omx-route="detail"] main .text-body,
+    html[data-omx-route="detail"] main [data-testid="tweetText"] {
+      max-height: none !important;
+      overflow: visible !important;
+      -webkit-line-clamp: unset !important;
+      line-clamp: unset !important;
+    }
   `;
     const style = document.createElement("style");
     style.id = LAYOUT_STYLE_ID;
@@ -3347,8 +3404,8 @@ ${handle}`.toLowerCase();
     [data-testid="Tweet-User-Avatar"] img,
     [data-testid="UserAvatar-Container"] img,
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/profile_images/"] { border-radius: ${a.avatar === "rounded" ? "12px" : "50%"} !important; }
-    [data-testid="primaryColumn"] a[href]:not([role="link"]),
-    main a[href]:not([role="link"]) { color: var(--omx-ui-accent); }
+    [data-testid="primaryColumn"] a[href]:not([role="link"]):not(:has(time)),
+    main a[href]:not([role="link"]):not(:has(time)) { color: var(--omx-ui-accent); }
     [data-testid="primaryColumn"] [role="tab"][aria-selected="true"],
     main [role="tab"][aria-selected="true"] { color: var(--omx-ui-accent) !important; }
   `;
@@ -7024,7 +7081,14 @@ ${handle}`.toLowerCase();
     return has(post.text) || has(post.author) || has(post.handle) || has(post.note);
   }
   function sortPosts(posts) {
-    return [...posts].sort((a, b) => {
+    const seenKeys = /* @__PURE__ */ new Set();
+    const deduped = posts.filter((post) => {
+      const key = post.text.trim() ? `id:${post.id}` : `empty:${post.handle}:${post.media?.[0]?.url || post.createdAt}`;
+      if (seenKeys.has(key)) return false;
+      seenKeys.add(key);
+      return true;
+    });
+    return deduped.sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
       if (sort === "author") return a.author.localeCompare(b.author);
       return b.capturedAt - a.capturedAt;
@@ -7058,7 +7122,7 @@ ${handle}`.toLowerCase();
         <span class="omx-handle">@${escapeHtml(post.handle)}</span>
         <span class="omx-time">${formatRelativeTime(post.capturedAt)}</span>
       </div>
-      <p class="omx-text">${highlightText(post.text)}</p>
+      <p class="omx-text">${highlightText(post.text.trim() || (post.media?.length ? `[${post.media[0].kind === "image" ? "图片" : post.media[0].kind === "video" ? "视频" : "媒体"}]` : "[无正文]"))}</p>
       ${post.note ? `<div class="omx-note">${escapeHtml(post.note)}</div>` : ""}
     </div>
     <div class="omx-item-actions">
@@ -8637,7 +8701,7 @@ ${handle}`.toLowerCase();
     const host = ensureTopLayer() || root || document.body;
     if (!host) return;
     const existing = host.querySelectorAll(".omx-toast").length;
-    if (existing > 0) el.style.bottom = `${282 + existing * 52}px`;
+    if (existing > 0) el.style.bottom = `${214 + existing * 52}px`;
     host.appendChild(el);
     setTimeout(() => el.remove(), ms);
   }
@@ -8645,10 +8709,10 @@ ${handle}`.toLowerCase();
     if (!root) return;
     const b = getSettings().badge;
     if (b.left < 0 || b.top < 0) {
-      root.style.left = "";
-      root.style.top = "";
-      root.style.right = "18px";
-      root.style.bottom = "222px";
+      root.style.left = "auto";
+      root.style.top = "auto";
+      root.style.right = "12px";
+      root.style.bottom = "150px";
     } else {
       const left = Math.min(Math.max(0, b.left), Math.max(0, window.innerWidth - 56));
       const top = Math.min(Math.max(0, b.top), Math.max(0, window.innerHeight - 56));
@@ -8905,6 +8969,9 @@ ${handle}`.toLowerCase();
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
     if (document.body) {
       themeObserver.observe(document.body, { attributes: true, attributeFilter: ["style", "class"] });
+    }
+    for (const el of document.querySelectorAll("main, aside, header")) {
+      themeObserver.observe(el, { attributes: true, attributeFilter: ["style", "class"] });
     }
     try {
       window.matchMedia?.("(prefers-color-scheme: light)").addEventListener?.("change", queueTheme);
@@ -10658,8 +10725,20 @@ ${handle}`.toLowerCase();
     if (node === document.body || node === document.documentElement) return;
     tagOnly(node, ROOT_ATTR);
   }
+  function publishRoute() {
+    try {
+      const path = location.pathname || "";
+      const route = path.startsWith("/search") ? "search" : /\/status\/\d+/.test(path) ? "detail" : path.startsWith("/i/history") || path.startsWith("/i/bookmarks") ? "history" : "other";
+      if (document.documentElement.dataset.omxRoute !== route) {
+        document.documentElement.dataset.omxRoute = route;
+      }
+    } catch {
+    }
+  }
   var initialForce = false;
   function startLayout() {
+    publishRoute();
+    window.addEventListener("popstate", publishRoute);
     applyLayout(getSettings().layout);
     if (getSettings().enabled) {
       markLayoutRoot();
@@ -10690,6 +10769,7 @@ ${handle}`.toLowerCase();
     let lastClassifyAt = 0;
     let lastUrgentAt = 0;
     const flushDirty = (budgeted) => {
+      publishRoute();
       if (!getSettings().enabled) {
         dirty.clear();
         dirtyForce.clear();
@@ -10988,17 +11068,20 @@ ${handle}`.toLowerCase();
         if (!time) continue;
         const createdAt = time?.dateTime ? Date.parse(time.dateTime) : NaN;
         const handle = handleOf2(article);
+        const domText = articleTextOf(article);
+        const domMedia = postImagesOf(article);
+        if (!domText.trim() && domMedia.length === 0) continue;
         markSeen(id);
         pending.set(id, {
           id,
           author: handle,
           handle,
-          text: articleTextOf(article),
+          text: domText,
           createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
           capturedAt: Date.now(),
           source: sourceOfPath(),
           url: statusLinkOf(article)?.href || `https://x.com/${handle || "i"}/status/${id}`,
-          media: postImagesOf(article).map((img) => ({
+          media: domMedia.map((img) => ({
             kind: "image",
             url: img.src,
             thumb: img.src,
@@ -11038,6 +11121,10 @@ ${handle}`.toLowerCase();
       if (settings.filter.ads && tweet.isPromoted) return;
       if (settings.filter.adultSpam && tweet.isAdultSpam) return;
       if (sourceOfPath() === "detail" && !settings.posts.recordDetailPage) return;
+      if (!tweet.text.trim() && tweet.media.length === 0) {
+        const raw = JSON.stringify(tweet.raw ?? "");
+        if (!/quoted_status|card"|poll|expanded_url|article/.test(raw)) return;
+      }
       if (seen.has(tweet.id)) {
         markSeen(tweet.id);
         return;
@@ -11247,6 +11334,13 @@ ${handle}`.toLowerCase();
     max-height: 220px !important;
     width: 100% !important;
     object-fit: cover !important;
+  }
+  /* No-banner profile: the placeholder is an aspect-[5/2]
+     bg-tertiary box with no img, so the img cap never applied
+     and it grew to ~520px at a 68% column (2026-12-27). */
+  html[data-omx-enabled="1"] main div.bg-tertiary.overflow-hidden[class*="aspect-"],
+  html[data-omx-enabled="1"] main div:has(> a[href$="/header_photo"]) {
+    max-height: 220px !important;
   }
 
   /* 页面主题 */
@@ -14329,7 +14423,9 @@ ${handle}`.toLowerCase();
         if (!hasElementChange) continue;
         const target = m.target;
         if (target instanceof Element) {
-          queue(target.closest?.(ARTICLE_SELECTOR));
+          for (let el = target; el; el = el.parentElement) {
+            if (el.matches?.(ARTICLE_SELECTOR)) queue(el);
+          }
         }
         for (const node of m.addedNodes) {
           if (!(node instanceof Element)) continue;
@@ -14343,6 +14439,17 @@ ${handle}`.toLowerCase();
       }
     });
     observer2.observe(document.documentElement, { childList: true, subtree: true });
+    let lastRescan = 0;
+    window.addEventListener("scroll", () => {
+      const now = Date.now();
+      if (now - lastRescan < 1e3 || !getSettings().enabled) return;
+      lastRescan = now;
+      for (const article of document.querySelectorAll(ARTICLE_SELECTOR)) {
+        if (article.querySelector("[data-omx-copytext]")) continue;
+        const r = article.getBoundingClientRect();
+        if (r.bottom > -200 && r.top < window.innerHeight + 200) queue(article);
+      }
+    }, { passive: true, capture: true });
     onSettingsChange((settings) => {
       if (!settings.enabled) {
         for (const btn of document.querySelectorAll(".omx-inline-btn")) btn.remove();
@@ -18978,6 +19085,56 @@ ${handle}`.toLowerCase();
   }
   function startLightbox() {
     installHistoryNavClose();
+    let drag2 = null;
+    let suppressCarouselClickUntil = 0;
+    document.addEventListener("dragstart", (event) => {
+      const target = event.target;
+      if (target.closest?.(".omx-media-frame.omx-multi-photo, .omx-media-shell.omx-multi-photo")) {
+        event.preventDefault();
+      }
+    }, true);
+    document.addEventListener("pointerdown", (event) => {
+      if (event.pointerType !== "mouse" || event.button !== 0) return;
+      if (!getSettings().enabled) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest('button, [role="button"], .omx-inline-btn, video')) return;
+      const article = target.closest(ARTICLE_SELECTOR);
+      if (!article || target.closest(".omx-tweet-popup, .omx-lightbox")) return;
+      const scope = mediaScopeOf(article, target);
+      const container = carouselContainerOf(scope);
+      if (!container || !container.contains(target)) return;
+      if (container.scrollWidth - container.clientWidth <= 4) return;
+      drag2 = { container, scope, startX: event.clientX, startScroll: container.scrollLeft, moved: false };
+      container.style.scrollSnapType = "none";
+    }, true);
+    document.addEventListener("pointermove", (event) => {
+      if (!drag2) return;
+      const dx = event.clientX - drag2.startX;
+      if (!drag2.moved && Math.abs(dx) < 8) return;
+      drag2.moved = true;
+      drag2.container.scrollLeft = drag2.startScroll - dx;
+      event.preventDefault();
+    }, true);
+    const endDrag = () => {
+      if (!drag2) return;
+      const { container, scope, moved } = drag2;
+      drag2 = null;
+      container.style.scrollSnapType = "";
+      if (!moved) return;
+      suppressCarouselClickUntil = Date.now() + 400;
+      const max = container.scrollWidth - container.clientWidth;
+      container.scrollLeft = Math.max(0, Math.min(max, container.scrollLeft));
+      void scope;
+    };
+    document.addEventListener("pointerup", endDrag, true);
+    document.addEventListener("pointercancel", endDrag, true);
+    document.addEventListener("click", (event) => {
+      if (Date.now() > suppressCarouselClickUntil) return;
+      suppressCarouselClickUntil = 0;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
     const carouselPagers = /* @__PURE__ */ new WeakMap();
     const nativeViewerPager = new WheelGesturePager();
     const pagerFor = (el) => {

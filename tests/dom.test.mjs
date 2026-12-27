@@ -958,7 +958,7 @@ test('grid layout variants pin explicit grid placement', async () => {
   // hideLeft + centre fill off: exact centre/right percentages with
   // slack placed by align, inner still column 1.
   const noFill = await layoutCssFor({ hideLeft: true, centerFill: false });
-  assert.match(noFill.css, /grid-template-columns: minmax\(0, 68%\) minmax\(min\(320px, 42vw\), 16%\) !important/);
+  assert.match(noFill.css, /grid-template-columns: minmax\(0, min\(68%, max\(0px, calc\(100% - max\(min\(320px, 42vw\), 16%\)\)\)\)\) minmax\(min\(320px, 42vw\), 16%\) !important/);
   assert.match(noFill.css, /justify-content: space-between !important/);
   assert.match(noFill.css, /\[data-omx-layout-inner\]:has\(> aside\) \{[^}]*grid-column: 1 !important/);
 

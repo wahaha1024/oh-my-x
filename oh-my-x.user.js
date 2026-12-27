@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.54
+// @version      0.9.55
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -1062,8 +1062,14 @@ ${handle}`.toLowerCase();
   position: fixed;
   z-index: 2147483000;
   right: 12px;
-  bottom: 150px;
+  /* Above X's messages/Grok floating buttons (bottom ~24/92,
+     56px tall): 150px touched the Grok button. Overlay sets
+     the default inline (bottom:150px), so the attribute rule
+     below lifts only the un-dragged default; a dragged badge
+     (inline left/top, no bottom) is untouched. */
+  bottom: 208px;
 }
+#${ROOT_ID}[style*="bottom: 150px"] { bottom: 208px !important; }
 
 /* Toast/menu layer: full-viewport but click-through; only its
    children (the menu) take pointer events. Sits above the popup
@@ -1292,8 +1298,10 @@ ${handle}`.toLowerCase();
   position: fixed;
   right: 12px;
   /* Sit in the same right-edge stack as X's Grok/messages buttons
-     with a clear gap above them instead of overlapping. */
-  bottom: 96px;
+     with a clear gap above them instead of overlapping: Grok
+     occupies bottom 92-148, the badge starts at 208, so 156-196
+     clears both (96-136 sat inside Grok, audit B4). */
+  bottom: 156px;
   width: 40px;
   height: 40px;
   display: grid;
@@ -1567,6 +1575,16 @@ ${handle}`.toLowerCase();
 .omx-quote-box-capped div[dir="auto"],
 .omx-quote-box-capped .text-body {
   overflow-wrap: anywhere !important;
+  /* Narrow shrunk box + native line-clamp truncated quoted
+     text with no show-more; wrap fully instead. Media fills
+     the box width so no blank strip remains beside it. */
+  max-height: none !important;
+  -webkit-line-clamp: unset !important;
+  line-clamp: unset !important;
+}
+.omx-quote-box-capped .omx-media-frame.omx-multi-photo,
+.omx-quote-box-capped .omx-media-shell.omx-multi-photo {
+  margin-inline: auto !important;
 }
 /* Popup media caps (live 2026-12-15): clone frames are sized for
    the widened timeline column; at 66.7vw they upscale past natural
@@ -1595,6 +1613,37 @@ ${handle}`.toLowerCase();
      box — padding adds beyond it (294x1198 frame, 366px images,
      phaseAW). Neutralise it; aspect-ratio above is the height. */
   padding-bottom: 0 !important;
+}
+/* Quote-card media in the clone keeps its native thumbnail box:
+   the popup cap above (680px/52vh) ballooned it when layout
+   tuning was off, because the quote/thumb protection rules live
+   in the layout stylesheet, which is not injected then (audit
+   B3). Same rules as the layout ones, popup-scoped in BASE so
+   they hold either way; specificity beats the cap/spacer rules. */
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-quote-frame:not(.omx-multi-photo),
+.omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame.omx-quote-frame:not(.omx-multi-photo):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+  width: 100% !important;
+  max-width: 100% !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  aspect-ratio: auto !important;
+  padding-bottom: 0 !important;
+  margin-inline: 0 !important;
+}
+.omx-tweet-popup .omx-tp-body .omx-media-frame:not(.omx-multi-photo)[style*="--omx-thumb-w"],
+.omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame:not(.omx-multi-photo)[style*="--omx-thumb-w"]:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+  width: var(--omx-thumb-w) !important;
+  max-width: var(--omx-thumb-w) !important;
+  height: auto !important;
+  max-height: var(--omx-thumb-w) !important;
+  aspect-ratio: 1 / 1 !important;
+  flex: none !important;
+}
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-quote-frame img[src*="pbs.twimg.com/media/"],
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-quote-frame img[src*="pbs.twimg.com/card_img/"],
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-quote-frame .omx-video-poster,
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-quote-frame video {
+  object-fit: cover !important;
 }
 /* Inner chain fills the synced frame (a native aspect shell
    shorter than the frame would leave the video/controls in a
@@ -2070,9 +2119,9 @@ ${handle}`.toLowerCase();
 .omx-toast {
   position: fixed;
   right: 18px;
-  /* Above the back-to-top button (bottom:150px) and X's chat
-     button, which the old bottom:74px overlapped. */
-  bottom: 214px;
+  /* Above the badge (bottom:208px + 44px) and X's floating
+     buttons, which the old bottom:74px overlapped. */
+  bottom: 264px;
   max-width: min(420px, calc(100vw - 36px));
   background: var(--omx-glass-bg);
   -webkit-backdrop-filter: var(--omx-glass-blur);
@@ -2325,7 +2374,9 @@ ${handle}`.toLowerCase();
         const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
         return {
           theme: luminance < 0.4 ? "dark" : "light",
-          cssBackground: `rgba(${r}, ${g}, ${b}, .88)`
+          /* Opaque: .88 let scrolled-under counts ghost through
+           the sticky bar (detail/article topbar). */
+          cssBackground: `rgb(${r}, ${g}, ${b})`
         };
       }
     } catch {
@@ -2385,7 +2436,7 @@ ${handle}`.toLowerCase();
     } else if (hideLeft && centerFill) {
       gridInnerColumns = `minmax(0, 1fr) minmax(min(320px, 42vw), ${pct(layout.rightPct)})`;
     } else if (hideLeft) {
-      gridInnerColumns = `minmax(0, ${pct(layout.centerPct)}) minmax(min(320px, 42vw), ${pct(layout.rightPct)})`;
+      gridInnerColumns = `minmax(0, min(${pct(layout.centerPct)}, max(0px, calc(100% - max(min(320px, 42vw), ${pct(layout.rightPct)}))))) minmax(min(320px, 42vw), ${pct(layout.rightPct)})`;
       gridInnerJustify = layout.align === "center" ? "justify-content: center !important;" : "justify-content: space-between !important;";
     } else if (centerFill) {
       gridInnerColumns = `minmax(0, 1fr) minmax(min(320px, 42vw), ${pct(innerRightShare)})`;
@@ -2394,7 +2445,7 @@ ${handle}`.toLowerCase();
       const denom = Math.max(innerWidth, layout.centerPct + layout.rightPct);
       const rightShare = denom > 0 ? layout.rightPct / denom * 100 : 0;
       const centerShare = denom > 0 ? layout.centerPct / denom * 100 : 100;
-      gridInnerColumns = `minmax(0, ${pct(centerShare)}) minmax(min(320px, 42vw), ${pct(rightShare)})`;
+      gridInnerColumns = `minmax(0, min(${pct(centerShare)}, max(0px, calc(100% - max(min(320px, 42vw), ${pct(rightShare)}))))) minmax(min(320px, 42vw), ${pct(rightShare)})`;
       if (layout.centerPct + layout.rightPct < innerWidth - 1e-3) {
         gridInnerJustify = layout.align === "center" ? "justify-content: center !important;" : "justify-content: space-between !important;";
       }
@@ -3034,7 +3085,10 @@ ${handle}`.toLowerCase();
     .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
       width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
       max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
-      margin-inline: auto !important;
+      /* Left-aligned like the plain fit rule above; auto here
+         centred nested fit carousels in default mode, leaving
+         the left blank (audit B6). Popup re-centres below. */
+      margin-inline: 0 auto !important;
     }
     /* Top-level fit spacer frame in full-media mode: the
        full-media spacer/frame width rules outrank the plain
@@ -3061,6 +3115,9 @@ ${handle}`.toLowerCase();
     html[data-omx-full-media="1"] .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
       margin-inline: 0 auto !important;
     }
+    /* Popup clone fit frames centre in every mode (the html-
+       prefixed twin outranks the full-media nested rule above). */
+    .omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     html[data-omx-full-media="1"] .omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
       margin-inline: auto !important;
     }
@@ -3237,6 +3294,18 @@ ${handle}`.toLowerCase();
       scroll-padding-inline: 64px !important;
       cursor: grab;
     }
+    /* Carousel slides: in the widened column a %-width slide
+       grew past the height cap, so cover cropped top/bottom
+       heavily; and snap-center landed slides off-centre with
+       blank both sides. Cap slide width (aspect then keeps
+       height under the cap) and snap to start like native
+       paging; end padding above keeps the last slide
+       reachable. Dots/count/arrows visibility is in x-tweaks. */
+    .omx-media-frame.omx-multi-photo div[class*="overflow-x-auto"] > *,
+    .omx-media-shell.omx-multi-photo div[class*="overflow-x-auto"] > * {
+      max-width: min(88%, 640px) !important;
+      scroll-snap-align: start !important;
+    }
     .omx-media-frame.omx-multi-photo img, .omx-media-shell.omx-multi-photo img {
       -webkit-user-drag: none;
       user-select: none;
@@ -3270,13 +3339,27 @@ ${handle}`.toLowerCase();
       white-space: pre-wrap !important;
     }
     /* Detail focal long post: never clamp its text (Windows
-       detail showed truncation with no show-more). */
-    html[data-omx-route="detail"] main .text-body,
-    html[data-omx-route="detail"] main [data-testid="tweetText"] {
+       detail showed truncation with no show-more). Focal only:
+       unclamping every reply made long replies expand with no
+       collapse. First list item / first article is the focal
+       post in both shells. */
+    html[data-omx-route="detail"] main section li:first-child .text-body,
+    html[data-omx-route="detail"] main section li:first-child [data-testid="tweetText"],
+    html[data-omx-route="detail"] main [role="article"]:first-of-type .text-body,
+    html[data-omx-route="detail"] main [role="article"]:first-of-type [data-testid="tweetText"] {
       max-height: none !important;
       overflow: visible !important;
       -webkit-line-clamp: unset !important;
       line-clamp: unset !important;
+    }
+    /* Viewport jump: browser scroll-anchoring fought X's
+       virtual list when media frames resized on classify,
+       shifting the viewport; stable gutter stops width jumps
+       when the scrollbar appears. */
+    html { scrollbar-gutter: stable; }
+    main li:has(> [role="article"]),
+    [data-testid="cellInnerDiv"] {
+      overflow-anchor: none !important;
     }
   `;
     const style = document.createElement("style");
@@ -3404,8 +3487,12 @@ ${handle}`.toLowerCase();
     [data-testid="Tweet-User-Avatar"] img,
     [data-testid="UserAvatar-Container"] img,
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/profile_images/"] { border-radius: ${a.avatar === "rounded" ? "12px" : "50%"} !important; }
-    [data-testid="primaryColumn"] a[href]:not([role="link"]):not(:has(time)),
-    main a[href]:not([role="link"]):not(:has(time)) { color: var(--omx-ui-accent); }
+    /* Accent links only: tabs (unselected went accent-blue),
+       profile join/count links (following/followers went blue)
+       and header/nav links keep native colour. */
+    [data-testid="primaryColumn"] a[href]:not([role="link"]):not([role="tab"]):not(:has(time)):not([href$="/following"]):not([href$="/followers"]):not([href$="/verified_followers"]),
+    main a[href]:not([role="link"]):not([role="tab"]):not(:has(time)):not([href$="/following"]):not([href$="/followers"]):not([href$="/verified_followers"]) { color: var(--omx-ui-accent); }
+    main header a[href], main nav a[href] { color: inherit !important; }
     [data-testid="primaryColumn"] [role="tab"][aria-selected="true"],
     main [role="tab"][aria-selected="true"] { color: var(--omx-ui-accent) !important; }
   `;
@@ -3495,6 +3582,11 @@ ${handle}`.toLowerCase();
     if (diff < 30 * day) return `${Math.floor(diff / day)} 天前`;
     const d = new Date(ts);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+  function formatDateTime(ts) {
+    const d = new Date(ts);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
   function safeFilename(name) {
     return name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/\s+/g, " ").trim().slice(0, 180);
@@ -4663,9 +4755,65 @@ ${handle}`.toLowerCase();
   function actionBarOf(article) {
     const all = Array.from(article.querySelectorAll('[role="group"]'));
     if (all.length === 0) return null;
-    const own = all.filter((g) => g.closest(ARTICLE_SELECTOR) === article);
-    const groups = own.length > 0 ? own : all;
-    return groups.find((g) => g.querySelector(".x-engagement-button")) || groups.find((g) => g.querySelectorAll("button").length >= 3) || groups[groups.length - 1];
+    let ownId = null;
+    const own = all.filter((g) => {
+      const owner = g.closest(ARTICLE_SELECTOR);
+      if (owner === article) return true;
+      if (!owner || !article.contains(owner)) return false;
+      if (ownId === null) ownId = tweetIdOf(article);
+      return !!ownId && tweetIdOf(owner) === ownId;
+    });
+    const groups = own.length > 0 ? own : [];
+    const isPlayerGroup = (g) => !!g.closest(PLAYER_TESTID_SELECTOR) || !!g.querySelector("video") || Array.from(g.querySelectorAll('button, [role="button"]')).some(
+      (b) => PLAYER_CHROME_TEXT_RE.test(
+        (b.getAttribute("aria-label") || "").trim()
+      )
+    );
+    const engagementScore = (g) => {
+      let score = 0;
+      if (g.querySelector(".x-engagement-button")) score += 4;
+      if (g.querySelector(
+        '[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"], [data-testid="bookmark"], [data-testid="removeBookmark"], [data-testid="share"]'
+      )) {
+        score += 4;
+      }
+      if (g.querySelector('a[href*="/analytics"]')) score += 2;
+      if (engagementFromLabel(g.getAttribute("aria-label") || "").labelled) {
+        score += 2;
+      }
+      return score;
+    };
+    let best = null;
+    let bestScore = 0;
+    for (const g of groups) {
+      const score = engagementScore(g);
+      if (score > bestScore) {
+        bestScore = score;
+        best = g;
+      }
+    }
+    if (best && bestScore >= 4) return best;
+    return groups.find(
+      (g) => !isPlayerGroup(g) && g.querySelectorAll("button").length >= 3
+    ) || best || // A lone own group is the bar even before X paints its buttons
+    // (empty group in compact/new-DOM posts); guessing only matters
+    // when several groups compete.
+    (groups.length === 1 && !isPlayerGroup(groups[0]) ? groups[0] : null);
+  }
+  function authorNameOf(article) {
+    const nameNode = article.querySelector(
+      '[data-testid="User-Name"]'
+    );
+    if (nameNode) {
+      const first = (nameNode.innerText || nameNode.textContent || "").split("\n").map((s) => s.trim()).find((s) => s && !s.startsWith("@"));
+      if (first) return first;
+    }
+    const head = contentRootOf(article).firstElementChild;
+    const nick = head?.querySelector(
+      'div[dir="auto"].text-body.font-semibold, div[dir="auto"][class~="whitespace-pre-wrap"].font-semibold'
+    );
+    const text = (nick?.innerText || nick?.textContent || "").trim();
+    return text && !text.startsWith("@") ? text.split("\n")[0].trim() : "";
   }
   function allPostImagesOf(article) {
     const seen2 = /* @__PURE__ */ new Set();
@@ -4735,12 +4883,12 @@ ${handle}`.toLowerCase();
     return null;
   }
   function carouselSlidesOf(root2) {
-    const photos = postImagesOf(root2).filter((img) => !isVideoPoster(img));
+    const photos = postImagesOf(root2).filter((img) => !isLikelyVideoPoster(img));
     const videos = Array.from(root2.querySelectorAll("video")).filter(
       (v) => isOwnPostNode(root2, v)
     );
     const posters = Array.from(root2.querySelectorAll("img")).filter(
-      (img) => isVideoPoster(img) && isOwnPostNode(root2, img)
+      (img) => isLikelyVideoPoster(img) && isOwnPostNode(root2, img)
     );
     const media = [...photos, ...videos];
     for (const poster of posters) {
@@ -7115,25 +7263,59 @@ ${handle}`.toLowerCase();
     const item = document.createElement("div");
     item.className = "omx-item";
     item.dataset.postId = post.id;
+    const displayName = post.author || post.handle || "unknown";
+    const initial = escapeHtml(
+      Array.from(displayName.replace(/^@/, ""))[0]?.toUpperCase() || "?"
+    );
+    const thumb = post.media?.find((m) => m.thumb || m.url);
+    const thumbUrl = thumb?.thumb || thumb?.url || "";
+    const safeThumb = /^https:\/\//.test(thumbUrl) ? thumbUrl : "";
+    const icon = (paths, filled = false) => `<svg viewBox="0 0 24 24" width="15" height="15" fill="${filled ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:block">${paths}</svg>`;
+    const icons = {
+      favorite: icon(
+        '<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/>',
+        post.favorite
+      ),
+      pin: icon(
+        '<path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/>',
+        post.pinned
+      ),
+      readLater: icon(
+        '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+        !!post.readLater
+      ),
+      note: icon('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+      open: icon('<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M19 13.5V20H4V5h6.5"/>'),
+      delete: icon(
+        '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/>'
+      )
+    };
+    const actBtn = (act, label, svg, active) => `<button class="omx-icon-btn" data-act="${act}"${active === void 0 ? "" : ` data-active="${active}"`} title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${svg}</button>`;
+    const timeTitle = post.createdAt > 0 ? `发帖 ${formatDateTime(post.createdAt)} · 最近浏览 ${formatDateTime(post.capturedAt)}` : `最近浏览 ${formatDateTime(post.capturedAt)}`;
     item.innerHTML = `
     <div class="omx-item-main">
       <div class="omx-item-head">
-        <span class="omx-author">${escapeHtml(post.author || post.handle || "unknown")}</span>
-        <span class="omx-handle">@${escapeHtml(post.handle)}</span>
-        <span class="omx-time">${formatRelativeTime(post.capturedAt)}</span>
+        <span aria-hidden="true" style="flex:none;width:22px;height:22px;border-radius:50%;display:inline-grid;place-items:center;background:var(--omx-surface-2);color:var(--omx-muted);font-size:11px;font-weight:700">${initial}</span>
+        <span class="omx-author">${escapeHtml(displayName)}</span>
+        ${post.handle && post.handle !== displayName ? `<span class="omx-handle">@${escapeHtml(post.handle)}</span>` : ""}
+        <span class="omx-time" title="${escapeHtml(timeTitle)}">${formatRelativeTime(post.capturedAt)}</span>
       </div>
-      <p class="omx-text">${highlightText(post.text.trim() || (post.media?.length ? `[${post.media[0].kind === "image" ? "图片" : post.media[0].kind === "video" ? "视频" : "媒体"}]` : "[无正文]"))}</p>
+      <p class="omx-text">${highlightText(post.text.trim() || (post.media?.length ? `[${post.media[0].kind === "image" ? "图片" : post.media[0].kind === "video" ? "视频" : "媒体"}]` : "（引用 / 投票 / 链接帖，无正文，点击打开原帖查看）"))}</p>
+      ${safeThumb ? `<img src="${escapeHtml(safeThumb)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="display:block;max-width:180px;max-height:120px;border-radius:10px;margin-top:6px;object-fit:cover">` : ""}
       ${post.note ? `<div class="omx-note">${escapeHtml(post.note)}</div>` : ""}
     </div>
     <div class="omx-item-actions">
-      <button class="omx-icon-btn" data-act="favorite" data-active="${post.favorite}" title="${t(post.favorite ? "posts.unfavorite" : "posts.favorite")}">${post.favorite ? "★" : "☆"}</button>
-      <button class="omx-icon-btn" data-act="pin" data-active="${post.pinned}" title="${t(post.pinned ? "posts.unpin" : "posts.pin")}">${post.pinned ? "▲" : "△"}</button>
-      <button class="omx-icon-btn" data-act="readLater" data-active="${!!post.readLater}" title="${t("posts.filter.readLater")}">⏱</button>
-      <button class="omx-icon-btn" data-act="note" title="${t("posts.note")}">✎</button>
-      <button class="omx-icon-btn" data-act="open" title="${t("posts.open")}">↗</button>
-      <button class="omx-icon-btn" data-act="delete" title="${t("posts.delete")}" aria-label="${t("posts.delete")}">🗑</button>
+      ${actBtn("favorite", t(post.favorite ? "posts.unfavorite" : "posts.favorite"), icons.favorite, post.favorite)}
+      ${actBtn("pin", t(post.pinned ? "posts.unpin" : "posts.pin"), icons.pin, post.pinned)}
+      ${actBtn("readLater", t("posts.filter.readLater"), icons.readLater, !!post.readLater)}
+      ${actBtn("note", t("posts.note"), icons.note)}
+      ${actBtn("open", t("posts.open"), icons.open)}
+      ${actBtn("delete", t("posts.delete"), icons.delete)}
     </div>
   `;
+    item.querySelector("img")?.addEventListener("error", (event) => {
+      event.target.remove();
+    });
     item.querySelectorAll(".omx-icon-btn").forEach((btn) => {
       if (!btn.getAttribute("aria-label") && btn.title) btn.setAttribute("aria-label", btn.title);
       btn.addEventListener("click", async (event) => {
@@ -7223,9 +7405,9 @@ ${handle}`.toLowerCase();
     sortRow.className = "omx-toolbar";
     const sortSelect = document.createElement("select");
     sortSelect.className = "omx-select";
-    sortSelect.setAttribute("aria-label", t("posts.sort.captured"));
+    sortSelect.setAttribute("aria-label", t("posts.sort.viewed"));
     sortSelect.innerHTML = `
-    <option value="captured">${t("posts.sort.captured")}</option>
+    <option value="captured">${t("posts.sort.viewed")}</option>
     <option value="author">${t("posts.sort.author")}</option>
   `;
     sortSelect.value = sort;
@@ -7409,7 +7591,10 @@ ${handle}`.toLowerCase();
       query = search.value.trim();
       void refresh(true);
     });
-    wrap.append(toolbar, chips, sortRow, count, list);
+    const stickyHead = document.createElement("div");
+    stickyHead.style.cssText = "position:sticky;top:-10px;z-index:2;background:var(--omx-glass-bg);padding-top:10px;margin-top:-10px";
+    stickyHead.append(toolbar, chips);
+    wrap.append(stickyHead, sortRow, count, list);
     await refresh();
     return wrap;
   }
@@ -8697,13 +8882,21 @@ ${handle}`.toLowerCase();
   function toast(message, ms = 2200) {
     const el = document.createElement("div");
     el.className = "omx-toast";
+    el.style.pointerEvents = "none";
     el.textContent = message;
     const host = ensureTopLayer() || root || document.body;
     if (!host) return;
-    const existing = host.querySelectorAll(".omx-toast").length;
-    if (existing > 0) el.style.bottom = `${214 + existing * 52}px`;
+    const restack = () => {
+      host.querySelectorAll(".omx-toast").forEach((toastEl, i2) => {
+        toastEl.style.bottom = `${264 + i2 * 52}px`;
+      });
+    };
     host.appendChild(el);
-    setTimeout(() => el.remove(), ms);
+    restack();
+    setTimeout(() => {
+      el.remove();
+      restack();
+    }, ms);
   }
   function applyBadgePos() {
     if (!root) return;
@@ -8731,12 +8924,19 @@ ${handle}`.toLowerCase();
     const availUp = r.top - 72;
     panel.dataset.vert = availDown >= availUp ? "down" : "up";
     const avail = Math.max(availDown, availUp);
-    panel.style.maxHeight = `${Math.max(280, Math.min(window.innerHeight * 0.8, 760, avail))}px`;
+    let maxHeight = Math.min(window.innerHeight * 0.8, 760, avail);
+    if (panel.dataset.vert === "up" && panel.dataset.side === "right") {
+      maxHeight = Math.min(maxHeight, r.bottom - 56 - 76);
+    }
+    panel.style.maxHeight = `${Math.max(280, maxHeight)}px`;
   }
   function togglePanel(force) {
     if (!panel || !root) return;
     open = force ?? !open;
     panel.hidden = !open;
+    root.querySelector(".omx-badge")?.setAttribute("aria-expanded", String(open));
+    const backTop = root.querySelector(".omx-backtop");
+    if (backTop) backTop.hidden = open || window.scrollY < 600;
     if (open) {
       positionPanel();
       void renderBody();
@@ -8822,6 +9022,7 @@ ${handle}`.toLowerCase();
     badge.textContent = "X";
     badge.title = t("badge.open");
     badge.setAttribute("aria-label", t("badge.open"));
+    badge.setAttribute("aria-expanded", "false");
     let drag2 = null;
     let suppressClick = false;
     badge.addEventListener("pointerdown", (event) => {
@@ -8881,7 +9082,7 @@ ${handle}`.toLowerCase();
     backTop.hidden = true;
     backTop.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
     window.addEventListener("scroll", () => {
-      backTop.hidden = window.scrollY < 600;
+      backTop.hidden = open || window.scrollY < 600;
     }, { passive: true });
     document.body.appendChild(root);
     root.appendChild(backTop);
@@ -9366,17 +9567,29 @@ ${handle}`.toLowerCase();
     const pct = parseFloat(m[1]);
     return pct > 0 ? saneRatio(100 / pct) : null;
   }
+  var OWN_ASPECT_CLASSES = [RATIO_CLASS, FIT_CLASS, QUOTE_CLASS];
+  function withOwnAspectTagsStripped(el, read) {
+    const stripped = OWN_ASPECT_CLASSES.filter((c) => el.classList.contains(c));
+    for (const c of stripped) el.classList.remove(c);
+    const thumbW = el.style.getPropertyValue(THUMB_W_VAR);
+    if (thumbW) el.style.removeProperty(THUMB_W_VAR);
+    try {
+      return read();
+    } finally {
+      for (const c of stripped) el.classList.add(c);
+      if (thumbW) el.style.setProperty(THUMB_W_VAR, thumbW);
+    }
+  }
   function computedAspectOf(el) {
     const entry = nativeCacheEntry(el);
     if (entry.aspect !== void 0) return entry.aspect;
-    const hadRatioClass = el.classList.contains(RATIO_CLASS);
-    if (hadRatioClass) el.classList.remove(RATIO_CLASS);
     try {
-      entry.aspect = parseAspectRatioValue(getComputedStyle(el).aspectRatio || "");
+      entry.aspect = withOwnAspectTagsStripped(
+        el,
+        () => parseAspectRatioValue(getComputedStyle(el).aspectRatio || "")
+      );
     } catch {
       entry.aspect = null;
-    } finally {
-      if (hadRatioClass) el.classList.add(RATIO_CLASS);
     }
     return entry.aspect;
   }
@@ -9685,15 +9898,17 @@ ${handle}`.toLowerCase();
     const cls = el.classList;
     const hasAspectClass = [...cls].some((c) => c.startsWith("aspect-"));
     const entry = nativeCacheEntry(el);
-    const shellSig = `${entry.sig}|${cls.contains(RATIO_CLASS) ? "r" : ""}`;
-    if (entry.shellSig !== shellSig) {
-      entry.shellSig = shellSig;
+    if (entry.shellSig !== entry.sig) {
+      entry.shellSig = entry.sig;
       entry.shellAspect = false;
       entry.position = "";
       try {
-        const cs = getComputedStyle(el);
-        entry.shellAspect = !!cs.aspectRatio && cs.aspectRatio !== "auto";
-        entry.position = cs.position || "";
+        const native = withOwnAspectTagsStripped(el, () => {
+          const cs = getComputedStyle(el);
+          return { aspect: cs.aspectRatio || "", position: cs.position || "" };
+        });
+        entry.shellAspect = !!native.aspect && native.aspect !== "auto";
+        entry.position = native.position;
       } catch {
       }
     }
@@ -9979,11 +10194,11 @@ ${handle}`.toLowerCase();
     for (const el of card.querySelectorAll(POST_TEXT_SELECTOR)) {
       textLen += (el.textContent || "").trim().length;
     }
-    const byText = textLen <= 40 ? 280 : textLen <= 140 ? 400 : textLen <= 280 ? 480 : 560;
+    const byText = textLen <= 40 ? 340 : textLen <= 140 ? 440 : textLen <= 280 ? 520 : 600;
     const hasAuthor = !!card.querySelector(
       '[data-testid="User-Name"], img[src*="profile_images/"]'
     );
-    return Math.max(byText, hasAuthor ? 320 : 280);
+    return Math.max(byText, hasAuthor ? 380 : 340);
   }
   var articleRecords = /* @__PURE__ */ new WeakMap();
   var elementIds = /* @__PURE__ */ new WeakMap();
@@ -10725,10 +10940,33 @@ ${handle}`.toLowerCase();
     if (node === document.body || node === document.documentElement) return;
     tagOnly(node, ROOT_ATTR);
   }
+  var RESERVED_SEGMENTS = /* @__PURE__ */ new Set([
+    "home",
+    "explore",
+    "notifications",
+    "messages",
+    "search",
+    "settings",
+    "i",
+    "compose",
+    "login",
+    "logout",
+    "signup",
+    "tos",
+    "privacy",
+    "about",
+    "premium",
+    "verified",
+    "jobs",
+    "communities",
+    "grok",
+    "bookmarks"
+  ]);
   function publishRoute() {
     try {
       const path = location.pathname || "";
-      const route = path.startsWith("/search") ? "search" : /\/status\/\d+/.test(path) ? "detail" : path.startsWith("/i/history") || path.startsWith("/i/bookmarks") ? "history" : "other";
+      const seg = path.split("/").filter(Boolean);
+      const route = path.startsWith("/search") ? "search" : /\/status\/\d+/.test(path) ? "detail" : path.startsWith("/i/history") || path.startsWith("/i/bookmarks") ? "history" : path.startsWith("/explore") ? "explore" : path.startsWith("/notifications") ? "notifications" : path.startsWith("/i/lists") || seg[1] === "lists" ? "lists" : path.startsWith("/i/article") || seg[1] === "article" || seg[1] === "articles" ? "article" : seg.length >= 1 && seg.length <= 2 && !RESERVED_SEGMENTS.has(seg[0].toLowerCase()) ? "profile" : "other";
       if (document.documentElement.dataset.omxRoute !== route) {
         document.documentElement.dataset.omxRoute = route;
       }
@@ -10982,19 +11220,45 @@ ${handle}`.toLowerCase();
   var seen = /* @__PURE__ */ new Map();
   var pending = /* @__PURE__ */ new Map();
   var SEEN_CAP = 1e4;
-  function markSeen(id) {
+  function markSeen(id, textLen = 0, mediaCount = 0, mediaScore = 0) {
     const now = Date.now();
     const state = seen.get(id);
     if (state) {
       state.lastSeen = now;
+      state.textLen = Math.max(state.textLen, textLen);
+      state.mediaCount = Math.max(state.mediaCount, mediaCount);
+      state.mediaScore = Math.max(state.mediaScore, mediaScore);
       return;
     }
-    seen.set(id, { firstSeen: now, lastSeen: now });
+    seen.set(id, { firstSeen: now, lastSeen: now, textLen, mediaCount, mediaScore });
     while (seen.size > SEEN_CAP) {
       const oldest = seen.keys().next().value;
       if (oldest === void 0) break;
       seen.delete(oldest);
     }
+  }
+  function isRicherCapture(id, textLen, mediaCount, mediaScore = 0) {
+    const state = seen.get(id);
+    if (!state) return true;
+    if (state.textLen === 0 && textLen > 0) return true;
+    if (textLen > state.textLen + 20) return true;
+    if (state.mediaCount === 0 && mediaCount > 0) return true;
+    if (mediaScore > state.mediaScore) return true;
+    return false;
+  }
+  function mediaScoreOf(media) {
+    return (media || []).filter((m) => !m.undownloadable).length;
+  }
+  function richerMedia(a, b) {
+    const scoreA = mediaScoreOf(a);
+    const scoreB = mediaScoreOf(b);
+    if (scoreA !== scoreB) return scoreA > scoreB ? a : b;
+    return (a?.length || 0) >= (b?.length || 0) ? a : b;
+  }
+  function queueRecord(record) {
+    const prev = pending.get(record.id);
+    if (prev) record.media = richerMedia(record.media, prev.media) || record.media;
+    pending.set(record.id, record);
   }
   function sourceOfPath() {
     const path = location.pathname;
@@ -11038,16 +11302,27 @@ ${handle}`.toLowerCase();
         await putPost(
           existing ? {
             ...record,
-            capturedAt: existing.capturedAt,
-            source: existing.source,
+            // capturedAt is "last viewed": preserving the first
+            // capture time left re-browsed records showing
+            // 15-16 天前 at the top of a list sorted by it, as if
+            // capture had stopped. User marks still merge.
+            capturedAt: Math.max(existing.capturedAt, record.capturedAt),
+            source: record.source || existing.source,
             favorite: existing.favorite,
             pinned: existing.pinned,
             note: existing.note,
             readLater: existing.readLater,
             quickGone: existing.quickGone,
-            author: existing.author || record.author,
-            text: existing.text || record.text,
-            media: existing.media?.length ? existing.media : record.media
+            author: existing.author && existing.author !== existing.handle ? existing.author : record.author || existing.author,
+            handle: record.handle || existing.handle,
+            // Longer text wins: an expanded/full capture must
+            // replace a truncated or empty one, and a later
+            // truncated sighting must not shrink a full record.
+            text: record.text.trim().length > existing.text.trim().length ? record.text : existing.text,
+            media: richerMedia(record.media, existing.media) || record.media,
+            // Earliest plausible post time wins (read-later
+            // records were created with createdAt = save time).
+            createdAt: existing.createdAt > 0 && record.createdAt > 0 ? Math.min(existing.createdAt, record.createdAt) : existing.createdAt || record.createdAt
           } : record
         );
       } catch (err2) {
@@ -11063,30 +11338,46 @@ ${handle}`.toLowerCase();
     for (const article of postElements()) {
       try {
         const id = tweetIdOf(article);
-        if (!id || seen.has(id) || pending.has(id)) continue;
+        if (!id) continue;
         const time = article.querySelector("time[datetime]");
         if (!time) continue;
         const createdAt = time?.dateTime ? Date.parse(time.dateTime) : NaN;
         const handle = handleOf2(article);
         const domText = articleTextOf(article);
         const domMedia = postImagesOf(article);
-        if (!domText.trim() && domMedia.length === 0) continue;
-        markSeen(id);
-        pending.set(id, {
+        const poster = domMedia.length === 0 ? Array.from(article.querySelectorAll("img")).find(
+          (img) => isVideoPoster(img) && isOwnPostNode(article, img)
+        ) : void 0;
+        const mediaCount = domMedia.length + (poster ? 1 : 0);
+        if (!domText.trim() && mediaCount === 0) continue;
+        if (!isRicherCapture(id, domText.trim().length, mediaCount, domMedia.length)) continue;
+        markSeen(id, domText.trim().length, mediaCount, domMedia.length);
+        queueRecord({
           id,
-          author: handle,
+          author: authorNameOf(article) || handle,
           handle,
           text: domText,
           createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
           capturedAt: Date.now(),
           source: sourceOfPath(),
           url: statusLinkOf(article)?.href || `https://x.com/${handle || "i"}/status/${id}`,
-          media: domMedia.map((img) => ({
-            kind: "image",
-            url: img.src,
-            thumb: img.src,
-            ext: "jpg"
-          })),
+          media: [
+            ...domMedia.map((img) => ({
+              kind: "image",
+              url: img.src,
+              thumb: img.src,
+              ext: "jpg"
+            })),
+            ...poster ? [
+              {
+                kind: "video",
+                url: poster.src,
+                thumb: poster.src,
+                ext: "jpg",
+                undownloadable: "poster-only"
+              }
+            ] : []
+          ],
           favorite: false,
           pinned: false,
           note: "",
@@ -11125,18 +11416,29 @@ ${handle}`.toLowerCase();
         const raw = JSON.stringify(tweet.raw ?? "");
         if (!/quoted_status|card"|poll|expanded_url|article/.test(raw)) return;
       }
-      if (seen.has(tweet.id)) {
+      if (!isRicherCapture(
+        tweet.id,
+        tweet.text.trim().length,
+        tweet.media.length,
+        mediaScoreOf(tweet.media)
+      )) {
         markSeen(tweet.id);
         return;
       }
-      markSeen(tweet.id);
-      if (!pending.has(tweet.id)) pending.set(tweet.id, toRecord(tweet));
+      markSeen(
+        tweet.id,
+        tweet.text.trim().length,
+        tweet.media.length,
+        mediaScoreOf(tweet.media)
+      );
+      queueRecord(toRecord(tweet));
       flush();
       if (sourceOfPath() === "home") {
         setTimeout(() => {
-          const stillThere = Array.from(
-            document.querySelectorAll('a[href*="/status/"]')
-          ).some((a) => a.href.match(/\/status\/(\d+)/)?.[1] === tweet.id);
+          if (sourceOfPath() !== "home") return;
+          const stillThere = postElements().some(
+            (article) => tweetIdOf(article) === tweet.id
+          );
           if (stillThere || window.scrollY > 2e3) return;
           void getPost(tweet.id).then((rec) => {
             if (rec) void putPost({ ...rec, quickGone: true });
@@ -11307,6 +11609,15 @@ ${handle}`.toLowerCase();
     z-index: 1 !important;
   }
 
+  /* Reply dialog: expanding the original post must not push the
+     composer out of view — pin the textarea row to the dialog bottom. */
+  html[data-omx-enabled="1"] [role="dialog"] div:has(> [data-testid^="tweetTextarea"]) {
+    position: sticky !important;
+    bottom: 0 !important;
+    z-index: 5 !important;
+    background: var(--omx-x-bg, Canvas) !important;
+  }
+
   /* Sticky timeline tab bar: X paints it near-transparent, so post
      text showed through and overlapped the tabs while scrolling
      (both themes, verified live). Solid X-coloured background +
@@ -11316,15 +11627,29 @@ ${handle}`.toLowerCase();
      unconditionally, even with the script disabled. */
   html[data-omx-enabled="1"] main [role="tablist"],
   html[data-omx-enabled="1"] main div:has(> [role="tablist"]),
-  html[data-omx-enabled="1"] [data-omx-layout-inner]:has(> aside) main header {
-    background: var(--omx-x-bg, rgba(128, 128, 128, .88)) !important;
-    -webkit-backdrop-filter: blur(12px) saturate(1.2) !important;
-    backdrop-filter: blur(12px) saturate(1.2) !important;
+  html[data-omx-enabled="1"] main header:has([role="tablist"], h1, h2) {
+    /* Opaque (detectXTheme publishes alpha 1): the old .88 let
+       scrolled-under counts/text ghost through the bar, and a
+       stale dark value after a dark->light flip read as a
+       residual black strip. refreshXBg() republishes on theme
+       attribute flips. main header covers the flex shell too,
+       where the detail/profile topbar is inside main (the old
+       grid-only selector left it native translucent). */
+    background: var(--omx-x-bg, rgb(128, 128, 128)) !important;
   }
   html[data-omx-enabled="1"] main div:has(> [role="tablist"]) {
     position: sticky !important;
     top: 0 !important;
     z-index: 20 !important;
+  }
+  /* Sticky only where header is the topbar; on lists/article/
+     profile the header element can wrap cover+info, which
+     must not stick as a block (opaque bg above still applies,
+     native sticky topbar there keeps working). */
+  html[data-omx-enabled="1"]:not([data-omx-route="lists"]):not([data-omx-route="article"]):not([data-omx-route="profile"]) main header:has([role="tablist"], h1, h2) {
+    position: sticky !important;
+    top: 0 !important;
+    z-index: 30 !important;
   }
 
   /* Profile banner: at a 68% centre column the 3:1 banner grows
@@ -11338,9 +11663,205 @@ ${handle}`.toLowerCase();
   /* No-banner profile: the placeholder is an aspect-[5/2]
      bg-tertiary box with no img, so the img cap never applied
      and it grew to ~520px at a 68% column (2026-12-27). */
-  html[data-omx-enabled="1"] main div.bg-tertiary.overflow-hidden[class*="aspect-"],
-  html[data-omx-enabled="1"] main div:has(> a[href$="/header_photo"]) {
+  html[data-omx-enabled="1"][data-omx-route="profile"] main div.bg-tertiary.overflow-hidden[class*="aspect-"],
+  html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> a[href$="/header_photo"]) {
     max-height: 220px !important;
+  }
+
+  /* ---- 0.9.54 layout audit fixes (route-guarded where noted) ---- */
+
+  /* Tabs: label + selected underline share one centred box.
+     In the widened column tabs flex-grow, but the label span
+     stayed left while the underline div centred (or vice
+     versa), so the underline sat off the text. Centre both;
+     unselected colour is native (appearance link rule no
+     longer paints tabs accent-blue). */
+  html[data-omx-enabled="1"] main [role="tablist"] [role="tab"] {
+    justify-content: center !important;
+    text-align: center !important;
+  }
+  html[data-omx-enabled="1"] main [role="tablist"] [role="tab"] > div {
+    margin-inline: auto !important;
+    align-items: center !important;
+  }
+  html[data-omx-enabled="1"] main [role="tablist"] [role="tab"][aria-selected="false"] {
+    color: inherit;
+  }
+
+  /* Loading skeletons: pulse placeholders sized for the native
+     600px column stretched across the widened centre (media
+     skeleton became a huge grey slab). Cap height; media-shaped
+     skeletons also cap width like scaled media. */
+  html[data-omx-enabled="1"] main div[class*="animate-pulse"] {
+    max-height: 180px !important;
+    overflow: hidden !important;
+  }
+  html[data-omx-enabled="1"] main div[class*="animate-pulse"][class*="aspect-"] {
+    max-width: min(100%, 640px) !important;
+    max-height: 320px !important;
+  }
+
+  /* Banners/covers outside profile (list cover, community /
+     explore banner): same 220px cap as profile, cover-crop. */
+  html[data-omx-enabled="1"] main img[src*="pbs.twimg.com/profile_banners/"],
+  html[data-omx-enabled="1"][data-omx-route="lists"] main header img:not([src*="profile_images/"]),
+  html[data-omx-enabled="1"][data-omx-route="explore"] main header img:not([src*="profile_images/"]) {
+    max-height: 220px !important;
+    width: 100% !important;
+    object-fit: cover !important;
+    object-position: center !important;
+  }
+  /* Explore promoted/ad card media must not fill the wide
+     column at full height. */
+  html[data-omx-enabled="1"][data-omx-route="explore"] main article img[src*="pbs.twimg.com/card_img/"],
+  html[data-omx-enabled="1"][data-omx-route="explore"] main article img[src*="pbs.twimg.com/media/"] {
+    max-height: 320px !important;
+    object-fit: cover !important;
+  }
+
+  /* Carousel chrome: X reveals arrows/dots/count only on
+     hover (opacity-0 group-hover); keep them visible so the
+     paging affordance and position are always readable.
+     Arrows are matched by their localised aria-labels inside
+     a multi frame; dead arrows stay hidden via
+     .omx-arrow-hidden (display:none wins over opacity). */
+  html[data-omx-enabled="1"] .omx-multi-photo button[aria-label*="Next" i],
+  html[data-omx-enabled="1"] .omx-multi-photo button[aria-label*="Previous" i],
+  html[data-omx-enabled="1"] .omx-multi-photo button[aria-label*="下一"],
+  html[data-omx-enabled="1"] .omx-multi-photo button[aria-label*="上一"],
+  html[data-omx-enabled="1"] .omx-multi-photo button[aria-label*="次へ"],
+  html[data-omx-enabled="1"] .omx-multi-photo button[aria-label*="前へ"],
+  html[data-omx-enabled="1"] .omx-multi-photo [role="tab"],
+  html[data-omx-enabled="1"] .omx-multi-photo [role="radio"] {
+    opacity: 1 !important;
+    visibility: visible !important;
+  }
+
+  /* Video: controls must paint inside the frame (not clipped
+     by the height cap / radius) and fullscreen must escape
+     every timeline cap. */
+  html[data-omx-enabled="1"] .omx-media-frame:has(video):not(.omx-multi-photo) {
+    overflow: visible !important;
+  }
+  html[data-omx-enabled="1"] [data-testid="videoPlayer"] button,
+  html[data-omx-enabled="1"] [data-testid="videoComponent"] button {
+    opacity: 1 !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+  }
+  html[data-omx-enabled="1"] :fullscreen,
+  html[data-omx-enabled="1"] :fullscreen .omx-media-frame,
+  html[data-omx-enabled="1"] :fullscreen .omx-media-shell,
+  html[data-omx-enabled="1"] :fullscreen [data-testid="videoPlayer"],
+  html[data-omx-enabled="1"] :fullscreen [data-testid="videoComponent"] {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    aspect-ratio: auto !important;
+    border-radius: 0 !important;
+  }
+  html[data-omx-enabled="1"] video:fullscreen,
+  html[data-omx-enabled="1"] :fullscreen video {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    object-fit: contain !important;
+    border-radius: 0 !important;
+  }
+
+  /* Sticky search vs tab bar / show-posts pill: the search
+     box keeps its own stacking layer above the tab bar, the
+     search-route tabs sit below the sticky search header
+     instead of under it, and sticky pills (show N posts)
+     offset below the tab bar instead of sliding under it. */
+  html[data-omx-enabled="1"] aside form[role="search"],
+  html[data-omx-enabled="1"] aside div:has(> form[role="search"]) {
+    position: relative !important;
+    z-index: 30 !important;
+    background: var(--omx-x-bg, transparent) !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="search"] main div:has(> [role="tablist"]) {
+    top: 53px !important;
+  }
+  html[data-omx-enabled="1"] main div[class~="sticky"]:not(:has(> [role="tablist"])):not(:has(input)):not(:has(form[role="search"])) {
+    top: 60px !important;
+    z-index: 25 !important;
+  }
+
+  /* History/bookmarks article cover: black slab + tall
+     vertical cover. Cover-fill a bounded banner box on the
+     page background instead of contain-letterboxing on a
+     black frame. */
+  html[data-omx-enabled="1"][data-omx-route="history"] main .omx-media-frame:has([data-testid="article-cover-image"]),
+  html[data-omx-enabled="1"][data-omx-route="history"] main .omx-media-frame:has(img[src*="pbs.twimg.com/card_img/"]) {
+    width: min(100%, 560px) !important;
+    max-height: 280px !important;
+    aspect-ratio: 16 / 9 !important;
+    background: var(--omx-x-bg, transparent) !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="history"] main img[src*="pbs.twimg.com/card_img/"],
+  html[data-omx-enabled="1"][data-omx-route="history"] main [data-testid="article-cover-image"] img {
+    width: 100% !important;
+    height: 100% !important;
+    max-height: 280px !important;
+    object-fit: cover !important;
+  }
+
+  /* Profile: banner height pinned (not just capped) so the
+     avatar overlap geometry stays native; join-date / counts
+     keep native colour (link rule exclusion in styles.ts). */
+  html[data-omx-enabled="1"][data-omx-route="profile"] main img[src*="pbs.twimg.com/profile_banners/"],
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/header_photo"] img {
+    height: 200px !important;
+    max-height: 200px !important;
+  }
+
+  /* Articles: long-form body was half the widened column
+     (native max-w cap) while its cover filled the column.
+     Body gets a readable measure centred; cover is a banner. */
+  html[data-omx-enabled="1"][data-omx-route="article"] main div[class*="max-w-"]:has(> p, > h1, > h2) {
+    max-width: min(860px, 100%) !important;
+    margin-inline: auto !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="article"] main img[src*="pbs.twimg.com/card_img/"],
+  html[data-omx-enabled="1"][data-omx-route="article"] main [data-testid="article-cover-image"] img {
+    width: 100% !important;
+    max-height: 360px !important;
+    object-fit: cover !important;
+  }
+
+  /* Lists: header/cover flush with the column (no extra
+     indent from the widened wrappers); current nav item
+     keeps its native highlight weight. */
+  html[data-omx-enabled="1"][data-omx-route="lists"] main header,
+  html[data-omx-enabled="1"][data-omx-route="lists"] main section {
+    margin-inline: 0 !important;
+  }
+  html[data-omx-enabled="1"] nav.omx-main-nav a[aria-current="page"] span {
+    font-weight: 700 !important;
+  }
+
+  /* Notifications: media thumb pinned to a fixed square at
+     the row end (wide column left a huge gap before it);
+     avatars never collapse to a blank flex item. */
+  html[data-omx-enabled="1"][data-omx-route="notifications"] main div[role="button"] img[src*="pbs.twimg.com/media/"],
+  html[data-omx-enabled="1"][data-omx-route="notifications"] main div[role="button"] img[src*="pbs.twimg.com/card_img/"] {
+    width: 72px !important;
+    height: 72px !important;
+    max-width: 72px !important;
+    max-height: 72px !important;
+    object-fit: cover !important;
+    flex: none !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="notifications"] main img[src*="pbs.twimg.com/profile_images/"] {
+    flex: none !important;
+    min-width: 20px !important;
+    min-height: 20px !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    object-fit: cover !important;
   }
 
   /* 页面主题 */
@@ -11469,9 +11990,35 @@ ${handle}`.toLowerCase();
       s.layout.navDensity !== "default" || s.reading.focusMode || s.layout.hideMetrics || s.filter.hideForYouTimeline
     );
   }
+  function refreshXBg() {
+    try {
+      const x2 = detectXTheme();
+      if (!x2) return;
+      const root2 = document.documentElement;
+      if (root2.dataset.omxXTheme !== x2.theme) root2.dataset.omxXTheme = x2.theme;
+      if (root2.style.getPropertyValue("--omx-x-bg").trim() !== x2.cssBackground) {
+        root2.style.setProperty("--omx-x-bg", x2.cssBackground);
+      }
+    } catch {
+    }
+  }
   function startXTweaks() {
     installCss();
     apply();
+    refreshXBg();
+    const queueXBg = throttle(refreshXBg, 150);
+    const themeObserver = new MutationObserver(queueXBg);
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style", "class"]
+    });
+    if (document.body) {
+      themeObserver.observe(document.body, {
+        attributes: true,
+        attributeFilter: ["style", "class"]
+      });
+    }
+    window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", queueXBg);
     const tick = throttle(() => {
       const s = getSettings();
       if (!s.enabled) return;
@@ -14128,6 +14675,7 @@ ${handle}`.toLowerCase();
   function closeOverflowMenu() {
     overflowMenu?.remove();
     overflowMenu = null;
+    overflowAnchor?.setAttribute("aria-expanded", "false");
     overflowAnchor = null;
   }
   function openOverflowMenu(article, anchor) {
@@ -14188,6 +14736,7 @@ ${handle}`.toLowerCase();
     }
     overflowMenu = menu;
     overflowAnchor = anchor;
+    anchor.setAttribute("aria-expanded", "true");
   }
   var overflowListenersInstalled = false;
   function installOverflowListeners() {
@@ -14236,7 +14785,18 @@ ${handle}`.toLowerCase();
     if (!bar.querySelector("[data-omx-more]")) {
       const moreBtn = makeButton("data-omx-more", "more", t("action.more"), () => openOverflowMenu(article, moreBtn));
       moreBtn.setAttribute("aria-haspopup", "menu");
+      moreBtn.setAttribute("aria-expanded", "false");
       bar.appendChild(moreBtn);
+    }
+    const desired = [
+      bar.querySelector("[data-omx-copytext]"),
+      bar.querySelector(`[${DOWNLOAD_ATTR}]`),
+      bar.querySelector("[data-omx-more]")
+    ].filter((el) => !!el);
+    const current = Array.from(bar.querySelectorAll(".omx-inline-btn"));
+    const inOrder = current.length === desired.length && current.every((el, i2) => el === desired[i2]);
+    if (!inOrder) {
+      for (const el of desired) bar.appendChild(el);
     }
   }
   function startHotkeys() {
@@ -14752,6 +15312,26 @@ ${handle}`.toLowerCase();
     if (direct) return direct;
     return "";
   }
+  function decodeHtmlEntities(value) {
+    if (!value.includes("&")) return value;
+    const named = {
+      amp: "&",
+      lt: "<",
+      gt: ">",
+      quot: '"',
+      apos: "'"
+    };
+    return value.replace(
+      /&(#\d+|#[xX][0-9a-fA-F]+|amp|lt|gt|quot|apos);/g,
+      (whole, body2) => {
+        if (body2[0] === "#") {
+          const code = body2[1] === "x" || body2[1] === "X" ? parseInt(body2.slice(2), 16) : parseInt(body2.slice(1), 10);
+          return Number.isFinite(code) && code > 0 && code <= 1114111 ? String.fromCodePoint(code) : whole;
+        }
+        return named[body2] ?? whole;
+      }
+    );
+  }
   function parseTweetResult(result) {
     if (!result || typeof result !== "object") return null;
     const r = result;
@@ -14770,15 +15350,20 @@ ${handle}`.toLowerCase();
     const avatar = userAvatarUrl(userResult);
     const grok = asRec(tw.grok_translated_post_with_availability);
     const grokData = grok && grok.is_available !== false ? asRec(grok.data) : null;
-    const translatedText = grokData ? asStr(grokData.translation) : null;
+    const rawTranslation = grokData ? asStr(grokData.translation) : null;
+    const translatedText = rawTranslation ? decodeHtmlEntities(rawTranslation) : null;
     const sourceLanguage = grokData ? asStr(grokData.source_language)?.trim() || null : null;
     const destinationLanguage = grokData ? asStr(grokData.destination_language)?.trim() || null : null;
-    const text = noteText || details.full_text || legacy.full_text || "";
+    const text = decodeHtmlEntities(
+      noteText || details.full_text || legacy.full_text || ""
+    );
     const hasTranslation = !!translatedText && translatedText !== text && !(sourceLanguage && destinationLanguage && sourceLanguage.toLowerCase() === destinationLanguage.toLowerCase());
     return {
       id: restId,
       author: userCore.screen_name || userLegacy.screen_name || "",
-      authorName: userCore.name || userLegacy.name || "",
+      authorName: decodeHtmlEntities(
+        userCore.name || userLegacy.name || ""
+      ),
       avatarUrl: avatar,
       text,
       ...hasTranslation ? {
@@ -15106,7 +15691,8 @@ ${handle}`.toLowerCase();
     const legacy = asRec(tw.legacy) || {};
     const details = asRec(tw.details) || {};
     const note = asRec(asRec(tw.note_tweet)?.note_tweet_results)?.result;
-    return asStr(asRec(note)?.text) || asStr(details.full_text) || asStr(legacy.full_text);
+    const raw = asStr(asRec(note)?.text) || asStr(details.full_text) || asStr(legacy.full_text);
+    return raw ? decodeHtmlEntities(raw) : null;
   }
   function extractReplies(data, focalTweetId) {
     const instructions = findInstructions(data);
@@ -15130,7 +15716,13 @@ ${handle}`.toLowerCase();
       const ownEntryId = typeof record.entryId === "string" ? record.entryId : entryId;
       const ic0 = record.itemContent;
       const ct0 = record.content;
-      if (/^promoted/i.test(ownEntryId) || record.promotedMetadata || record.promoted_metadata || ic0?.promotedMetadata || ic0?.promoted_metadata || ct0?.promotedMetadata || ct0?.promoted_metadata) {
+      if (
+        // Related/discover/recommended injections TweetDetail mixes
+        // into the conversation (entryIds like
+        // tweetdetailrelatedtweets-… / relatedtweet-…): never
+        // comments on the focal post, whatever their parent fields.
+        /promoted|related|discover|recommend|suggest/i.test(ownEntryId) || record.promotedMetadata || record.promoted_metadata || ic0?.promotedMetadata || ic0?.promoted_metadata || ct0?.promotedMetadata || ct0?.promoted_metadata
+      ) {
         return;
       }
       const content = record.content;
@@ -15193,12 +15785,27 @@ ${handle}`.toLowerCase();
         (c) => c.tweet.id !== focalTweetId
       );
     }
-    const collectedIds = new Set(collected.map((c) => c.tweet.id));
     if (sawFocal) {
-      replyEntries = replyEntries.filter((c) => {
-        const parent = c.tweet.inReplyTo;
-        return !parent || parent === focalTweetId || collectedIds.has(parent);
-      });
+      const hasThreadEntries = replyEntries.some(
+        (c) => c.entryId.startsWith("conversationthread-")
+      );
+      const keptIds = /* @__PURE__ */ new Set([focalTweetId]);
+      const kept = /* @__PURE__ */ new Set();
+      let progressed = true;
+      while (progressed) {
+        progressed = false;
+        for (const c of replyEntries) {
+          if (kept.has(c)) continue;
+          const parent = c.tweet.inReplyTo;
+          const parentlessOk = !parent && (c.entryId.startsWith("conversationthread-") || !hasThreadEntries);
+          if (parentlessOk || parent && keptIds.has(parent)) {
+            kept.add(c);
+            keptIds.add(c.tweet.id);
+            progressed = true;
+          }
+        }
+      }
+      replyEntries = replyEntries.filter((c) => kept.has(c));
     }
     const depthById = /* @__PURE__ */ new Map();
     for (const c of replyEntries) {
@@ -15223,6 +15830,10 @@ ${handle}`.toLowerCase();
       quotedMedia: focal ? focalMediaFromResult(quotedResultOf(focal.raw)) : [],
       quotedText: focal ? quotedTextOf(focal.raw) : null,
       quotedEntities: focal ? focalEntitiesFromResult(quotedResultOf(focal.raw)) : [],
+      focalTranslatedText: focal?.tweet.translatedText ?? null,
+      focalSourceLanguage: focal?.tweet.sourceLanguage ?? null,
+      quotedTranslatedText: focal ? parseTweetResult(quotedResultOf(focal.raw))?.translatedText ?? null : null,
+      quotedSourceLanguage: focal ? parseTweetResult(quotedResultOf(focal.raw))?.sourceLanguage ?? null : null,
       focalReplyCount: typeof focal?.tweet.replies === "number" ? focal.tweet.replies : null,
       recognized: instructions !== null,
       sawFocal,
@@ -15268,6 +15879,10 @@ ${handle}`.toLowerCase();
       quotedMedia: page.quotedMedia,
       quotedText: page.quotedText,
       quotedEntities: page.quotedEntities,
+      focalTranslatedText: page.focalTranslatedText,
+      focalSourceLanguage: page.focalSourceLanguage,
+      quotedTranslatedText: page.quotedTranslatedText,
+      quotedSourceLanguage: page.quotedSourceLanguage,
       focalReplyCount: page.focalReplyCount
     };
   }
@@ -15386,7 +16001,11 @@ ${handle}`.toLowerCase();
             quotedMedia: prev.quotedMedia ?? page.quotedMedia,
             quotedText: prev.quotedText ?? page.quotedText,
             quotedEntities: prev.quotedEntities ?? page.quotedEntities,
-            focalReplyCount: prev.focalReplyCount ?? page.focalReplyCount
+            focalReplyCount: prev.focalReplyCount ?? page.focalReplyCount,
+            focalTranslatedText: prev.focalTranslatedText ?? page.focalTranslatedText,
+            focalSourceLanguage: prev.focalSourceLanguage ?? page.focalSourceLanguage,
+            quotedTranslatedText: prev.quotedTranslatedText ?? page.quotedTranslatedText,
+            quotedSourceLanguage: prev.quotedSourceLanguage ?? page.quotedSourceLanguage
           };
           repliesCache.set(tweetId, { page: merged, at: Date.now() });
         }
@@ -16097,6 +16716,11 @@ ${handle}`.toLowerCase();
         const target = event.target;
         if (!(target instanceof Element)) return;
         if (target.closest(".omx-tp-comment-translate-toggle")) return;
+        if (target.closest(
+          '[data-omx-more], .omx-inline-btn, [data-testid="caret"], .omx-tp-own-translate'
+        )) {
+          return;
+        }
         const inNavigableCard = !!target.closest(
           "[data-omx-quote-url], [data-omx-article-url], .omx-tp-comment"
         );
@@ -16227,6 +16851,12 @@ ${handle}`.toLowerCase();
       quotedText: null,
       quotedEntities: [],
       quotedPermalink: null,
+      focalTranslatedText: null,
+      focalSourceLanguage: null,
+      quotedTranslatedText: null,
+      quotedSourceLanguage: null,
+      focalShowingTranslated: false,
+      quotedShowingTranslated: false,
       restoreFocus: document.activeElement instanceof Element ? document.activeElement : null,
       recloneWatch: 0
     };
@@ -16235,7 +16865,7 @@ ${handle}`.toLowerCase();
     tpOpenBtn.href = statusUrl;
     try {
       const cs = getComputedStyle(document.body);
-      const m = (cs.backgroundColor || "").match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      const m = (detectXTheme()?.cssBackground || "").match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
       if (m && tpModal) {
         const glass = typeof CSS !== "undefined" && CSS.supports && CSS.supports("backdrop-filter", "blur(10px)");
         const lum = (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255;
@@ -16375,9 +17005,13 @@ ${handle}`.toLowerCase();
         ctx.quotedText = page.quotedText ?? null;
         ctx.quotedEntities = page.quotedEntities ?? [];
         ctx.quotedPermalink = page.quotedPermalink;
+        ctx.focalTranslatedText = page.focalTranslatedText ?? null;
+        ctx.focalSourceLanguage = page.focalSourceLanguage ?? null;
+        ctx.quotedTranslatedText = page.quotedTranslatedText ?? null;
+        ctx.quotedSourceLanguage = page.quotedSourceLanguage ?? null;
         if (ctx.clone) {
           updatePendingCardUrls(ctx.clone, page.quotedPermalink);
-          applyFocalContent(ctx.clone, page.focalText, page.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities);
+          applyFocalContent(ctx.clone, page.focalText, page.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities, focalContentOpts(ctx));
         }
         clearError();
         cursor = page.nextCursor;
@@ -17172,11 +17806,78 @@ ${handle}`.toLowerCase();
         unmatched.push(video);
       }
     }
-    if (unmatched.length > 0 && unmatched.length === remaining.length && videos.length === videoMedia.length) {
+    if (unmatched.length > 0 && unmatched.length === remaining.length && (videos.length === videoMedia.length || unmatched.length === 1)) {
       unmatched.forEach((video, i2) => assign(video, remaining[i2]));
     }
   }
-  function applyFocalContent(clone, focalText, focalVideoUrl, focalMedia = [], focalEntities = [], quotedMedia = [], quotedText = null, quotedEntities = []) {
+  function focalContentOpts(ctx) {
+    return {
+      focalTranslatedText: ctx.focalTranslatedText,
+      focalSourceLanguage: ctx.focalSourceLanguage,
+      quotedTranslatedText: ctx.quotedTranslatedText,
+      quotedSourceLanguage: ctx.quotedSourceLanguage,
+      focalShowingTranslated: ctx.focalShowingTranslated,
+      quotedShowingTranslated: ctx.quotedShowingTranslated,
+      onFocalToggle: (showing) => {
+        ctx.focalShowingTranslated = showing;
+      },
+      onQuotedToggle: (showing) => {
+        ctx.quotedShowingTranslated = showing;
+      }
+    };
+  }
+  function installOwnTranslationToggle(textEl, translatedText, sourceLanguage, showingInitially, onToggle) {
+    const translated = (translatedText || "").trim();
+    if (!translated) return;
+    const originalText = (textEl.textContent || "").trim();
+    if (!originalText || translated === originalText) return;
+    const next = textEl.nextElementSibling;
+    if (next?.dataset.omxOwnTranslate) return;
+    const originalNodes = Array.from(textEl.childNodes).map(
+      (node) => node.cloneNode(true)
+    );
+    const chrome = harvestTextChrome(textEl);
+    let showing = showingInitially;
+    const container = document.createElement("div");
+    container.className = "omx-tp-own-translate";
+    container.dataset.omxOwnTranslate = "1";
+    container.style.cssText = "display:flex;gap:8px;align-items:baseline;font-size:13px;opacity:.75;margin-top:2px;";
+    const from = document.createElement("span");
+    const sourceName = languageName(sourceLanguage || void 0);
+    from.textContent = sourceName ? t("settings.popup.translatedFrom", { lang: sourceName }) : t("settings.popup.showTranslation") === "Show translation" ? "Translated" : "已翻译";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "omx-tp-own-translate-toggle";
+    toggle.style.cssText = "background:none;border:none;padding:0;color:inherit;font:inherit;cursor:pointer;text-decoration:underline;";
+    const render = () => {
+      if (showing) {
+        const frag = document.createDocumentFragment();
+        appendTokenisedText(frag, translated, chrome);
+        textEl.replaceChildren(frag);
+      } else {
+        textEl.replaceChildren(
+          ...originalNodes.map((node) => node.cloneNode(true))
+        );
+      }
+      from.hidden = !showing;
+      toggle.textContent = showing ? t("settings.popup.showOriginal") : t("settings.popup.showTranslation");
+    };
+    toggle.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      showing = !showing;
+      onToggle?.(showing);
+      render();
+    });
+    container.addEventListener(
+      "pointerdown",
+      (event) => event.stopPropagation()
+    );
+    container.append(from, toggle);
+    textEl.after(container);
+    render();
+  }
+  function applyFocalContent(clone, focalText, focalVideoUrl, focalMedia = [], focalEntities = [], quotedMedia = [], quotedText = null, quotedEntities = [], opts = {}) {
     const focalChecker = scopeChecker(clone);
     applyMediaToVideos(
       Array.from(clone.querySelectorAll("video")).filter(
@@ -17185,32 +17886,59 @@ ${handle}`.toLowerCase();
       focalVideoUrl,
       focalMedia
     );
-    const quoteRoot = Array.from(clone.querySelectorAll(ARTICLE_SELECTOR)).find(
-      (el) => el !== clone
-    ) || findQuotedCard(clone);
-    if (quoteRoot && quoteRoot !== clone) {
+    const quoteRoots = [
+      ...Array.from(clone.querySelectorAll(ARTICLE_SELECTOR)),
+      ...quotedRegionsForPopup(clone)
+    ].filter(
+      (el, i2, all) => el !== clone && all.indexOf(el) === i2
+    );
+    const handledQuoteVideos = /* @__PURE__ */ new Set();
+    const handledQuoteTexts = /* @__PURE__ */ new Set();
+    for (const quoteRoot of quoteRoots) {
       const quoteChecker = scopeChecker(quoteRoot);
       if (quotedMedia.length > 0) {
-        applyMediaToVideos(
-          Array.from(
-            quoteRoot.querySelectorAll("video")
-          ).filter((v) => quoteChecker(v)),
-          null,
-          quotedMedia
-        );
+        const videos = Array.from(
+          quoteRoot.querySelectorAll("video")
+        ).filter((v) => quoteChecker(v) && !handledQuoteVideos.has(v));
+        videos.forEach((v) => handledQuoteVideos.add(v));
+        if (videos.length > 0) {
+          applyMediaToVideos(videos, null, quotedMedia);
+        }
       }
-      if (quotedText && !translationStateOf(quoteRoot).showingTranslated) {
-        const quoteTextEl = Array.from(
-          quoteRoot.querySelectorAll(POST_TEXT_SELECTOR)
-        ).find((el) => quoteChecker(el));
+      const quoteTranslation = translationStateOf(quoteRoot);
+      if (quoteTranslation.showingTranslated) continue;
+      const quoteTextEl = Array.from(
+        quoteRoot.querySelectorAll(POST_TEXT_SELECTOR)
+      ).find((el) => quoteChecker(el) && !handledQuoteTexts.has(el));
+      if (!quoteTextEl) continue;
+      handledQuoteTexts.add(quoteTextEl);
+      if (quotedText) {
         const quoteShowMore = findShowMoreControl(quoteRoot);
-        if (quoteTextEl && (quoteShowMore || quotedText.trim().length > (quoteTextEl.textContent || "").trim().length)) {
+        if (quoteShowMore || quotedText.trim().length > (quoteTextEl.textContent || "").trim().length) {
           renderRichText(quoteTextEl, quotedText, quotedEntities);
           quoteShowMore?.remove();
         }
       }
+      if (!quoteTranslation.hasChrome) {
+        installOwnTranslationToggle(
+          quoteTextEl,
+          opts.quotedTranslatedText,
+          opts.quotedSourceLanguage,
+          !!opts.quotedShowingTranslated,
+          opts.onQuotedToggle
+        );
+      }
     }
-    if (!focalText) return;
+    clone.querySelectorAll("video").forEach((video) => {
+      const hasSource = !!(video.src || video.querySelector("source[src]"));
+      if (hasSource) {
+        delete video.dataset.omxNoSource;
+      } else if (video.dataset.omxMediaKind !== "animated_gif") {
+        video.controls = false;
+        video.dataset.omxNoSource = "1";
+        video.style.cursor = "pointer";
+      }
+    });
     const isLocal = scopeChecker(clone);
     const textEl = Array.from(clone.querySelectorAll(POST_TEXT_SELECTOR)).find(
       (el) => isLocal(el)
@@ -17219,11 +17947,21 @@ ${handle}`.toLowerCase();
     const showMore = findShowMoreControl(clone);
     const translation = translationStateOf(clone);
     if (translation.showingTranslated) return;
-    if (translation.hasChrome && !showMore) return;
     const current = (textEl.textContent || "").trim();
-    if (!showMore && focalText.trim().length <= current.length) return;
-    renderRichText(textEl, focalText, focalEntities);
-    showMore?.remove();
+    const shouldSwap = !!focalText && (!!showMore || !translation.hasChrome && focalText.trim().length > current.length);
+    if (shouldSwap && focalText) {
+      renderRichText(textEl, focalText, focalEntities);
+      showMore?.remove();
+    }
+    if (!translation.hasChrome) {
+      installOwnTranslationToggle(
+        textEl,
+        opts.focalTranslatedText,
+        opts.focalSourceLanguage,
+        !!opts.focalShowingTranslated,
+        opts.onFocalToggle
+      );
+    }
   }
   var SHOW_MORE_HINT_RE = /more|plus|más|mais|mehr|altro|ещё|еще|المزيد|fazla|और|lebih|meer|więcej|більше|thêm|เพิ่มเติม|\bmer\b|mere|lisää|více|περισσότερ|עוד|بیشتر|مزید|আরও|lagi|mult|további|显示|顯示|もっと|더/i;
   var COMMUNITY_NOTE_RE2 = /community notes?|社群附注|社区笔记|社區筆記|コミュニティノート|커뮤니티 노트|notas de la comunidad|notas da comunidade|notes de la communauté|community-notes|note della community|примечания сообщества|ملاحظات المجتمع|topluluk notları|readers added context|读者添加|讀者添加/i;
@@ -17289,6 +18027,7 @@ ${handle}`.toLowerCase();
     el.setAttribute("data-omx-wired", "1");
     el.removeAttribute("data-omx-dead");
     el.removeAttribute("aria-disabled");
+    el.style.setProperty("pointer-events", "auto", "important");
     if (el.tabIndex < 0 && (el.tagName === "BUTTON" || el.getAttribute("role") === "button")) {
       el.tabIndex = 0;
     }
@@ -17567,7 +18306,7 @@ ${handle}`.toLowerCase();
     const fresh = cloneArticleIntoPopup(ctx, tpBody, ctx.clone);
     ctx.clone = fresh;
     if (ctx.quotedPermalink) updatePendingCardUrls(fresh, ctx.quotedPermalink);
-    applyFocalContent(fresh, ctx.focalText, ctx.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities);
+    applyFocalContent(fresh, ctx.focalText, ctx.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities, focalContentOpts(ctx));
     restoreClonePlayback(fresh, playback);
     tpBody.scrollTop = scrollTop;
   }
@@ -18061,6 +18800,14 @@ ${handle}`.toLowerCase();
     );
     if (caret) {
       markWired(caret);
+      caret.addEventListener(
+        "pointerdown",
+        (event) => event.stopPropagation()
+      );
+      caret.addEventListener(
+        "pointerup",
+        (event) => event.stopPropagation()
+      );
       caret.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -18217,7 +18964,6 @@ ${handle}`.toLowerCase();
     for (const { el, dir } of arrowCandidates) {
       if (carouselContainerOf(mediaScopeOf(clone, el))) {
         markWired(el);
-        el.style.pointerEvents = "auto";
       }
       el.addEventListener("click", (event) => {
         if (scrollCarousel(mediaScopeOf(clone, el), dir)) {
@@ -18240,7 +18986,6 @@ ${handle}`.toLowerCase();
     for (const { el, index: index2 } of dotCandidates) {
       if (carouselContainerOf(mediaScopeOf(clone, el))) {
         markWired(el);
-        el.style.pointerEvents = "auto";
       }
       el.addEventListener("click", (event) => {
         if (scrollCarouselTo(mediaScopeOf(clone, el), index2)) {
@@ -18780,8 +19525,39 @@ ${handle}`.toLowerCase();
   var nextBtn = null;
   var preloaded = /* @__PURE__ */ new Set();
   var counterEl = null;
+  var hintEl = null;
+  var hintTimer = null;
+  var HINT_TEXT = "滚轮缩放 · 横滚/←/→ 循环切换 · 拖拽平移 · R 旋转 · 0 复位 · Esc 关闭";
   var lightboxWheelPager = new WheelGesturePager();
   var suppressClickUntil = 0;
+  function flashHint(text) {
+    if (!hintEl) return;
+    hintEl.textContent = text;
+    if (hintTimer !== null) window.clearTimeout(hintTimer);
+    hintTimer = window.setTimeout(() => {
+      hintTimer = null;
+      if (hintEl) hintEl.textContent = HINT_TEXT;
+    }, 1400);
+  }
+  function placeNav() {
+    if (!imgEl || !prevBtn || !nextBtn || !overlay || overlay.hidden) return;
+    let rect;
+    try {
+      rect = imgEl.getBoundingClientRect();
+    } catch {
+      return;
+    }
+    if (!(rect.width > 0 && rect.height > 0)) return;
+    const vw = window.innerWidth || rect.right;
+    const btnW = 48;
+    const gap = 12;
+    const prevLeft = rect.left - btnW - gap;
+    prevBtn.style.left = `${prevLeft >= 12 ? prevLeft : Math.max(12, rect.left + gap)}px`;
+    prevBtn.style.right = "auto";
+    const nextLeft = rect.right + gap;
+    nextBtn.style.left = nextLeft + btnW <= vw - 12 ? `${nextLeft}px` : `${Math.max(12, rect.right - btnW - gap)}px`;
+    nextBtn.style.right = "auto";
+  }
   function applyTransform() {
     if (!imgEl) return;
     imgEl.style.transform = `translate(${tx2}px, ${ty}px) scale(${scale}) rotate(${rot}deg)`;
@@ -18796,6 +19572,7 @@ ${handle}`.toLowerCase();
       counterEl.hidden = !multi;
       counterEl.textContent = `${index + 1} / ${urls.length}`;
     }
+    placeNav();
     if (multi) {
       const n = urls.length;
       for (const neighbour of [urls[(index + 1) % n], urls[(index - 1 + n) % n]]) {
@@ -18814,10 +19591,16 @@ ${handle}`.toLowerCase();
     applyTransform();
   }
   function step(delta) {
-    if (urls.length < 2) return;
-    index = (index + delta + urls.length) % urls.length;
+    if (urls.length < 2) {
+      flashHint("仅一张图片 · R 旋转 · 0 复位 · Esc 关闭");
+      return;
+    }
+    const next = index + delta;
+    index = (next + urls.length) % urls.length;
     reset();
     show();
+    if (next >= urls.length) flashHint(`已循环到第一张（1 / ${urls.length}）`);
+    else if (next < 0) flashHint(`已循环到最后一张（${urls.length} / ${urls.length}）`);
   }
   function ensure() {
     if (overlay) return;
@@ -18831,10 +19614,13 @@ ${handle}`.toLowerCase();
     imgEl = document.createElement("img");
     imgEl.className = "omx-lb-img";
     imgEl.draggable = false;
+    imgEl.addEventListener("load", placeNav);
     overlay.appendChild(imgEl);
     const hint = document.createElement("div");
     hint.className = "omx-lb-hint";
-    hint.textContent = "滚轮缩放 · 横滚/←/→ 切换 · 拖拽平移 · R 旋转 · Esc 关闭";
+    hint.textContent = HINT_TEXT;
+    hint.style.cssText = "font-size:14px;line-height:1.5;color:rgba(255,255,255,.92);background:rgba(0,0,0,.55);padding:6px 14px;border-radius:999px;white-space:nowrap;max-width:94vw;overflow:hidden;text-overflow:ellipsis;";
+    hintEl = hint;
     overlay.appendChild(hint);
     closeBtn = document.createElement("button");
     closeBtn.type = "button";
@@ -18854,6 +19640,10 @@ ${handle}`.toLowerCase();
       btn.className = `omx-lb-nav ${cls}`;
       btn.setAttribute("aria-label", label);
       btn.textContent = glyph;
+      btn.style.width = "48px";
+      btn.style.height = "48px";
+      btn.style.fontSize = "30px";
+      btn.style.background = "rgba(255, 255, 255, .22)";
       btn.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -18867,7 +19657,9 @@ ${handle}`.toLowerCase();
     nextBtn = makeNav("omx-lb-next", "下一张", "›", 1);
     counterEl = document.createElement("div");
     counterEl.className = "omx-lb-counter";
+    counterEl.style.cssText = "top:16px;left:16px;transform:none;font-size:13px;color:rgba(255,255,255,.92);background:rgba(0,0,0,.55);padding:5px 12px;border-radius:999px;";
     overlay.appendChild(counterEl);
+    window.addEventListener("resize", placeNav);
     overlay.addEventListener("click", (event) => {
       if (Date.now() < suppressClickUntil) return;
       if (event.target === overlay) close();
@@ -18975,6 +19767,9 @@ ${handle}`.toLowerCase();
           intercept();
           rot = (rot + 90) % 360;
           applyTransform();
+        } else if (event.key === "0") {
+          intercept();
+          reset();
         } else if (event.key === "ArrowLeft") {
           intercept();
           step(-1);
@@ -19018,6 +19813,8 @@ ${handle}`.toLowerCase();
     overlay.hidden = false;
     drag = null;
     lightboxWheelPager.reset();
+    if (hintEl) hintEl.textContent = HINT_TEXT;
+    placeNav();
     overlay.focus({ preventScroll: true });
   }
   function close() {

@@ -80,8 +80,23 @@ function markLayoutRoot(): void {
   tagOnly(node, ROOT_ATTR);
 }
 
+export function publishRoute(): void {
+  try {
+    const path = location.pathname || '';
+    const route = path.startsWith('/search') ? 'search'
+      : /\/status\/\d+/.test(path) ? 'detail'
+      : path.startsWith('/i/history') || path.startsWith('/i/bookmarks') ? 'history'
+      : 'other';
+    if (document.documentElement.dataset.omxRoute !== route) {
+      document.documentElement.dataset.omxRoute = route;
+    }
+  } catch { /* route tag is best-effort */ }
+}
+
 let initialForce = false;
 export function startLayout(): void {
+  publishRoute();
+  window.addEventListener('popstate', publishRoute);
   applyLayout(getSettings().layout);
   if (getSettings().enabled) {
     markLayoutRoot();
@@ -152,6 +167,7 @@ export function startLayout(): void {
   let lastClassifyAt = 0;
   let lastUrgentAt = 0;
   const flushDirty = (budgeted: boolean): void => {
+    publishRoute();
     if (!getSettings().enabled) { dirty.clear(); dirtyForce.clear(); shellDirty = false; return; }
     if (
       shellDirty &&

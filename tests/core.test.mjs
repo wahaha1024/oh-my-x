@@ -1203,6 +1203,17 @@ test('auditA walkTweets: retweet/quoted inners harvested, promoted ctx rules, cy
     harvestPayload([tw('13'), { entryId: 'promoted-13', content: tw('13') }]);
     assert.equal(got.filter((t) => t.id === '13').length, 1, 'id deduped per payload');
     assert.equal(got[0].isPromoted, true, 'promoted occurrence not masked');
+    got.length = 0;
+    // Richer duplicate occurrence fills empty text/author (records
+    // author-only rows); article title/preview is record text.
+    const shell = tw('14', { legacy: { id_str: '14', full_text: '' }, core: undefined });
+    harvestPayload([shell, tw('14')]);
+    assert.equal(got.find((t) => t.id === '14').text, 'text 14');
+    assert.equal(got.find((t) => t.id === '14').author, 'U14');
+    got.length = 0;
+    harvestPayload([tw('15', { legacy: { id_str: '15', full_text: '' },
+      article: { article_results: { result: { title: '标题', preview_text: '摘要' } } } })]);
+    assert.equal(got[0].text, '标题\n摘要');
   } finally {
     off();
   }

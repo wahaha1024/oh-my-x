@@ -68,8 +68,8 @@ const BASE_CSS = `
 #${ROOT_ID} {
   position: fixed;
   z-index: 2147483000;
-  right: 18px;
-  top: 76px;
+  right: 12px;
+  bottom: 150px;
 }
 
 /* Toast/menu layer: full-viewport but click-through; only its
@@ -297,10 +297,10 @@ const BASE_CSS = `
 
 .omx-backtop {
   position: fixed;
-  right: 18px;
+  right: 12px;
   /* Sit in the same right-edge stack as X's Grok/messages buttons
      with a clear gap above them instead of overlapping. */
-  bottom: 168px;
+  bottom: 96px;
   width: 40px;
   height: 40px;
   display: grid;
@@ -906,7 +906,7 @@ const BASE_CSS = `
   border: 1px solid rgba(128, 128, 128, .4);
 }
 .omx-tp-open[data-variant="ghost"]:hover { background: rgba(128, 128, 128, .12); }
-.omx-item-actions { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
+.omx-item-actions { display: flex; flex-wrap: wrap; gap: 2px; align-content: flex-start; justify-content: flex-end; max-width: 76px; }
 .omx-icon-btn {
   appearance: none;
   border: 0;
@@ -1079,7 +1079,7 @@ const BASE_CSS = `
   right: 18px;
   /* Above the back-to-top button (bottom:150px) and X's chat
      button, which the old bottom:74px overlapped. */
-  bottom: 282px;
+  bottom: 214px;
   max-width: min(420px, calc(100vw - 36px));
   background: var(--omx-glass-bg);
   -webkit-backdrop-filter: var(--omx-glass-blur);
@@ -1146,7 +1146,7 @@ const BASE_CSS = `
   font-size: 12px;
   line-height: 1.4;
   text-align: left;
-  padding: 6px 16px;
+  padding: 3px 16px;
   cursor: pointer;
 }
 .omx-hidden-bar:hover { color: var(--omx-accent, #1d9bf0); background: rgba(127, 127, 127, .12); }
@@ -1362,7 +1362,7 @@ export function installStyles(): void {
  */
 export function detectXTheme(): { theme: 'dark' | 'light'; cssBackground: string } | null {
   try {
-    for (const el of [document.body, document.documentElement]) {
+    for (const el of [document.querySelector('main'), document.querySelector('aside'), document.body, document.documentElement]) {
       if (!el) continue;
       const bg = getComputedStyle(el).backgroundColor || '';
       const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)/);
@@ -1477,7 +1477,6 @@ export function applyLayout(layout: LayoutSettings): void {
       : 16,
   };
   const centerRight = layout.centerPct + layout.rightPct;
-  const innerCenterShare = centerRight > 0 ? (layout.centerPct / centerRight) * 100 : 100;
   const innerRightShare = centerRight > 0 ? (layout.rightPct / centerRight) * 100 : 0;
   const gridRootColumns = hideLeft
     ? 'minmax(0, 1fr)'
@@ -1491,13 +1490,13 @@ export function applyLayout(layout: LayoutSettings): void {
   } else if (hideLeft && centerFill) {
     // Mirror flex: sidebar keeps rightPct of the (now full-width)
     // inner container, timeline absorbs the rest.
-    gridInnerColumns = `minmax(0, 1fr) ${pct(layout.rightPct)}`;
+    gridInnerColumns = `minmax(0, 1fr) minmax(min(320px, 42vw), ${pct(layout.rightPct)})`;
   } else if (hideLeft) {
     // Center fill off + left hidden is the only grid case with
     // slack (tracks sum to center+right < 100). Mirror flex:
     // align=left pins main left / aside right with slack between
     // (space-between), align=center centres the pair.
-    gridInnerColumns = `${pct(layout.centerPct)} ${pct(layout.rightPct)}`;
+    gridInnerColumns = `minmax(0, ${pct(layout.centerPct)}) minmax(min(320px, 42vw), ${pct(layout.rightPct)})`;
     gridInnerJustify =
       layout.align === 'center'
         ? 'justify-content: center !important;'
@@ -1506,7 +1505,7 @@ export function applyLayout(layout: LayoutSettings): void {
     // Both side columns shown, centre fill on: centre/right split
     // the inner container by share, so the centre absorbs any
     // slack if the stored percentages do not sum to 100.
-    gridInnerColumns = `${pct(innerCenterShare)} ${pct(innerRightShare)}`;
+    gridInnerColumns = `minmax(0, 1fr) minmax(min(320px, 42vw), ${pct(innerRightShare)})`;
   } else {
     // Centre fill off: centre and right keep their exact viewport
     // percentages (converted to inner-container percentages). When
@@ -1518,9 +1517,9 @@ export function applyLayout(layout: LayoutSettings): void {
     // inner width (fill-mode drags don't update centerPct):
     // 85%+20% tracks pushed the aside out of the viewport.
     const denom = Math.max(innerWidth, layout.centerPct + layout.rightPct);
-    const centerShare = denom > 0 ? (layout.centerPct / denom) * 100 : 100;
     const rightShare = denom > 0 ? (layout.rightPct / denom) * 100 : 0;
-    gridInnerColumns = `${pct(centerShare)} ${pct(rightShare)}`;
+    const centerShare = denom > 0 ? (layout.centerPct / denom) * 100 : 100;
+    gridInnerColumns = `minmax(0, ${pct(centerShare)}) minmax(min(320px, 42vw), ${pct(rightShare)})`;
     if (layout.centerPct + layout.rightPct < innerWidth - 0.001) {
       gridInnerJustify =
         layout.align === 'center'
@@ -1533,7 +1532,7 @@ export function applyLayout(layout: LayoutSettings): void {
       /* Column widths are viewport percentages (three sum to 100),
          so the layout scales with the window instead of fixed px. */
       --omx-left-width: ${layout.leftPct}vw;
-      --omx-right-width: ${layout.rightPct}vw;
+      --omx-right-width: max(${layout.rightPct}vw, min(320px, 42vw));
       --omx-center-width: ${layout.centerPct}vw;
       --omx-right-gap: ${layout.rightGap}px;
       --omx-image-scale: ${imageScale};
@@ -2365,6 +2364,58 @@ export function applyLayout(layout: LayoutSettings): void {
       max-height: var(--omx-image-max-height, 50vh) !important;
       box-sizing: border-box !important;
     }
+    /* Carousel snap: slides are snap-center with a start bleed;
+       when the height cap narrows the frame the last slide's
+       centre is past max scrollLeft, so arrows/swipe land with
+       the previous slide still showing. End padding makes every
+       centre reachable; scroll-padding keeps the start bleed. */
+    .omx-media-frame.omx-multi-photo div[class*="overflow-x-auto"],
+    .omx-media-shell.omx-multi-photo div[class*="overflow-x-auto"] {
+      padding-inline-end: 50% !important;
+      scroll-padding-inline: 64px !important;
+      cursor: grab;
+    }
+    .omx-media-frame.omx-multi-photo img, .omx-media-shell.omx-multi-photo img {
+      -webkit-user-drag: none;
+      user-select: none;
+    }
+    /* Article/link cover in a quote card: the wide centre column
+       stretched it to the 50vh cap with title pushed below the
+       fold. Covers are banners, not photos: cap at 320px and
+       cover-fill so no letterbox blank shows inside. */
+    .omx-media-frame:has([data-testid="article-cover-image"]),
+    .omx-media-frame:has(img[src*="pbs.twimg.com/card_img/"]) {
+      max-height: min(var(--omx-image-max-height, 50vh), 320px) !important;
+    }
+    .omx-media-frame.omx-quote-frame img[src*="pbs.twimg.com/card_img/"],
+    .omx-media-frame.omx-cover-frame img[src*="pbs.twimg.com/card_img/"],
+    .omx-media-frame.omx-cover-frame img[src*="pbs.twimg.com/media/"] {
+      object-fit: cover !important;
+    }
+    /* Search highlight spans must keep their surrounding spaces
+       (Windows grid DOM rendered ClaudeOpus): force inline flow
+       and pre-wrap on post text in search/detail routes. */
+    html[data-omx-route="search"] main .text-body,
+    html[data-omx-route="search"] main [data-testid="tweetText"],
+    html[data-omx-route="detail"] main .text-body,
+    html[data-omx-route="detail"] main [data-testid="tweetText"] {
+      white-space: pre-wrap !important;
+      word-spacing: normal !important;
+      letter-spacing: normal !important;
+    }
+    html[data-omx-route="search"] main .text-body span,
+    html[data-omx-route="search"] main [data-testid="tweetText"] span {
+      white-space: pre-wrap !important;
+    }
+    /* Detail focal long post: never clamp its text (Windows
+       detail showed truncation with no show-more). */
+    html[data-omx-route="detail"] main .text-body,
+    html[data-omx-route="detail"] main [data-testid="tweetText"] {
+      max-height: none !important;
+      overflow: visible !important;
+      -webkit-line-clamp: unset !important;
+      line-clamp: unset !important;
+    }
   `;
   const style = document.createElement('style');
   style.id = LAYOUT_STYLE_ID;
@@ -2544,8 +2595,8 @@ export function applyAppearance(a: AppearanceSettings): void {
     [data-testid="Tweet-User-Avatar"] img,
     [data-testid="UserAvatar-Container"] img,
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/profile_images/"] { border-radius: ${a.avatar === 'rounded' ? '12px' : '50%'} !important; }
-    [data-testid="primaryColumn"] a[href]:not([role="link"]),
-    main a[href]:not([role="link"]) { color: var(--omx-ui-accent); }
+    [data-testid="primaryColumn"] a[href]:not([role="link"]):not(:has(time)),
+    main a[href]:not([role="link"]):not(:has(time)) { color: var(--omx-ui-accent); }
     [data-testid="primaryColumn"] [role="tab"][aria-selected="true"],
     main [role="tab"][aria-selected="true"] { color: var(--omx-ui-accent) !important; }
   `;

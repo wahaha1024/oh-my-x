@@ -32,7 +32,18 @@ function matches(post: PostRecord): boolean {
 }
 
 function sortPosts(posts: PostRecord[]): PostRecord[] {
-  return [...posts].sort((a, b) => {
+  // Display dedupe: same id (import/merge artefacts) and
+  // author-only empty rows repeated by quote/retweet capture.
+  const seenKeys = new Set<string>();
+  const deduped = posts.filter((post) => {
+    const key = post.text.trim()
+      ? `id:${post.id}`
+      : `empty:${post.handle}:${post.media?.[0]?.url || post.createdAt}`;
+    if (seenKeys.has(key)) return false;
+    seenKeys.add(key);
+    return true;
+  });
+  return deduped.sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     if (sort === 'author') return a.author.localeCompare(b.author);
     return b.capturedAt - a.capturedAt;
@@ -78,7 +89,7 @@ function itemElement(post: PostRecord, refresh: () => void): HTMLElement {
         <span class="omx-handle">@${escapeHtml(post.handle)}</span>
         <span class="omx-time">${formatRelativeTime(post.capturedAt)}</span>
       </div>
-      <p class="omx-text">${highlightText(post.text)}</p>
+      <p class="omx-text">${highlightText(post.text.trim() || (post.media?.length ? `[${post.media[0].kind === 'image' ? '图片' : post.media[0].kind === 'video' ? '视频' : '媒体'}]` : '[无正文]'))}</p>
       ${post.note ? `<div class="omx-note">${escapeHtml(post.note)}</div>` : ''}
     </div>
     <div class="omx-item-actions">

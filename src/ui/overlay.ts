@@ -154,7 +154,7 @@ export function toast(message: string, ms = 2200): void {
   if (!host) return;
   // Stack above existing toasts instead of covering them.
   const existing = host.querySelectorAll('.omx-toast').length;
-  if (existing > 0) el.style.bottom = `${282 + existing * 52}px`;
+  if (existing > 0) el.style.bottom = `${214 + existing * 52}px`;
   host.appendChild(el);
   setTimeout(() => el.remove(), ms);
 }
@@ -166,10 +166,13 @@ function applyBadgePos(): void {
     // Default: right-edge stack above back-to-top (bottom:168) and
     // X's Grok/messages buttons. Top-right sat on the search box /
     // Premium card; mid-edge halved the panel height (avail cap).
-    root.style.left = '';
-    root.style.top = '';
-    root.style.right = '18px';
-    root.style.bottom = '222px';
+    root.style.left = 'auto';
+    // Explicit auto: clearing inline top let the stylesheet's
+    // top win over bottom, stretching root and parking the
+    // badge over the search box / follow buttons (2026-12-27).
+    root.style.top = 'auto';
+    root.style.right = '12px';
+    root.style.bottom = '150px';
   } else {
     // Clamp into the viewport: a badge dragged on a large screen
     // must not be lost off-screen on a smaller window.
@@ -499,6 +502,12 @@ export function mountOverlay(): void {
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
   if (document.body) {
     themeObserver.observe(document.body, { attributes: true, attributeFilter: ['style', 'class'] });
+  }
+  // X dark/light flips may only repaint main/aside backgrounds
+  // (body stays transparent/white), leaving badge/panel in the
+  // wrong theme. Watch the shell too; queueTheme throttles.
+  for (const el of document.querySelectorAll('main, aside, header')) {
+    themeObserver.observe(el, { attributes: true, attributeFilter: ['style', 'class'] });
   }
   try {
     window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', queueTheme);

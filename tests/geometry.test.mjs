@@ -507,7 +507,10 @@ test('layout variant geometry: grid variants fill, focus centres, narrow no over
 
   const normal = await runCase(base, 1600);
   assert.equal(normal.left.w, 256);
-  assert.equal(normal.main.w, 1088);
+  // Right column min-width 320 (16% of 1600 = 256 truncated
+  // follow buttons); centre absorbs the difference.
+  assert.equal(normal.aside.w, 320);
+  assert.equal(normal.main.w, 1024);
   assert.equal(normal.aside.right, 1600);
 
   const hideLeft = await runCase({ ...base, hideLeft: true }, 1600);

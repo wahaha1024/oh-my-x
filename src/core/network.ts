@@ -130,8 +130,18 @@ function textOf(result: unknown): string {
   const obj = result as {
     legacy?: { full_text?: string };
     note_tweet?: { note_tweet_results?: { result?: { text?: string } } };
+    article?: { article_results?: { result?: { title?: string; preview_text?: string } } };
   };
-  return obj?.note_tweet?.note_tweet_results?.result?.text || obj?.legacy?.full_text || '';
+  const article = obj?.article?.article_results?.result;
+  const articleText = [article?.title, article?.preview_text]
+    .filter(Boolean)
+    .join('\n');
+  return (
+    obj?.note_tweet?.note_tweet_results?.result?.text ||
+    obj?.legacy?.full_text ||
+    articleText ||
+    ''
+  );
 }
 
 function handleOf(result: unknown): { author: string; handle: string } {
@@ -347,6 +357,13 @@ export function harvestPayload(payload: unknown): void {
     };
     const prior = byId.get(id);
     if (prior) {
+      // Same id via a richer occurrence (inner retweet/quote
+      // with full text vs outer shell with empty text): keep
+      // the richer fields or records show author-only rows.
+      if (!prior.text && tweet.text) prior.text = tweet.text;
+      if (!prior.author && tweet.author) prior.author = tweet.author;
+      if (!prior.handle && tweet.handle) prior.handle = tweet.handle;
+      if (!prior.media.length && tweet.media.length) prior.media = tweet.media;
       prior.isPromoted = prior.isPromoted || tweet.isPromoted;
       if (!prior.isAdultSpam && tweet.isAdultSpam) {
         prior.isAdultSpam = true;

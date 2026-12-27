@@ -950,7 +950,7 @@ test('grid layout variants pin explicit grid placement', async () => {
   assert.equal(hideLeft.innerTagged, true);
   assert.equal(hideLeft.rootTagged, true);
   assert.match(hideLeft.css, /grid-template-columns: minmax\(0, 1fr\) !important/);
-  assert.match(hideLeft.css, /grid-template-columns: minmax\(0, 1fr\) 16% !important/);
+  assert.match(hideLeft.css, /grid-template-columns: minmax\(0, 1fr\) minmax\(min\(320px, 42vw\), 16%\) !important/);
   assert.match(hideLeft.css, /\[data-omx-layout-inner\]:has\(> aside\) \{[^}]*grid-column: 1 !important/);
   assert.match(hideLeft.css, /> main \{[^}]*grid-column: 1 !important/);
   assert.match(hideLeft.css, /> aside \{[^}]*grid-column: 2 !important/);
@@ -958,7 +958,7 @@ test('grid layout variants pin explicit grid placement', async () => {
   // hideLeft + centre fill off: exact centre/right percentages with
   // slack placed by align, inner still column 1.
   const noFill = await layoutCssFor({ hideLeft: true, centerFill: false });
-  assert.match(noFill.css, /grid-template-columns: 68% 16% !important/);
+  assert.match(noFill.css, /grid-template-columns: minmax\(0, 68%\) minmax\(min\(320px, 42vw\), 16%\) !important/);
   assert.match(noFill.css, /justify-content: space-between !important/);
   assert.match(noFill.css, /\[data-omx-layout-inner\]:has\(> aside\) \{[^}]*grid-column: 1 !important/);
 
@@ -1447,12 +1447,14 @@ test('focus mode, quote dim, sticky bar and banner CSS present', async () => {
   assert.match(css, /data-omx-quote="dim"\][^{]*\{[^}]*opacity: \.55/);
   assert.match(css, /\[role="tablist"\][^{]*\{[^}]*--omx-x-bg/);
   assert.match(css, /profile_banners[^}]*max-height: 220px/);
+  assert.match(css, /bg-tertiary\.overflow-hidden\[class\*="aspect-"\][^}]*max-height: 220px/, 'no-banner placeholder capped');
   // Eye-care off: no tint overlay; badge defaults to the right-edge
   // stack above back-to-top; toast clears badge/back-to-top/chat.
   assert.equal(doc.getElementById('omx-eye-care-overlay'), null);
-  assert.equal(doc.getElementById('omx-root').style.bottom, '222px');
+  assert.equal(doc.getElementById('omx-root').style.bottom, '150px');
+  assert.equal(doc.getElementById('omx-root').style.top, 'auto');
   const baseCss = [...doc.querySelectorAll('style')].map((el) => el.textContent).join('\n');
-  assert.match(baseCss, /\.omx-toast \{[^}]*bottom: 282px/);
+  assert.match(baseCss, /\.omx-toast \{[^}]*bottom: 214px/);
 });
 
 test('about tab has check-update button that reports newer version', async () => {

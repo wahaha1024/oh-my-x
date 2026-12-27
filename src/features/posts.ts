@@ -117,17 +117,20 @@ function captureFromDom(): void {
       if (!time) continue;
       const createdAt = time?.dateTime ? Date.parse(time.dateTime) : NaN;
       const handle = handleOf(article);
+      const domText = articleTextOf(article);
+      const domMedia = postImagesOf(article);
+      if (!domText.trim() && domMedia.length === 0) continue;
       markSeen(id);
       pending.set(id, {
         id,
         author: handle,
         handle,
-        text: articleTextOf(article),
+        text: domText,
         createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
         capturedAt: Date.now(),
         source: sourceOfPath(),
         url: statusLinkOf(article)?.href || `https://x.com/${handle || 'i'}/status/${id}`,
-        media: postImagesOf(article).map((img) => ({
+        media: domMedia.map((img) => ({
           kind: 'image' as const,
           url: img.src,
           thumb: img.src,
@@ -172,6 +175,12 @@ export function startPostCapture(): void {
     if (settings.filter.ads && tweet.isPromoted) return;
     if (settings.filter.adultSpam && tweet.isAdultSpam) return;
     if (sourceOfPath() === 'detail' && !settings.posts.recordDetailPage) return;
+    if (!tweet.text.trim() && tweet.media.length === 0) {
+      // Keep pure quote/poll/link-card posts: empty text but real
+      // content in raw payload (Gemini 0.9.54 review).
+      const raw = JSON.stringify(tweet.raw ?? '');
+      if (!/quoted_status|card"|poll|expanded_url|article/.test(raw)) return;
+    }
     if (seen.has(tweet.id)) {
       markSeen(tweet.id);
       return;

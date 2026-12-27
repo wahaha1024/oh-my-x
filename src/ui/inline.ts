@@ -562,7 +562,13 @@ export function startInlineButtons(): void {
       // inside the post; new posts/content as additions.
       const target = m.target as Element;
       if (target instanceof Element) {
-        queue(target.closest?.<HTMLElement>(ARTICLE_SELECTOR));
+        // Queue every ancestor article: a reply/quote mutation
+        // can strip the outer post's bar too, and queueing only
+        // the innermost left outer/reply bars buttonless
+        // inconsistently after virtual-list recycling.
+        for (let el: Element | null = target; el; el = el.parentElement) {
+          if (el.matches?.(ARTICLE_SELECTOR)) queue(el as HTMLElement);
+        }
       }
       for (const node of m.addedNodes) {
         if (!(node instanceof Element)) continue;
@@ -576,6 +582,21 @@ export function startInlineButtons(): void {
     }
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });
+  // Virtual-list recycling can swap a post's content with only
+  // attribute/text churn and strip our buttons; rescan visible
+  // articles on scroll (throttled) to keep injection consistent
+  // without a resident timer.
+  let lastRescan = 0;
+  window.addEventListener('scroll', () => {
+    const now = Date.now();
+    if (now - lastRescan < 1000 || !getSettings().enabled) return;
+    lastRescan = now;
+    for (const article of document.querySelectorAll<HTMLElement>(ARTICLE_SELECTOR)) {
+      if (article.querySelector('[data-omx-copytext]')) continue;
+      const r = article.getBoundingClientRect();
+      if (r.bottom > -200 && r.top < window.innerHeight + 200) queue(article);
+    }
+  }, { passive: true, capture: true });
   onSettingsChange((settings) => {
     if (!settings.enabled) {
       for (const btn of document.querySelectorAll('.omx-inline-btn')) btn.remove();

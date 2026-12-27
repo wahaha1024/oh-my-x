@@ -183,6 +183,13 @@ const CSS = `
     width: 100% !important;
     object-fit: cover !important;
   }
+  /* No-banner profile: the placeholder is an aspect-[5/2]
+     bg-tertiary box with no img, so the img cap never applied
+     and it grew to ~520px at a 68% column (2026-12-27). */
+  html[data-omx-enabled="1"] main div.bg-tertiary.overflow-hidden[class*="aspect-"],
+  html[data-omx-enabled="1"] main div:has(> a[href$="/header_photo"]) {
+    max-height: 220px !important;
+  }
 
   /* 页面主题 */
   html[data-omx-page-theme="paper"] body,

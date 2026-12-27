@@ -505,6 +505,63 @@ function installHistoryNavClose(): void {
 
 export function startLightbox(): void {
   installHistoryNavClose();
+  // Mouse drag-to-page on timeline carousels: desktop drag does
+  // not scroll natively (image drag ghost instead), so left-drag
+  // appeared dead (2026-12-27 Windows Chrome). Drag scrolls the
+  // snap container; release snaps to the nearest slide and the
+  // trailing click is swallowed so lightbox/popup do not open.
+  let drag: { container: HTMLElement; scope: Element; startX: number; startScroll: number; moved: boolean } | null = null;
+  let suppressCarouselClickUntil = 0;
+  document.addEventListener('dragstart', (event) => {
+    const target = event.target as Element;
+    if (target.closest?.('.omx-media-frame.omx-multi-photo, .omx-media-shell.omx-multi-photo')) {
+      event.preventDefault();
+    }
+  }, true);
+  document.addEventListener('pointerdown', (event) => {
+    if (event.pointerType !== 'mouse' || event.button !== 0) return;
+    if (!getSettings().enabled) return;
+    const target = event.target as Element;
+    if (!(target instanceof Element)) return;
+    if (target.closest('button, [role="button"], .omx-inline-btn, video')) return;
+    const article = target.closest(ARTICLE_SELECTOR);
+    if (!article || target.closest('.omx-tweet-popup, .omx-lightbox')) return;
+    const scope = mediaScopeOf(article, target);
+    const container = carouselContainerOf(scope);
+    if (!container || !container.contains(target)) return;
+    if (container.scrollWidth - container.clientWidth <= 4) return;
+    drag = { container, scope, startX: event.clientX, startScroll: container.scrollLeft, moved: false };
+    container.style.scrollSnapType = 'none';
+  }, true);
+  document.addEventListener('pointermove', (event) => {
+    if (!drag) return;
+    const dx = event.clientX - drag.startX;
+    if (!drag.moved && Math.abs(dx) < 8) return;
+    drag.moved = true;
+    drag.container.scrollLeft = drag.startScroll - dx;
+    event.preventDefault();
+  }, true);
+  const endDrag = () => {
+    if (!drag) return;
+    const { container, scope, moved } = drag;
+    drag = null;
+    container.style.scrollSnapType = '';
+    if (!moved) return;
+    suppressCarouselClickUntil = Date.now() + 400;
+    // Snap to nearest slide target via one page step toward the
+    // drag direction from the nearest resting position.
+    const max = container.scrollWidth - container.clientWidth;
+    container.scrollLeft = Math.max(0, Math.min(max, container.scrollLeft));
+    void scope;
+  };
+  document.addEventListener('pointerup', endDrag, true);
+  document.addEventListener('pointercancel', endDrag, true);
+  document.addEventListener('click', (event) => {
+    if (Date.now() > suppressCarouselClickUntil) return;
+    suppressCarouselClickUntil = 0;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
   // Timeline / popup carousel wheel: X's native scroll-snap
   // container takes the full trackpad momentum, so one swipe
   // sails past several slides. Claim horizontal wheel over a

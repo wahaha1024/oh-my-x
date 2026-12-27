@@ -109,6 +109,15 @@ export interface RepliesPage {
   /** Quoted post full text + entities for quote long-text expansion. */
   quotedText?: string | null;
   quotedEntities?: FocalEntity[];
+  /** Grok translation of the focal / quoted post when the payload
+   *  carries one. The timeline clone may show no translation entry
+   *  at all (e.g. an English post with auto-translate off), so the
+   *  popup renders its own toggle from these instead of leaving
+   *  the post untranslatable in the popup. */
+  focalTranslatedText?: string | null;
+  focalSourceLanguage?: string | null;
+  quotedTranslatedText?: string | null;
+  quotedSourceLanguage?: string | null;
   focalReplyCount: number | null;
 }
 
@@ -482,6 +491,32 @@ function userAvatarUrl(
   return '';
 }
 
+/** X's API HTML-escapes full_text / names (& -> &amp;, < -> &lt;);
+ *  rendering those strings via textContent showed the literal
+ *  "&amp;" in popup comments. Decode once, single-pass, so a
+ *  literally-typed "&amp;" (sent as &amp;amp;) stays "&amp;". */
+export function decodeHtmlEntities(value: string): string {
+  if (!value.includes('&')) return value;
+  const named: Record<string, string> = {
+    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
+  };
+  return value.replace(
+    /&(#\d+|#[xX][0-9a-fA-F]+|amp|lt|gt|quot|apos);/g,
+    (whole, body: string) => {
+      if (body[0] === '#') {
+        const code =
+          body[1] === 'x' || body[1] === 'X'
+            ? parseInt(body.slice(2), 16)
+            : parseInt(body.slice(1), 10);
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : whole;
+      }
+      return named[body] ?? whole;
+    },
+  );
+}
+
 // Parse one tweet result object into a plain ReplyTweet. Prefers the
 // new (Nov 2026) details.*/counts.* locations, falls back to legacy.*.
 function parseTweetResult(result: unknown): ReplyTweet | null {
@@ -509,18 +544,22 @@ function parseTweetResult(result: unknown): ReplyTweet | null {
   const avatar = userAvatarUrl(userResult);
   const grok = asRec(tw.grok_translated_post_with_availability);
   const grokData = grok && grok.is_available !== false ? asRec(grok.data) : null;
-  const translatedText = grokData ? asStr(grokData.translation) : null;
+  const rawTranslation = grokData ? asStr(grokData.translation) : null;
+  const translatedText = rawTranslation
+    ? decodeHtmlEntities(rawTranslation)
+    : null;
   const sourceLanguage = grokData
     ? asStr(grokData.source_language)?.trim() || null
     : null;
   const destinationLanguage = grokData
     ? asStr(grokData.destination_language)?.trim() || null
     : null;
-  const text =
+  const text = decodeHtmlEntities(
     noteText ||
-    (details.full_text as string | undefined) ||
-    (legacy.full_text as string | undefined) ||
-    '';
+      (details.full_text as string | undefined) ||
+      (legacy.full_text as string | undefined) ||
+      '',
+  );
   // A missing/blank/non-string source_language must not discard
   // a real translation (audit P2-4): keep translatedText whenever
   // it differs from the original, and only apply the
@@ -541,10 +580,11 @@ function parseTweetResult(result: unknown): ReplyTweet | null {
       (userCore.screen_name as string | undefined) ||
       (userLegacy.screen_name as string | undefined) ||
       '',
-    authorName:
+    authorName: decodeHtmlEntities(
       (userCore.name as string | undefined) ||
-      (userLegacy.name as string | undefined) ||
-      '',
+        (userLegacy.name as string | undefined) ||
+        '',
+    ),
     avatarUrl: avatar,
     text,
     ...(hasTranslation
@@ -1012,11 +1052,11 @@ function quotedTextOf(result: unknown): string | null {
   const legacy = asRec(tw.legacy) || {};
   const details = asRec(tw.details) || {};
   const note = asRec(asRec(tw.note_tweet)?.note_tweet_results)?.result;
-  return (
+  const raw =
     asStr(asRec(note)?.text) ||
     asStr(details.full_text) ||
-    asStr(legacy.full_text)
-  );
+    asStr(legacy.full_text);
+  return raw ? decodeHtmlEntities(raw) : null;
 }
 
 export function extractReplies(data: unknown, focalTweetId: string): ExtractedReplies {
@@ -1051,7 +1091,11 @@ export function extractReplies(data: unknown, focalTweetId: string): ExtractedRe
     const ic0 = record.itemContent as Record<string, unknown> | undefined;
     const ct0 = record.content as Record<string, unknown> | undefined;
     if (
-      /^promoted/i.test(ownEntryId) ||
+      // Related/discover/recommended injections TweetDetail mixes
+      // into the conversation (entryIds like
+      // tweetdetailrelatedtweets-… / relatedtweet-…): never
+      // comments on the focal post, whatever their parent fields.
+      /promoted|related|discover|recommend|suggest/i.test(ownEntryId) ||
       record.promotedMetadata ||
       record.promoted_metadata ||
       ic0?.promotedMetadata ||
@@ -1152,17 +1196,39 @@ export function extractReplies(data: unknown, focalTweetId: string): ExtractedRe
     );
   }
 
-  // Drop unrelated injections: on a focal page, a reply whose
-  // inReplyTo points at a tweet that is neither the focal post nor
-  // another collected reply is not part of this conversation
-  // (promoted/related entries TweetDetail mixes in, live
-  // 2026-12-15). Null inReplyTo is kept (new shapes omit it).
-  const collectedIds = new Set(collected.map((c) => c.tweet.id));
+  // Drop unrelated injections: on a focal page, a reply belongs
+  // only when its inReplyTo chain reaches the focal post through
+  // other KEPT replies. The old check accepted any collected id
+  // as parent, so an unrelated thread's root was dropped but its
+  // children (parent = that root, or an ancestor above the focal
+  // post) leaked into the comments. Null inReplyTo (new shapes
+  // omit it) is kept for conversationthread module entries, and
+  // for plain tweet- entries only when the page carries no
+  // conversationthread entries at all — when real thread modules
+  // exist, a parentless plain entry is a related injection.
   if (sawFocal) {
-    replyEntries = replyEntries.filter((c) => {
-      const parent = c.tweet.inReplyTo;
-      return !parent || parent === focalTweetId || collectedIds.has(parent);
-    });
+    const hasThreadEntries = replyEntries.some((c) =>
+      c.entryId.startsWith('conversationthread-'),
+    );
+    const keptIds = new Set<string>([focalTweetId]);
+    const kept = new Set<(typeof replyEntries)[number]>();
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (const c of replyEntries) {
+        if (kept.has(c)) continue;
+        const parent = c.tweet.inReplyTo;
+        const parentlessOk =
+          !parent &&
+          (c.entryId.startsWith('conversationthread-') || !hasThreadEntries);
+        if (parentlessOk || (parent && keptIds.has(parent))) {
+          kept.add(c);
+          keptIds.add(c.tweet.id);
+          progressed = true;
+        }
+      }
+    }
+    replyEntries = replyEntries.filter((c) => kept.has(c));
   }
   // Depth from the inReplyTo chain (parents precede children in
   // thread modules); unknown parent on cursor pages counts nested.
@@ -1194,6 +1260,14 @@ export function extractReplies(data: unknown, focalTweetId: string): ExtractedRe
     quotedEntities: focal
       ? focalEntitiesFromResult(quotedResultOf(focal.raw))
       : [],
+    focalTranslatedText: focal?.tweet.translatedText ?? null,
+    focalSourceLanguage: focal?.tweet.sourceLanguage ?? null,
+    quotedTranslatedText: focal
+      ? parseTweetResult(quotedResultOf(focal.raw))?.translatedText ?? null
+      : null,
+    quotedSourceLanguage: focal
+      ? parseTweetResult(quotedResultOf(focal.raw))?.sourceLanguage ?? null
+      : null,
     focalReplyCount:
       typeof focal?.tweet.replies === 'number' ? focal.tweet.replies : null,
     recognized: instructions !== null,
@@ -1262,6 +1336,10 @@ function parseTweetDetailPayload(
     quotedMedia: page.quotedMedia,
     quotedText: page.quotedText,
     quotedEntities: page.quotedEntities,
+    focalTranslatedText: page.focalTranslatedText,
+    focalSourceLanguage: page.focalSourceLanguage,
+    quotedTranslatedText: page.quotedTranslatedText,
+    quotedSourceLanguage: page.quotedSourceLanguage,
     focalReplyCount: page.focalReplyCount,
   };
 }
@@ -1417,6 +1495,10 @@ async function fetchTweetRepliesUncached(
           quotedText: prev.quotedText ?? page.quotedText,
           quotedEntities: prev.quotedEntities ?? page.quotedEntities,
           focalReplyCount: prev.focalReplyCount ?? page.focalReplyCount,
+          focalTranslatedText: prev.focalTranslatedText ?? page.focalTranslatedText,
+          focalSourceLanguage: prev.focalSourceLanguage ?? page.focalSourceLanguage,
+          quotedTranslatedText: prev.quotedTranslatedText ?? page.quotedTranslatedText,
+          quotedSourceLanguage: prev.quotedSourceLanguage ?? page.quotedSourceLanguage,
         };
         repliesCache.set(tweetId, { page: merged, at: Date.now() });
       }

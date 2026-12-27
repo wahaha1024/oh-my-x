@@ -33,8 +33,51 @@ let nextBtn: HTMLButtonElement | null = null;
 // (cache hits, but pointless churn on each page turn).
 const preloaded = new Set<string>();
 let counterEl: HTMLElement | null = null;
+let hintEl: HTMLElement | null = null;
+let hintTimer: number | null = null;
+const HINT_TEXT =
+  '滚轮缩放 · 横滚/←/→ 循环切换 · 拖拽平移 · R 旋转 · 0 复位 · Esc 关闭';
 const lightboxWheelPager = new WheelGesturePager();
 let suppressClickUntil = 0;
+
+/** Transient hint feedback (loop wrap / single photo): paging
+ *  used to wrap silently from last to first, and ArrowRight on a
+ *  single photo did nothing at all — both read as broken. */
+function flashHint(text: string): void {
+  if (!hintEl) return;
+  hintEl.textContent = text;
+  if (hintTimer !== null) window.clearTimeout(hintTimer);
+  hintTimer = window.setTimeout(() => {
+    hintTimer = null;
+    if (hintEl) hintEl.textContent = HINT_TEXT;
+  }, 1400);
+}
+
+/** Keep the nav arrows beside the image instead of pinned to the
+ *  screen edges (far from a portrait/narrow photo). Falls back to
+ *  the stylesheet edge offsets before layout / image load. */
+function placeNav(): void {
+  if (!imgEl || !prevBtn || !nextBtn || !overlay || overlay.hidden) return;
+  let rect: DOMRect;
+  try {
+    rect = imgEl.getBoundingClientRect();
+  } catch {
+    return;
+  }
+  if (!(rect.width > 0 && rect.height > 0)) return;
+  const vw = window.innerWidth || rect.right;
+  const btnW = 48;
+  const gap = 12;
+  const prevLeft = rect.left - btnW - gap;
+  prevBtn.style.left = `${prevLeft >= 12 ? prevLeft : Math.max(12, rect.left + gap)}px`;
+  prevBtn.style.right = 'auto';
+  const nextLeft = rect.right + gap;
+  nextBtn.style.left =
+    nextLeft + btnW <= vw - 12
+      ? `${nextLeft}px`
+      : `${Math.max(12, rect.right - btnW - gap)}px`;
+  nextBtn.style.right = 'auto';
+}
 
 function applyTransform(): void {
   if (!imgEl) return;
@@ -51,6 +94,7 @@ function show(): void {
     counterEl.hidden = !multi;
     counterEl.textContent = `${index + 1} / ${urls.length}`;
   }
+  placeNav();
   // Warm both neighbours (wrap-around, same indices step()
   // lands on): orig-size photos otherwise download from zero
   // on every page turn and paging flashes blank. With 2 photos
@@ -75,10 +119,16 @@ function reset(): void {
 }
 
 function step(delta: number): void {
-  if (urls.length < 2) return;
-  index = (index + delta + urls.length) % urls.length;
+  if (urls.length < 2) {
+    flashHint('仅一张图片 · R 旋转 · 0 复位 · Esc 关闭');
+    return;
+  }
+  const next = index + delta;
+  index = (next + urls.length) % urls.length;
   reset();
   show();
+  if (next >= urls.length) flashHint(`已循环到第一张（1 / ${urls.length}）`);
+  else if (next < 0) flashHint(`已循环到最后一张（${urls.length} / ${urls.length}）`);
 }
 
 function ensure(): void {
@@ -97,11 +147,20 @@ function ensure(): void {
   imgEl = document.createElement('img');
   imgEl.className = 'omx-lb-img';
   imgEl.draggable = false; // native image drag eats swipe pointermove
+  imgEl.addEventListener('load', placeNav);
   overlay.appendChild(imgEl);
 
   const hint = document.createElement('div');
   hint.className = 'omx-lb-hint';
-  hint.textContent = '滚轮缩放 · 横滚/←/→ 切换 · 拖拽平移 · R 旋转 · Esc 关闭';
+  hint.textContent = HINT_TEXT;
+  // Inline (styles.ts is outside this fix's scope): the 12px
+  // bare text was hard to read over bright photos; pill backing
+  // + 14px, and it now names the loop + 0-reset behaviour.
+  hint.style.cssText =
+    'font-size:14px;line-height:1.5;color:rgba(255,255,255,.92);' +
+    'background:rgba(0,0,0,.55);padding:6px 14px;border-radius:999px;' +
+    'white-space:nowrap;max-width:94vw;overflow:hidden;text-overflow:ellipsis;';
+  hintEl = hint;
   overlay.appendChild(hint);
 
   // Visible close button, always shown (single photo too):
@@ -131,6 +190,10 @@ function ensure(): void {
     btn.className = `omx-lb-nav ${cls}`;
     btn.setAttribute('aria-label', label);
     btn.textContent = glyph;
+    btn.style.width = '48px';
+    btn.style.height = '48px';
+    btn.style.fontSize = '30px';
+    btn.style.background = 'rgba(255, 255, 255, .22)';
     btn.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -144,7 +207,15 @@ function ensure(): void {
   nextBtn = makeNav('omx-lb-next', '下一张', '›', 1);
   counterEl = document.createElement('div');
   counterEl.className = 'omx-lb-counter';
+  // Top-left pill instead of top-centre bare text: centred, it
+  // overlapped the photo's top edge / close button on narrow
+  // viewports and was unreadable over bright images.
+  counterEl.style.cssText =
+    'top:16px;left:16px;transform:none;font-size:13px;' +
+    'color:rgba(255,255,255,.92);background:rgba(0,0,0,.55);' +
+    'padding:5px 12px;border-radius:999px;';
   overlay.appendChild(counterEl);
+  window.addEventListener('resize', placeNav);
 
   overlay.addEventListener('click', (event) => {
     if (Date.now() < suppressClickUntil) return;
@@ -302,6 +373,11 @@ function ensure(): void {
         intercept();
         rot = (rot + 90) % 360;
         applyTransform();
+      } else if (event.key === '0') {
+        // Reset zoom/pan/rotation (named in the hint; R alone
+        // only rotates, with no way back but paging).
+        intercept();
+        reset();
       } else if (event.key === 'ArrowLeft') {
         intercept();
         step(-1);
@@ -367,6 +443,8 @@ function open(list: string[], start: number): void {
   overlay.hidden = false;
   drag = null;
   lightboxWheelPager.reset();
+  if (hintEl) hintEl.textContent = HINT_TEXT;
+  placeNav();
   overlay.focus({ preventScroll: true });
 }
 

@@ -764,10 +764,12 @@ export function articleTextOf(article: Element): string {
 
 /**
  * The engagement action bar. A video post has an extra
- * div[role="group"] for the player, so prefer the group that holds
- * .x-engagement-button controls (language-agnostic; verified: on
- * video posts with two groups this is always the metrics bar),
- * then a group with several buttons, then the last group.
+ * div[role="group"] for the player, so prefer the group with
+ * engagement evidence (.x-engagement-button controls, old-DOM
+ * testids, the views/analytics link, a counts aria-label;
+ * verified: on video posts with two groups this is always the
+ * metrics bar), then a non-player group with several buttons,
+ * else null — never the player toolbar or a nested reply's bar.
  */
 export function actionBarOf(article: Element): HTMLElement | null {
   const all = Array.from(article.querySelectorAll<HTMLElement>('[role="group"]'));
@@ -775,14 +777,108 @@ export function actionBarOf(article: Element): HTMLElement | null {
   // Prefer the post's own bar over a nested (quoted/reply) post's:
   // on detail pages the focal post's container also holds reply
   // bars, and picking the first engagement group could inject
-  // into a reply instead of the focal post.
-  const own = all.filter((g) => g.closest(ARTICLE_SELECTOR) === article);
-  const groups = own.length > 0 ? own : all;
+  // into a reply instead of the focal post. A transitional wrapper
+  // (outer [role="article"] around an inner one for the SAME post)
+  // still counts as own when both resolve to the same status id;
+  // a nested reply/quote resolves to a different id and is excluded
+  // even when the outer element has no bar of its own — falling
+  // back to "any group" put the outer post's buttons (and its
+  // copy/download closure) into a reply's bar.
+  // Only pay for id resolution when a group's owner is a nested
+  // post element (the common timeline case is owner === article).
+  let ownId: string | null = null;
+  const own = all.filter((g) => {
+    const owner = g.closest(ARTICLE_SELECTOR);
+    if (owner === article) return true;
+    if (!owner || !article.contains(owner)) return false;
+    if (ownId === null) ownId = tweetIdOf(article);
+    return !!ownId && tweetIdOf(owner) === ownId;
+  });
+  const groups = own.length > 0 ? own : [];
+  // A video post's player toolbar is also div[role="group"] with
+  // several buttons (play/volume/fullscreen/settings). The old
+  // ">=3 buttons, else last group" fallback injected the script
+  // buttons into that toolbar whenever the engagement class was
+  // absent (detail focal post, compact reply, DOM drift), which
+  // read as action bars appearing in inconsistent places. Require
+  // engagement evidence; keep the >=3-button fallback only for a
+  // group that is demonstrably not player chrome, and return null
+  // rather than guessing the last group.
+  const isPlayerGroup = (g: HTMLElement): boolean =>
+    !!g.closest(PLAYER_TESTID_SELECTOR) ||
+    !!g.querySelector('video') ||
+    Array.from(g.querySelectorAll('button, [role="button"]')).some((b) =>
+      PLAYER_CHROME_TEXT_RE.test(
+        (b.getAttribute('aria-label') || '').trim(),
+      ),
+    );
+  const engagementScore = (g: HTMLElement): number => {
+    let score = 0;
+    if (g.querySelector('.x-engagement-button')) score += 4;
+    if (
+      g.querySelector(
+        '[data-testid="reply"], [data-testid="retweet"], ' +
+          '[data-testid="unretweet"], [data-testid="like"], ' +
+          '[data-testid="unlike"], [data-testid="bookmark"], ' +
+          '[data-testid="removeBookmark"], [data-testid="share"]',
+      )
+    ) {
+      score += 4;
+    }
+    // The views (eye) analytics link lives in the metrics bar.
+    if (g.querySelector('a[href*="/analytics"]')) score += 2;
+    if (engagementFromLabel(g.getAttribute('aria-label') || '').labelled) {
+      score += 2;
+    }
+    return score;
+  };
+  let best: HTMLElement | null = null;
+  let bestScore = 0;
+  for (const g of groups) {
+    const score = engagementScore(g);
+    if (score > bestScore) {
+      bestScore = score;
+      best = g;
+    }
+  }
+  if (best && bestScore >= 4) return best;
+  // Weak evidence only (e.g. a views-only group scoring 2): a
+  // non-player group with several buttons is the likelier bar.
   return (
-    groups.find((g) => g.querySelector('.x-engagement-button')) ||
-    groups.find((g) => g.querySelectorAll('button').length >= 3) ||
-    groups[groups.length - 1]
+    groups.find(
+      (g) => !isPlayerGroup(g) && g.querySelectorAll('button').length >= 3,
+    ) ||
+    best ||
+    // A lone own group is the bar even before X paints its buttons
+    // (empty group in compact/new-DOM posts); guessing only matters
+    // when several groups compete.
+    (groups.length === 1 && !isPlayerGroup(groups[0]) ? groups[0] : null)
   );
+}
+
+/** Author display name (not the @handle), for records captured
+ *  from the DOM: the nickname is the semibold text-body in the
+ *  header block (new DOM) or the first line of User-Name (old). */
+export function authorNameOf(article: Element): string {
+  const nameNode = article.querySelector<HTMLElement>(
+    '[data-testid="User-Name"]',
+  );
+  if (nameNode) {
+    const first = (nameNode.innerText || nameNode.textContent || '')
+      .split('\n')
+      .map((s) => s.trim())
+      .find((s) => s && !s.startsWith('@'));
+    if (first) return first;
+  }
+  const head = contentRootOf(article).firstElementChild;
+  const nick = head?.querySelector<HTMLElement>(
+    'div[dir="auto"].text-body.font-semibold, ' +
+      'div[dir="auto"][class~="whitespace-pre-wrap"].font-semibold',
+  );
+  const text = (nick?.innerText || nick?.textContent || '').trim();
+  // The nickname leaf can carry the handle beside it in one node
+  // on compact layouts; never return a bare @handle as the name.
+  return text && !text.startsWith('@') ? text.split('\n')[0].trim() : '';
 }
 
 /** Every post-media <img> under the article, quoted scopes
@@ -936,12 +1032,17 @@ export function carouselArrowAt(
  * slide wrapper, and a poster inside a video's wrapper is dropped.
  */
 export function carouselSlidesOf(root: Element): HTMLElement[] {
-  const photos = postImagesOf(root).filter((img) => !isVideoPoster(img));
+  // isLikelyVideoPoster, not isVideoPoster: a single lazy video's
+  // plain /media/ cover (play badge / duration, no poster URL or
+  // alt) counted as photo AND poster = a phantom 2-slide carousel
+  // (audit A2). In a real mixed carousel the cover still counts
+  // once, as photo or poster depending on its wrapper.
+  const photos = postImagesOf(root).filter((img) => !isLikelyVideoPoster(img));
   const videos = Array.from(root.querySelectorAll<HTMLVideoElement>('video')).filter(
     (v) => isOwnPostNode(root, v),
   );
   const posters = Array.from(root.querySelectorAll<HTMLImageElement>('img')).filter(
-    (img) => isVideoPoster(img) && isOwnPostNode(root, img),
+    (img) => isLikelyVideoPoster(img) && isOwnPostNode(root, img),
   );
   const media: HTMLElement[] = [...photos, ...videos];
   for (const poster of posters) {

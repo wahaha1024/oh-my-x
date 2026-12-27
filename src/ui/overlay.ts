@@ -144,6 +144,10 @@ function renderAboutView(): HTMLElement {
 export function toast(message: string, ms = 2200): void {
   const el = document.createElement('div');
   el.className = 'omx-toast';
+  // Toasts are read-only: #omx-top children take pointer events
+  // (the overflow menu needs them), so without this a toast
+  // sitting over a native control swallowed its clicks.
+  el.style.pointerEvents = 'none';
   el.textContent = message;
   // Body-level #omx-top layer (z …3006), NOT #omx-root: root's
   // stacking context (…3000) kept toasts under the tweet popup
@@ -152,11 +156,23 @@ export function toast(message: string, ms = 2200): void {
   // same theme variables, so the glass look is unchanged.
   const host = ensureTopLayer() || root || document.body;
   if (!host) return;
-  // Stack above existing toasts instead of covering them.
-  const existing = host.querySelectorAll('.omx-toast').length;
-  if (existing > 0) el.style.bottom = `${214 + existing * 52}px`;
+  // Stack above existing toasts instead of covering them, and
+  // re-stack on removal so a dismissed lower toast does not
+  // leave the rest floating with a gap (or overlapping the next
+  // toast placed by count alone).
+  const restack = (): void => {
+    host.querySelectorAll<HTMLElement>('.omx-toast').forEach((toastEl, i) => {
+      // 264px is the stylesheet's toast bottom; the old 214 base
+      // put the second toast at 266px, on top of the first.
+      toastEl.style.bottom = `${264 + i * 52}px`;
+    });
+  };
   host.appendChild(el);
-  setTimeout(() => el.remove(), ms);
+  restack();
+  setTimeout(() => {
+    el.remove();
+    restack();
+  }, ms);
 }
 
 function applyBadgePos(): void {
@@ -198,13 +214,29 @@ function positionPanel(): void {
   const availUp = r.top - 72;
   panel.dataset.vert = availDown >= availUp ? 'down' : 'up';
   const avail = Math.max(availDown, availUp);
-  panel.style.maxHeight = `${Math.max(280, Math.min(window.innerHeight * 0.8, 760, avail))}px`;
+  let maxHeight = Math.min(window.innerHeight * 0.8, 760, avail);
+  if (panel.dataset.vert === 'up' && panel.dataset.side === 'right') {
+    // Opening upward on the right, a full-height panel covered
+    // X's search box in the right rail. Cap the height so the
+    // panel's top edge stays below the search area (~76px):
+    // panel bottom sits 56px above the root's bottom edge.
+    maxHeight = Math.min(maxHeight, r.bottom - 56 - 76);
+  }
+  panel.style.maxHeight = `${Math.max(280, maxHeight)}px`;
 }
 
 export function togglePanel(force?: boolean): void {
   if (!panel || !root) return;
   open = force ?? !open;
   panel.hidden = !open;
+  root
+    .querySelector('.omx-badge')
+    ?.setAttribute('aria-expanded', String(open));
+  // The back-to-top button floats over the panel's corner when
+  // the badge has been dragged; hide it while the panel is open
+  // and restore it by scroll position on close.
+  const backTop = root.querySelector<HTMLElement>('.omx-backtop');
+  if (backTop) backTop.hidden = open || window.scrollY < 600;
   if (open) {
     positionPanel();
     void renderBody();
@@ -320,6 +352,7 @@ export function mountOverlay(): void {
   badge.textContent = 'X';
   badge.title = t('badge.open');
   badge.setAttribute('aria-label', t('badge.open'));
+  badge.setAttribute('aria-expanded', 'false');
 
   // Drag to reposition; a plain click toggles the panel.
   let drag: { startX: number; startY: number; left: number; top: number; moved: boolean } | null = null;
@@ -383,7 +416,7 @@ export function mountOverlay(): void {
   backTop.setAttribute('aria-label', t('action.backTop'));
   backTop.hidden = true;
   backTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
-  window.addEventListener('scroll', () => { backTop.hidden = window.scrollY < 600; }, { passive: true });
+  window.addEventListener('scroll', () => { backTop.hidden = open || window.scrollY < 600; }, { passive: true });
 
   document.body.appendChild(root);
   // Inside root for the glass/theme variables (fixed positioning

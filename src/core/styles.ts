@@ -69,8 +69,14 @@ const BASE_CSS = `
   position: fixed;
   z-index: 2147483000;
   right: 12px;
-  bottom: 150px;
+  /* Above X's messages/Grok floating buttons (bottom ~24/92,
+     56px tall): 150px touched the Grok button. Overlay sets
+     the default inline (bottom:150px), so the attribute rule
+     below lifts only the un-dragged default; a dragged badge
+     (inline left/top, no bottom) is untouched. */
+  bottom: 208px;
 }
+#${ROOT_ID}[style*="bottom: 150px"] { bottom: 208px !important; }
 
 /* Toast/menu layer: full-viewport but click-through; only its
    children (the menu) take pointer events. Sits above the popup
@@ -299,8 +305,10 @@ const BASE_CSS = `
   position: fixed;
   right: 12px;
   /* Sit in the same right-edge stack as X's Grok/messages buttons
-     with a clear gap above them instead of overlapping. */
-  bottom: 96px;
+     with a clear gap above them instead of overlapping: Grok
+     occupies bottom 92-148, the badge starts at 208, so 156-196
+     clears both (96-136 sat inside Grok, audit B4). */
+  bottom: 156px;
   width: 40px;
   height: 40px;
   display: grid;
@@ -574,6 +582,16 @@ const BASE_CSS = `
 .omx-quote-box-capped div[dir="auto"],
 .omx-quote-box-capped .text-body {
   overflow-wrap: anywhere !important;
+  /* Narrow shrunk box + native line-clamp truncated quoted
+     text with no show-more; wrap fully instead. Media fills
+     the box width so no blank strip remains beside it. */
+  max-height: none !important;
+  -webkit-line-clamp: unset !important;
+  line-clamp: unset !important;
+}
+.omx-quote-box-capped .omx-media-frame.omx-multi-photo,
+.omx-quote-box-capped .omx-media-shell.omx-multi-photo {
+  margin-inline: auto !important;
 }
 /* Popup media caps (live 2026-12-15): clone frames are sized for
    the widened timeline column; at 66.7vw they upscale past natural
@@ -602,6 +620,37 @@ const BASE_CSS = `
      box — padding adds beyond it (294x1198 frame, 366px images,
      phaseAW). Neutralise it; aspect-ratio above is the height. */
   padding-bottom: 0 !important;
+}
+/* Quote-card media in the clone keeps its native thumbnail box:
+   the popup cap above (680px/52vh) ballooned it when layout
+   tuning was off, because the quote/thumb protection rules live
+   in the layout stylesheet, which is not injected then (audit
+   B3). Same rules as the layout ones, popup-scoped in BASE so
+   they hold either way; specificity beats the cap/spacer rules. */
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-quote-frame:not(.omx-multi-photo),
+.omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame.omx-quote-frame:not(.omx-multi-photo):has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+  width: 100% !important;
+  max-width: 100% !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  aspect-ratio: auto !important;
+  padding-bottom: 0 !important;
+  margin-inline: 0 !important;
+}
+.omx-tweet-popup .omx-tp-body .omx-media-frame:not(.omx-multi-photo)[style*="--omx-thumb-w"],
+.omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame:not(.omx-multi-photo)[style*="--omx-thumb-w"]:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
+  width: var(--omx-thumb-w) !important;
+  max-width: var(--omx-thumb-w) !important;
+  height: auto !important;
+  max-height: var(--omx-thumb-w) !important;
+  aspect-ratio: 1 / 1 !important;
+  flex: none !important;
+}
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-quote-frame img[src*="pbs.twimg.com/media/"],
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-quote-frame img[src*="pbs.twimg.com/card_img/"],
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-quote-frame .omx-video-poster,
+.omx-tweet-popup .omx-tp-body .omx-media-frame.omx-quote-frame video {
+  object-fit: cover !important;
 }
 /* Inner chain fills the synced frame (a native aspect shell
    shorter than the frame would leave the video/controls in a
@@ -1077,9 +1126,9 @@ const BASE_CSS = `
 .omx-toast {
   position: fixed;
   right: 18px;
-  /* Above the back-to-top button (bottom:150px) and X's chat
-     button, which the old bottom:74px overlapped. */
-  bottom: 214px;
+  /* Above the badge (bottom:208px + 44px) and X's floating
+     buttons, which the old bottom:74px overlapped. */
+  bottom: 264px;
   max-width: min(420px, calc(100vw - 36px));
   background: var(--omx-glass-bg);
   -webkit-backdrop-filter: var(--omx-glass-blur);
@@ -1373,7 +1422,9 @@ export function detectXTheme(): { theme: 'dark' | 'light'; cssBackground: string
       const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
       return {
         theme: luminance < 0.4 ? 'dark' : 'light',
-        cssBackground: `rgba(${r}, ${g}, ${b}, .88)`,
+        /* Opaque: .88 let scrolled-under counts ghost through
+         the sticky bar (detail/article topbar). */
+        cssBackground: `rgb(${r}, ${g}, ${b})`,
       };
     }
   } catch {
@@ -1496,7 +1547,10 @@ export function applyLayout(layout: LayoutSettings): void {
     // slack (tracks sum to center+right < 100). Mirror flex:
     // align=left pins main left / aside right with slack between
     // (space-between), align=center centres the pair.
-    gridInnerColumns = `minmax(0, ${pct(layout.centerPct)}) minmax(min(320px, 42vw), ${pct(layout.rightPct)})`;
+    // Centre capped so centre + the right track's 320px floor
+    // never exceeds the container: rightPct in px below the
+    // floor otherwise pushed the aside out (audit B5).
+    gridInnerColumns = `minmax(0, min(${pct(layout.centerPct)}, max(0px, calc(100% - max(min(320px, 42vw), ${pct(layout.rightPct)}))))) minmax(min(320px, 42vw), ${pct(layout.rightPct)})`;
     gridInnerJustify =
       layout.align === 'center'
         ? 'justify-content: center !important;'
@@ -1519,7 +1573,8 @@ export function applyLayout(layout: LayoutSettings): void {
     const denom = Math.max(innerWidth, layout.centerPct + layout.rightPct);
     const rightShare = denom > 0 ? (layout.rightPct / denom) * 100 : 0;
     const centerShare = denom > 0 ? (layout.centerPct / denom) * 100 : 100;
-    gridInnerColumns = `minmax(0, ${pct(centerShare)}) minmax(min(320px, 42vw), ${pct(rightShare)})`;
+    // Same 320px-floor cap as the hideLeft branch (audit B5).
+    gridInnerColumns = `minmax(0, min(${pct(centerShare)}, max(0px, calc(100% - max(min(320px, 42vw), ${pct(rightShare)}))))) minmax(min(320px, 42vw), ${pct(rightShare)})`;
     if (layout.centerPct + layout.rightPct < innerWidth - 0.001) {
       gridInnerJustify =
         layout.align === 'center'
@@ -2172,7 +2227,10 @@ export function applyLayout(layout: LayoutSettings): void {
     .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
       width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
       max-width: min(var(--omx-frame-fit-w, 100%), 100%) !important;
-      margin-inline: auto !important;
+      /* Left-aligned like the plain fit rule above; auto here
+         centred nested fit carousels in default mode, leaving
+         the left blank (audit B6). Popup re-centres below. */
+      margin-inline: 0 auto !important;
     }
     /* Top-level fit spacer frame in full-media mode: the
        full-media spacer/frame width rules outrank the plain
@@ -2199,6 +2257,9 @@ export function applyLayout(layout: LayoutSettings): void {
     html[data-omx-full-media="1"] .omx-media-frame :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
       margin-inline: 0 auto !important;
     }
+    /* Popup clone fit frames centre in every mode (the html-
+       prefixed twin outranks the full-media nested rule above). */
+    .omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]),
     html[data-omx-full-media="1"] .omx-tweet-popup .omx-tp-body :is(div, a).omx-media-frame.omx-multi-photo.omx-fit-frame:has(> div[style*="padding-bottom"]):has([data-testid="tweetPhoto"]) {
       margin-inline: auto !important;
     }
@@ -2375,6 +2436,18 @@ export function applyLayout(layout: LayoutSettings): void {
       scroll-padding-inline: 64px !important;
       cursor: grab;
     }
+    /* Carousel slides: in the widened column a %-width slide
+       grew past the height cap, so cover cropped top/bottom
+       heavily; and snap-center landed slides off-centre with
+       blank both sides. Cap slide width (aspect then keeps
+       height under the cap) and snap to start like native
+       paging; end padding above keeps the last slide
+       reachable. Dots/count/arrows visibility is in x-tweaks. */
+    .omx-media-frame.omx-multi-photo div[class*="overflow-x-auto"] > *,
+    .omx-media-shell.omx-multi-photo div[class*="overflow-x-auto"] > * {
+      max-width: min(88%, 640px) !important;
+      scroll-snap-align: start !important;
+    }
     .omx-media-frame.omx-multi-photo img, .omx-media-shell.omx-multi-photo img {
       -webkit-user-drag: none;
       user-select: none;
@@ -2408,13 +2481,27 @@ export function applyLayout(layout: LayoutSettings): void {
       white-space: pre-wrap !important;
     }
     /* Detail focal long post: never clamp its text (Windows
-       detail showed truncation with no show-more). */
-    html[data-omx-route="detail"] main .text-body,
-    html[data-omx-route="detail"] main [data-testid="tweetText"] {
+       detail showed truncation with no show-more). Focal only:
+       unclamping every reply made long replies expand with no
+       collapse. First list item / first article is the focal
+       post in both shells. */
+    html[data-omx-route="detail"] main section li:first-child .text-body,
+    html[data-omx-route="detail"] main section li:first-child [data-testid="tweetText"],
+    html[data-omx-route="detail"] main [role="article"]:first-of-type .text-body,
+    html[data-omx-route="detail"] main [role="article"]:first-of-type [data-testid="tweetText"] {
       max-height: none !important;
       overflow: visible !important;
       -webkit-line-clamp: unset !important;
       line-clamp: unset !important;
+    }
+    /* Viewport jump: browser scroll-anchoring fought X's
+       virtual list when media frames resized on classify,
+       shifting the viewport; stable gutter stops width jumps
+       when the scrollbar appears. */
+    html { scrollbar-gutter: stable; }
+    main li:has(> [role="article"]),
+    [data-testid="cellInnerDiv"] {
+      overflow-anchor: none !important;
     }
   `;
   const style = document.createElement('style');
@@ -2595,8 +2682,12 @@ export function applyAppearance(a: AppearanceSettings): void {
     [data-testid="Tweet-User-Avatar"] img,
     [data-testid="UserAvatar-Container"] img,
     :is([role="article"], article[data-testid="tweet"]) img[src*="pbs.twimg.com/profile_images/"] { border-radius: ${a.avatar === 'rounded' ? '12px' : '50%'} !important; }
-    [data-testid="primaryColumn"] a[href]:not([role="link"]):not(:has(time)),
-    main a[href]:not([role="link"]):not(:has(time)) { color: var(--omx-ui-accent); }
+    /* Accent links only: tabs (unselected went accent-blue),
+       profile join/count links (following/followers went blue)
+       and header/nav links keep native colour. */
+    [data-testid="primaryColumn"] a[href]:not([role="link"]):not([role="tab"]):not(:has(time)):not([href$="/following"]):not([href$="/followers"]):not([href$="/verified_followers"]),
+    main a[href]:not([role="link"]):not([role="tab"]):not(:has(time)):not([href$="/following"]):not([href$="/followers"]):not([href$="/verified_followers"]) { color: var(--omx-ui-accent); }
+    main header a[href], main nav a[href] { color: inherit !important; }
     [data-testid="primaryColumn"] [role="tab"][aria-selected="true"],
     main [role="tab"][aria-selected="true"] { color: var(--omx-ui-accent) !important; }
   `;

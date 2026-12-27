@@ -80,12 +80,29 @@ function markLayoutRoot(): void {
   tagOnly(node, ROOT_ATTR);
 }
 
+const RESERVED_SEGMENTS = new Set([
+  'home', 'explore', 'notifications', 'messages', 'search', 'settings',
+  'i', 'compose', 'login', 'logout', 'signup', 'tos', 'privacy', 'about',
+  'premium', 'verified', 'jobs', 'communities', 'grok', 'bookmarks',
+]);
+
 export function publishRoute(): void {
   try {
     const path = location.pathname || '';
+    const seg = path.split('/').filter(Boolean);
+    // Route tag drives route-guarded CSS fixes (x-tweaks/styles):
+    // each value must stay narrow so a fix for one surface (lists
+    // cover, notifications thumbs, article cover…) cannot leak
+    // into the timeline. Profile = single non-reserved segment,
+    // optionally followed by a profile tab (media/likes/…).
     const route = path.startsWith('/search') ? 'search'
       : /\/status\/\d+/.test(path) ? 'detail'
       : path.startsWith('/i/history') || path.startsWith('/i/bookmarks') ? 'history'
+      : path.startsWith('/explore') ? 'explore'
+      : path.startsWith('/notifications') ? 'notifications'
+      : path.startsWith('/i/lists') || seg[1] === 'lists' ? 'lists'
+      : path.startsWith('/i/article') || seg[1] === 'article' || seg[1] === 'articles' ? 'article'
+      : seg.length >= 1 && seg.length <= 2 && !RESERVED_SEGMENTS.has(seg[0].toLowerCase()) ? 'profile'
       : 'other';
     if (document.documentElement.dataset.omxRoute !== route) {
       document.documentElement.dataset.omxRoute = route;

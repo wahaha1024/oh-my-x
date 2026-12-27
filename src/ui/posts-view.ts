@@ -2,7 +2,7 @@ import { getSettings } from '../core/config';
 import { t } from '../core/i18n';
 import { getHiddenStats } from '../features/filter';
 import { clearPosts, deletePost, exportAll, getAllPosts, getPost, importAll, putPost } from '../core/store';
-import { escapeHtml, formatRelativeTime } from '../core/utils';
+import { escapeHtml, formatDateTime, formatRelativeTime } from '../core/utils';
 import type { PostRecord } from '../core/types';
 import { toast } from './overlay';
 
@@ -82,25 +82,84 @@ function itemElement(post: PostRecord, refresh: () => void): HTMLElement {
   // Identity for focus restoration across the list rerender that
   // follows favorite/pin/delete (see refresh()).
   item.dataset.postId = post.id;
+  // Records carry no avatar URL (capture never stored one), so
+  // show an initial-letter avatar plus the first media thumbnail
+  // when present instead of a bare text row. Inline styles: the
+  // shared stylesheet has no record-avatar/thumb rules.
+  const displayName = post.author || post.handle || 'unknown';
+  const initial = escapeHtml(
+    Array.from(displayName.replace(/^@/, ''))[0]?.toUpperCase() || '?',
+  );
+  const thumb = post.media?.find((m) => m.thumb || m.url);
+  const thumbUrl = thumb?.thumb || thumb?.url || '';
+  const safeThumb = /^https:\/\//.test(thumbUrl) ? thumbUrl : '';
+  // One consistent stroke-icon set with visible title + aria-label
+  // on every button (the old ★▲⏱✎↗🗑 glyph mix rendered emoji
+  // beside monochrome symbols, with labels only on hover).
+  const icon = (paths: string, filled = false): string =>
+    `<svg viewBox="0 0 24 24" width="15" height="15" fill="${filled ? 'currentColor' : 'none'}" ` +
+    `stroke="currentColor" stroke-width="1.8" stroke-linecap="round" ` +
+    `stroke-linejoin="round" aria-hidden="true" style="display:block">${paths}</svg>`;
+  const icons = {
+    favorite: icon(
+      '<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/>',
+      post.favorite,
+    ),
+    pin: icon(
+      '<path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/>',
+      post.pinned,
+    ),
+    readLater: icon(
+      '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+      !!post.readLater,
+    ),
+    note: icon('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+    open: icon('<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M19 13.5V20H4V5h6.5"/>'),
+    delete: icon(
+      '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/>',
+    ),
+  };
+  const actBtn = (
+    act: string,
+    label: string,
+    svg: string,
+    active?: boolean,
+  ): string =>
+    `<button class="omx-icon-btn" data-act="${act}"` +
+    `${active === undefined ? '' : ` data-active="${active}"`} ` +
+    `title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${svg}</button>`;
+  // Relative time is last-viewed (capturedAt, the sort key); the
+  // tooltip disambiguates it from the post's own age, which the
+  // bare "15 天前" left indistinguishable.
+  const timeTitle =
+    post.createdAt > 0
+      ? `发帖 ${formatDateTime(post.createdAt)} · 最近浏览 ${formatDateTime(post.capturedAt)}`
+      : `最近浏览 ${formatDateTime(post.capturedAt)}`;
   item.innerHTML = `
     <div class="omx-item-main">
       <div class="omx-item-head">
-        <span class="omx-author">${escapeHtml(post.author || post.handle || 'unknown')}</span>
-        <span class="omx-handle">@${escapeHtml(post.handle)}</span>
-        <span class="omx-time">${formatRelativeTime(post.capturedAt)}</span>
+        <span aria-hidden="true" style="flex:none;width:22px;height:22px;border-radius:50%;display:inline-grid;place-items:center;background:var(--omx-surface-2);color:var(--omx-muted);font-size:11px;font-weight:700">${initial}</span>
+        <span class="omx-author">${escapeHtml(displayName)}</span>
+        ${post.handle && post.handle !== displayName ? `<span class="omx-handle">@${escapeHtml(post.handle)}</span>` : ''}
+        <span class="omx-time" title="${escapeHtml(timeTitle)}">${formatRelativeTime(post.capturedAt)}</span>
       </div>
-      <p class="omx-text">${highlightText(post.text.trim() || (post.media?.length ? `[${post.media[0].kind === 'image' ? '图片' : post.media[0].kind === 'video' ? '视频' : '媒体'}]` : '[无正文]'))}</p>
+      <p class="omx-text">${highlightText(post.text.trim() || (post.media?.length ? `[${post.media[0].kind === 'image' ? '图片' : post.media[0].kind === 'video' ? '视频' : '媒体'}]` : '（引用 / 投票 / 链接帖，无正文，点击打开原帖查看）'))}</p>
+      ${safeThumb ? `<img src="${escapeHtml(safeThumb)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="display:block;max-width:180px;max-height:120px;border-radius:10px;margin-top:6px;object-fit:cover">` : ''}
       ${post.note ? `<div class="omx-note">${escapeHtml(post.note)}</div>` : ''}
     </div>
     <div class="omx-item-actions">
-      <button class="omx-icon-btn" data-act="favorite" data-active="${post.favorite}" title="${t(post.favorite ? 'posts.unfavorite' : 'posts.favorite')}">${post.favorite ? '★' : '☆'}</button>
-      <button class="omx-icon-btn" data-act="pin" data-active="${post.pinned}" title="${t(post.pinned ? 'posts.unpin' : 'posts.pin')}">${post.pinned ? '▲' : '△'}</button>
-      <button class="omx-icon-btn" data-act="readLater" data-active="${!!post.readLater}" title="${t('posts.filter.readLater')}">⏱</button>
-      <button class="omx-icon-btn" data-act="note" title="${t('posts.note')}">✎</button>
-      <button class="omx-icon-btn" data-act="open" title="${t('posts.open')}">↗</button>
-      <button class="omx-icon-btn" data-act="delete" title="${t('posts.delete')}" aria-label="${t('posts.delete')}">🗑</button>
+      ${actBtn('favorite', t(post.favorite ? 'posts.unfavorite' : 'posts.favorite'), icons.favorite, post.favorite)}
+      ${actBtn('pin', t(post.pinned ? 'posts.unpin' : 'posts.pin'), icons.pin, post.pinned)}
+      ${actBtn('readLater', t('posts.filter.readLater'), icons.readLater, !!post.readLater)}
+      ${actBtn('note', t('posts.note'), icons.note)}
+      ${actBtn('open', t('posts.open'), icons.open)}
+      ${actBtn('delete', t('posts.delete'), icons.delete)}
     </div>
   `;
+  // A dead thumbnail URL must not leave a broken-image box.
+  item.querySelector('img')?.addEventListener('error', (event) => {
+    (event.target as HTMLElement).remove();
+  });
   item.querySelectorAll<HTMLButtonElement>('.omx-icon-btn').forEach((btn) => {
     if (!btn.getAttribute('aria-label') && btn.title) btn.setAttribute('aria-label', btn.title);
     btn.addEventListener('click', async (event) => {
@@ -196,9 +255,9 @@ export async function renderPostsView(): Promise<HTMLElement> {
   sortRow.className = 'omx-toolbar';
   const sortSelect = document.createElement('select');
   sortSelect.className = 'omx-select';
-  sortSelect.setAttribute('aria-label', t('posts.sort.captured'));
+  sortSelect.setAttribute('aria-label', t('posts.sort.viewed'));
   sortSelect.innerHTML = `
-    <option value="captured">${t('posts.sort.captured')}</option>
+    <option value="captured">${t('posts.sort.viewed')}</option>
     <option value="author">${t('posts.sort.author')}</option>
   `;
   sortSelect.value = sort;
@@ -454,7 +513,18 @@ export async function renderPostsView(): Promise<HTMLElement> {
     void refresh(true);
   });
 
-  wrap.append(toolbar, chips, sortRow, count, list);
+  // Keep search + filters reachable while scrolling a long list:
+  // they used to scroll away with the records, so refining a
+  // search meant scrolling back to the top of the panel (and the
+  // list visually covered where the search had been). Sticky
+  // within the panel body; glass background so rows do not show
+  // through. Inline styles: no shared rule for this container.
+  const stickyHead = document.createElement('div');
+  stickyHead.style.cssText =
+    'position:sticky;top:-10px;z-index:2;background:var(--omx-glass-bg);' +
+    'padding-top:10px;margin-top:-10px';
+  stickyHead.append(toolbar, chips);
+  wrap.append(stickyHead, sortRow, count, list);
   await refresh();
   return wrap;
 }

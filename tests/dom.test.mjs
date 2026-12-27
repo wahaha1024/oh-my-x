@@ -1454,7 +1454,7 @@ test('focus mode, quote dim, sticky bar and banner CSS present', async () => {
   assert.equal(doc.getElementById('omx-root').style.bottom, '150px');
   assert.equal(doc.getElementById('omx-root').style.top, 'auto');
   const baseCss = [...doc.querySelectorAll('style')].map((el) => el.textContent).join('\n');
-  assert.match(baseCss, /\.omx-toast \{[^}]*bottom: 214px/);
+  assert.match(baseCss, /\.omx-toast \{[^}]*bottom: 264px/);
 });
 
 test('about tab has check-update button that reports newer version', async () => {

@@ -186,9 +186,10 @@ interface NativeStyleEntry {
   sig: string;
   aspect?: number | null;
   overflowHidden?: boolean;
-  // isMediaShell's computed aspect/position, read WITHOUT stripping
-  // our ratio class (unlike `aspect` above), so its validity key
-  // includes that class; slideIsRelativeSized's flex signals.
+  // isMediaShell's computed aspect/position, read with our own
+  // aspect tags stripped (see withOwnAspectTagsStripped), so the
+  // native sig alone is its validity key; slideIsRelativeSized's
+  // flex signals.
   shellSig?: string;
   shellAspect?: boolean;
   position?: string;
@@ -464,17 +465,35 @@ function spacerRatioOf(el: HTMLElement): number | null {
  *  reading it back would self-lock a stale ratio when React
  *  recycles the node for different media. The class is restored
  *  immediately; the frame loop re-toggles it from the verdict. */
+const OWN_ASPECT_CLASSES = [RATIO_CLASS, FIT_CLASS, QUOTE_CLASS];
+
+/** Read computed style with every own tag that sets aspect-ratio
+ *  stripped: ratio (var ratio), fit/quote (auto) and the thumb-w
+ *  var (1/1). Stripping only the ratio class read back our own
+ *  auto/1:1 on resize reclassification and cached it as native
+ *  (audit B7). Tags are restored immediately. */
+function withOwnAspectTagsStripped<T>(el: HTMLElement, read: () => T): T {
+  const stripped = OWN_ASPECT_CLASSES.filter((c) => el.classList.contains(c));
+  for (const c of stripped) el.classList.remove(c);
+  const thumbW = el.style.getPropertyValue(THUMB_W_VAR);
+  if (thumbW) el.style.removeProperty(THUMB_W_VAR);
+  try {
+    return read();
+  } finally {
+    for (const c of stripped) el.classList.add(c);
+    if (thumbW) el.style.setProperty(THUMB_W_VAR, thumbW);
+  }
+}
+
 function computedAspectOf(el: HTMLElement): number | null {
   const entry = nativeCacheEntry(el);
   if (entry.aspect !== undefined) return entry.aspect;
-  const hadRatioClass = el.classList.contains(RATIO_CLASS);
-  if (hadRatioClass) el.classList.remove(RATIO_CLASS);
   try {
-    entry.aspect = parseAspectRatioValue(getComputedStyle(el).aspectRatio || '');
+    entry.aspect = withOwnAspectTagsStripped(el, () =>
+      parseAspectRatioValue(getComputedStyle(el).aspectRatio || ''),
+    );
   } catch {
     entry.aspect = null;
-  } finally {
-    if (hadRatioClass) el.classList.add(RATIO_CLASS);
   }
   return entry.aspect;
 }
@@ -989,19 +1008,24 @@ function isMediaShellUncached(el: HTMLElement, multiMediaPost = false): boolean 
   const cls = el.classList;
   const hasAspectClass = [...cls].some((c) => c.startsWith('aspect-'));
   // Cached native read: this ran getComputedStyle on every chain
-  // ancestor of every classify pass. The verdict depends on the
-  // element's non-omx class/style (native sig) plus whether our
-  // ratio class is present (its CSS sets aspect-ratio).
+  // ancestor of every classify pass. Own aspect tags are stripped
+  // for the read, so the verdict depends only on the element's
+  // non-omx class/style (native sig) — keying on the ratio class
+  // alone let fit/quote/thumb-w aspect pollute the cache (B7).
   const entry = nativeCacheEntry(el);
-  const shellSig = `${entry.sig}|${cls.contains(RATIO_CLASS) ? 'r' : ''}`;
-  if (entry.shellSig !== shellSig) {
-    entry.shellSig = shellSig;
+  if (entry.shellSig !== entry.sig) {
+    entry.shellSig = entry.sig;
     entry.shellAspect = false;
     entry.position = '';
     try {
-      const cs = getComputedStyle(el);
-      entry.shellAspect = !!cs.aspectRatio && cs.aspectRatio !== 'auto';
-      entry.position = cs.position || '';
+      // Extract inside the strip: getComputedStyle is live, so
+      // reading it after the tags are restored re-pollutes.
+      const native = withOwnAspectTagsStripped(el, () => {
+        const cs = getComputedStyle(el);
+        return { aspect: cs.aspectRatio || '', position: cs.position || '' };
+      });
+      entry.shellAspect = !!native.aspect && native.aspect !== 'auto';
+      entry.position = native.position;
     } catch {
       /* class signals only */
     }
@@ -1618,12 +1642,15 @@ function quoteBoxFloor(card: HTMLElement): number {
   for (const el of card.querySelectorAll(POST_TEXT_SELECTOR)) {
     textLen += (el.textContent || '').trim().length;
   }
+  // Floors raised (0.9.54 audit): 280/320 squeezed the author
+  // row into ellipsis and truncated quoted text in the narrow
+  // box; readable measure wins over hugging portrait media.
   const byText =
-    textLen <= 40 ? 280 : textLen <= 140 ? 400 : textLen <= 280 ? 480 : 560;
+    textLen <= 40 ? 340 : textLen <= 140 ? 440 : textLen <= 280 ? 520 : 600;
   const hasAuthor = !!card.querySelector(
     '[data-testid="User-Name"], img[src*="profile_images/"]',
   );
-  return Math.max(byText, hasAuthor ? 320 : 280);
+  return Math.max(byText, hasAuthor ? 380 : 340);
 }
 
 /** Processed-article signature (scroll jank): the layout observer

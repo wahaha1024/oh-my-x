@@ -506,11 +506,11 @@ test('layout variant geometry: grid variants fill, focus centres, narrow no over
   };
 
   const normal = await runCase(base, 1600);
-  assert.equal(normal.left.w, 256);
+  assert.ok(Math.abs(normal.left.w - 256) <= 2, `left ~256 (scrollbar gutter), got ${normal.left.w}`);
   // Right column min-width 320 (16% of 1600 = 256 truncated
   // follow buttons); centre absorbs the difference.
   assert.equal(normal.aside.w, 320);
-  assert.equal(normal.main.w, 1024);
+  assert.ok(Math.abs(normal.main.w - 1024) <= 16, `main ~1024 (scrollbar gutter), got ${normal.main.w}`);
   assert.equal(normal.aside.right, 1600);
 
   const hideLeft = await runCase({ ...base, hideLeft: true }, 1600);
@@ -1125,7 +1125,7 @@ test('video geometry: aspect-synced frames, no letterbox, wide column short view
       `${name} quoteMulti blanks L${qm.blankLeft}/R${qm.blankRight} are padding only`);
     assert.ok(qm.textW <= qm.cardW - 24 && qm.textOverflow <= 1,
       `${name} quoteMulti text wraps in box (w ${qm.textW}, overflow ${qm.textOverflow})`);
-    // Long quoted text: box floors at 560 inner instead of
+    // Long quoted text: box floors at 600 inner instead of
     // squeezing into the 3/4 frame (~320), still far below the
     // 1700 column.
     const ql = r.cases.quoteMultiLongBox;
@@ -1133,8 +1133,8 @@ test('video geometry: aspect-synced frames, no letterbox, wide column short view
     assert.equal(ql.tagged, true, `${name} quoteMultiLong card shrink-tagged`);
     assert.ok(Math.abs(ql.frameW - cap * 3 / 4) <= 3,
       `${name} quoteMultiLong frame ~${Math.round(cap * 3 / 4)}, got ${ql.frameW}`);
-    assert.ok(ql.cardW >= 560 + 26 - 3 && ql.cardW <= 560 + 26 + 3,
-      `${name} quoteMultiLong card floored ~586, got ${ql.cardW}`);
+    assert.ok(ql.cardW >= 600 + 26 - 3 && ql.cardW <= 600 + 26 + 3,
+      `${name} quoteMultiLong card floored ~626, got ${ql.cardW}`);
     assert.ok(ql.textW >= 540 && ql.textOverflow <= 1,
       `${name} quoteMultiLong text readable (w ${ql.textW}, overflow ${ql.textOverflow})`);
     // Condensed pure-media quote: thumb beside text, box untouched.

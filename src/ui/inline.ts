@@ -149,6 +149,7 @@ let overflowAnchor: HTMLElement | null = null;
 function closeOverflowMenu(): void {
   overflowMenu?.remove();
   overflowMenu = null;
+  overflowAnchor?.setAttribute('aria-expanded', 'false');
   overflowAnchor = null;
 }
 
@@ -229,6 +230,7 @@ function openOverflowMenu(article: HTMLElement, anchor: HTMLButtonElement): void
   }
   overflowMenu = menu;
   overflowAnchor = anchor;
+  anchor.setAttribute('aria-expanded', 'true');
 }
 
 let overflowListenersInstalled = false;
@@ -293,7 +295,29 @@ function inject(article: HTMLElement): void {
   if (!bar.querySelector('[data-omx-more]')) {
     const moreBtn = makeButton('data-omx-more', 'more', t('action.more'), () => openOverflowMenu(article, moreBtn));
     moreBtn.setAttribute('aria-haspopup', 'menu');
+    moreBtn.setAttribute('aria-expanded', 'false');
     bar.appendChild(moreBtn);
+  }
+  // Canonical order copy -> download -> more, at the end of the
+  // bar (after the native views/bookmark/share cluster, never
+  // interleaved with it). React re-renders strip individual
+  // buttons; re-adding a stripped copy button used to append it
+  // after download/more, so the same post showed a different
+  // button order on timeline vs detail vs nested replies
+  // depending on which button had been stripped. Only touch the
+  // DOM when the order is actually wrong, so the mutation
+  // observer does not loop on our own moves.
+  const desired = [
+    bar.querySelector('[data-omx-copytext]'),
+    bar.querySelector(`[${DOWNLOAD_ATTR}]`),
+    bar.querySelector('[data-omx-more]'),
+  ].filter((el): el is Element => !!el);
+  const current = Array.from(bar.querySelectorAll('.omx-inline-btn'));
+  const inOrder =
+    current.length === desired.length &&
+    current.every((el, i) => el === desired[i]);
+  if (!inOrder) {
+    for (const el of desired) bar.appendChild(el);
   }
 }
 

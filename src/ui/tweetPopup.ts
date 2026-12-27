@@ -1,4 +1,5 @@
 import { getSettings, onSettingsChange } from '../core/config';
+import { detectXTheme } from '../core/styles';
 import { t } from '../core/i18n';
 import { formatRelativeTime, isNativeInteractiveClick } from '../core/utils';
 import { ARTICLE_SELECTOR, POST_TEXT_SELECTOR, carouselArrowsOf, carouselContainerOf, carouselDotAt, carouselDotsOf, handleOf, hasContentTextOutsidePlayer, isPostImage, mediaScopeOf, isVideoTarget, quotedRegionsOf, scrollCarousel, scrollCarouselTo, tweetIdOf } from '../core/dom';
@@ -56,6 +57,15 @@ interface PopupCtx {
   quotedText: string | null;
   quotedEntities: FocalEntity[];
   quotedPermalink: string | null;
+  /** Grok translations from TweetDetail for the popup's own
+   *  toggle when the clone carries no native translation entry;
+   *  showing-state survives re-clones (translate/poll/show-more). */
+  focalTranslatedText: string | null;
+  focalSourceLanguage: string | null;
+  quotedTranslatedText: string | null;
+  quotedSourceLanguage: string | null;
+  focalShowingTranslated: boolean;
+  quotedShowingTranslated: boolean;
   restoreFocus: Element | null;
   /** Bumped per reclone watch so a stale watch stops polling. */
   recloneWatch: number;
@@ -1185,6 +1195,20 @@ function ensureTweetPopup(): void {
       // in its own handler); the capture shield below would
       // stopPropagation before it ever runs.
       if (target.closest('.omx-tp-comment-translate-toggle')) return;
+      // Own … overflow menu button (re-injected into the clone by
+      // inline.ts), other inline buttons, the caret and the own
+      // translation toggle own their click: the carousel-dot
+      // geometry hit-test / card handling below must not claim a
+      // press that lands on them (click-through to paging / quote
+      // navigation instead of opening the menu).
+      if (
+        target.closest(
+          '[data-omx-more], .omx-inline-btn, [data-testid="caret"], ' +
+            '.omx-tp-own-translate',
+        )
+      ) {
+        return;
+      }
       // Drag-select guard: selecting text inside a quoted card,
       // article card or reply row must not navigate on mouseup.
       // Both signals are checked — a live non-collapsed selection
@@ -1384,6 +1408,12 @@ function openTweetPopup(article: Element): void {
     quotedText: null,
     quotedEntities: [],
     quotedPermalink: null,
+    focalTranslatedText: null,
+    focalSourceLanguage: null,
+    quotedTranslatedText: null,
+    quotedSourceLanguage: null,
+    focalShowingTranslated: false,
+    quotedShowingTranslated: false,
     restoreFocus:
       document.activeElement instanceof Element ? document.activeElement : null,
     recloneWatch: 0,
@@ -1402,7 +1432,10 @@ function openTweetPopup(article: Element): void {
   // it. Without backdrop-filter support, fall back to solid.
   try {
     const cs = getComputedStyle(document.body);
-    const m = (cs.backgroundColor || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+    // detectXTheme skips transparent layers (alpha < 0.5): a
+    // transparent body rgba(0,0,0,0) read as black here and gave
+    // a black modal under dark-theme text (audit B2).
+    const m = (detectXTheme()?.cssBackground || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
     if (m && tpModal) {
       const glass =
         typeof CSS !== 'undefined' && CSS.supports && CSS.supports('backdrop-filter', 'blur(10px)');
@@ -1591,9 +1624,13 @@ function attachComments(ctx: PopupCtx, body: HTMLElement): void {
         ctx.quotedText = page.quotedText ?? null;
         ctx.quotedEntities = page.quotedEntities ?? [];
         ctx.quotedPermalink = page.quotedPermalink;
+        ctx.focalTranslatedText = page.focalTranslatedText ?? null;
+        ctx.focalSourceLanguage = page.focalSourceLanguage ?? null;
+        ctx.quotedTranslatedText = page.quotedTranslatedText ?? null;
+        ctx.quotedSourceLanguage = page.quotedSourceLanguage ?? null;
         if (ctx.clone) {
           updatePendingCardUrls(ctx.clone, page.quotedPermalink);
-          applyFocalContent(ctx.clone, page.focalText, page.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities);
+          applyFocalContent(ctx.clone, page.focalText, page.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities, focalContentOpts(ctx));
         }
         clearError();
         cursor = page.nextCursor;
@@ -2707,11 +2744,120 @@ function applyMediaToVideos(
   }
   // Order fallback only on an exact count match: payload order is
   // the order X renders focal media, so remaining items line up
-  // with remaining videos. Any other shape keeps posters.
-  if (unmatched.length > 0 && unmatched.length === remaining.length &&
-      videos.length === videoMedia.length) {
+  // with remaining videos. Any other shape keeps posters — except
+  // a lone unmatched video with a lone remaining item (embedded /
+  // quoted video whose poster key shape differs from the payload
+  // thumb): that pairing is unambiguous within its scope, and
+  // leaving it sourceless rendered a greyed-out disabled player.
+  if (
+    unmatched.length > 0 &&
+    unmatched.length === remaining.length &&
+    (videos.length === videoMedia.length || unmatched.length === 1)
+  ) {
     unmatched.forEach((video, i) => assign(video, remaining[i]));
   }
+}
+
+interface FocalContentOpts {
+  focalTranslatedText?: string | null;
+  focalSourceLanguage?: string | null;
+  quotedTranslatedText?: string | null;
+  quotedSourceLanguage?: string | null;
+  focalShowingTranslated?: boolean;
+  quotedShowingTranslated?: boolean;
+  onFocalToggle?: (showing: boolean) => void;
+  onQuotedToggle?: (showing: boolean) => void;
+}
+
+function focalContentOpts(ctx: PopupCtx): FocalContentOpts {
+  return {
+    focalTranslatedText: ctx.focalTranslatedText,
+    focalSourceLanguage: ctx.focalSourceLanguage,
+    quotedTranslatedText: ctx.quotedTranslatedText,
+    quotedSourceLanguage: ctx.quotedSourceLanguage,
+    focalShowingTranslated: ctx.focalShowingTranslated,
+    quotedShowingTranslated: ctx.quotedShowingTranslated,
+    onFocalToggle: (showing) => {
+      ctx.focalShowingTranslated = showing;
+    },
+    onQuotedToggle: (showing) => {
+      ctx.quotedShowingTranslated = showing;
+    },
+  };
+}
+
+/** Own translation entry for a clone scope with NO native X
+ *  translation chrome (e.g. an English post when auto-translate
+ *  is off: the timeline shows no 显示翻译, so the popup had no
+ *  way to translate at all). Uses TweetDetail's Grok translation;
+ *  toggling restores the exact original nodes (links/emoji), and
+ *  the showing-state is reported back so a re-clone re-renders
+ *  the same language instead of snapping to the original. */
+function installOwnTranslationToggle(
+  textEl: Element,
+  translatedText: string | null | undefined,
+  sourceLanguage: string | null | undefined,
+  showingInitially: boolean,
+  onToggle?: (showing: boolean) => void,
+): void {
+  const translated = (translatedText || '').trim();
+  if (!translated) return;
+  const originalText = (textEl.textContent || '').trim();
+  if (!originalText || translated === originalText) return;
+  const next = textEl.nextElementSibling as HTMLElement | null;
+  if (next?.dataset.omxOwnTranslate) return;
+  const originalNodes = Array.from(textEl.childNodes).map((node) =>
+    node.cloneNode(true),
+  );
+  const chrome = harvestTextChrome(textEl);
+  let showing = showingInitially;
+  const container = document.createElement('div');
+  container.className = 'omx-tp-own-translate';
+  container.dataset.omxOwnTranslate = '1';
+  container.style.cssText =
+    'display:flex;gap:8px;align-items:baseline;font-size:13px;opacity:.75;margin-top:2px;';
+  const from = document.createElement('span');
+  const sourceName = languageName(sourceLanguage || undefined);
+  from.textContent = sourceName
+    ? t('settings.popup.translatedFrom', { lang: sourceName })
+    : t('settings.popup.showTranslation') === 'Show translation'
+      ? 'Translated'
+      : '已翻译';
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'omx-tp-own-translate-toggle';
+  toggle.style.cssText =
+    'background:none;border:none;padding:0;color:inherit;font:inherit;cursor:pointer;text-decoration:underline;';
+  const render = (): void => {
+    if (showing) {
+      const frag = document.createDocumentFragment();
+      appendTokenisedText(frag, translated, chrome);
+      textEl.replaceChildren(frag);
+    } else {
+      textEl.replaceChildren(
+        ...originalNodes.map((node) => node.cloneNode(true)),
+      );
+    }
+    from.hidden = !showing;
+    toggle.textContent = showing
+      ? t('settings.popup.showOriginal')
+      : t('settings.popup.showTranslation');
+  };
+  toggle.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    showing = !showing;
+    onToggle?.(showing);
+    render();
+  });
+  // Presses on the toggle must not read as quote-card / body
+  // clicks in document capture handlers.
+  container.addEventListener('pointerdown', (event) =>
+    event.stopPropagation(),
+  );
+  container.append(from, toggle);
+  textEl.after(container);
+  render();
 }
 
 // Full focal text + playable media from TweetDetail. Long posts
@@ -2731,6 +2877,7 @@ function applyFocalContent(
   quotedMedia: FocalMedia[] = [],
   quotedText: string | null = null,
   quotedEntities: FocalEntity[] = [],
+  opts: FocalContentOpts = {},
 ): void {
   const focalChecker = scopeChecker(clone);
   applyMediaToVideos(
@@ -2741,39 +2888,73 @@ function applyFocalContent(
     focalMedia,
   );
   // Quoted-scope videos/text get the quoted post's own media and
-  // full text — never the focal post's.
-  const quoteRoot =
-    Array.from(clone.querySelectorAll(ARTICLE_SELECTOR)).find(
-      (el) => el !== clone,
-    ) || findQuotedCard(clone);
-  if (quoteRoot && quoteRoot !== clone) {
+  // full text — never the focal post's. Every quoted region is
+  // visited (nested article AND its card wrapper can both exist;
+  // the old first-root-only pass left an embedded quote video
+  // sourceless/disabled when the chosen root's scope excluded it).
+  const quoteRoots = [
+    ...Array.from(clone.querySelectorAll(ARTICLE_SELECTOR)),
+    ...quotedRegionsForPopup(clone),
+  ].filter(
+    (el, i, all) => el !== clone && all.indexOf(el) === i,
+  );
+  const handledQuoteVideos = new Set<HTMLVideoElement>();
+  const handledQuoteTexts = new Set<Element>();
+  for (const quoteRoot of quoteRoots) {
     const quoteChecker = scopeChecker(quoteRoot);
     if (quotedMedia.length > 0) {
-      applyMediaToVideos(
-        Array.from(
-          quoteRoot.querySelectorAll<HTMLVideoElement>('video'),
-        ).filter((v) => quoteChecker(v)),
-        null,
-        quotedMedia,
-      );
+      const videos = Array.from(
+        quoteRoot.querySelectorAll<HTMLVideoElement>('video'),
+      ).filter((v) => quoteChecker(v) && !handledQuoteVideos.has(v));
+      videos.forEach((v) => handledQuoteVideos.add(v));
+      if (videos.length > 0) {
+        applyMediaToVideos(videos, null, quotedMedia);
+      }
     }
-    if (quotedText && !translationStateOf(quoteRoot).showingTranslated) {
-      const quoteTextEl = Array.from(
-        quoteRoot.querySelectorAll(POST_TEXT_SELECTOR),
-      ).find((el) => quoteChecker(el));
+    const quoteTranslation = translationStateOf(quoteRoot);
+    if (quoteTranslation.showingTranslated) continue;
+    const quoteTextEl = Array.from(
+      quoteRoot.querySelectorAll(POST_TEXT_SELECTOR),
+    ).find((el) => quoteChecker(el) && !handledQuoteTexts.has(el));
+    if (!quoteTextEl) continue;
+    handledQuoteTexts.add(quoteTextEl);
+    if (quotedText) {
       const quoteShowMore = findShowMoreControl(quoteRoot);
       if (
-        quoteTextEl &&
-        (quoteShowMore ||
-          quotedText.trim().length >
-            (quoteTextEl.textContent || '').trim().length)
+        quoteShowMore ||
+        quotedText.trim().length >
+          (quoteTextEl.textContent || '').trim().length
       ) {
         renderRichText(quoteTextEl, quotedText, quotedEntities);
         quoteShowMore?.remove();
       }
     }
+    if (!quoteTranslation.hasChrome) {
+      installOwnTranslationToggle(
+        quoteTextEl,
+        opts.quotedTranslatedText,
+        opts.quotedSourceLanguage,
+        !!opts.quotedShowingTranslated,
+        opts.onQuotedToggle,
+      );
+    }
   }
-  if (!focalText) return;
+  // A video still sourceless after TweetDetail answered will not
+  // gain a source: native controls on it render greyed/disabled
+  // and eat clicks. Drop the controls (poster + click-to-open /
+  // click-to-play handling in prepareCloneMedia remains).
+  clone.querySelectorAll<HTMLVideoElement>('video').forEach((video) => {
+    const hasSource = !!(
+      video.src || video.querySelector('source[src]')
+    );
+    if (hasSource) {
+      delete video.dataset.omxNoSource;
+    } else if (video.dataset.omxMediaKind !== 'animated_gif') {
+      video.controls = false;
+      video.dataset.omxNoSource = '1';
+      video.style.cursor = 'pointer';
+    }
+  });
   const isLocal = scopeChecker(clone);
   const textEl = Array.from(clone.querySelectorAll(POST_TEXT_SELECTOR)).find(
     (el) => isLocal(el),
@@ -2783,12 +2964,30 @@ function applyFocalContent(
   const translation = translationStateOf(clone);
   if (translation.showingTranslated) return;
   // Original rendering with translation chrome (显示翻译): only a
-  // truncated clone (显示更多 present) needs the swap.
-  if (translation.hasChrome && !showMore) return;
+  // truncated clone (显示更多 present) needs the swap. Without
+  // chrome, swap only when the API text is actually longer. The
+  // own-translation toggle below must run even when no swap is
+  // needed (short English post, no native entry) — the old early
+  // returns skipped it entirely.
   const current = (textEl.textContent || '').trim();
-  if (!showMore && focalText.trim().length <= current.length) return;
-  renderRichText(textEl, focalText, focalEntities);
-  showMore?.remove();
+  const shouldSwap =
+    !!focalText &&
+    (!!showMore ||
+      (!translation.hasChrome &&
+        focalText.trim().length > current.length));
+  if (shouldSwap && focalText) {
+    renderRichText(textEl, focalText, focalEntities);
+    showMore?.remove();
+  }
+  if (!translation.hasChrome) {
+    installOwnTranslationToggle(
+      textEl,
+      opts.focalTranslatedText,
+      opts.focalSourceLanguage,
+      !!opts.focalShowingTranslated,
+      opts.onFocalToggle,
+    );
+  }
 }
 
 const SHOW_MORE_HINT_RE =
@@ -2889,6 +3088,13 @@ function markWired(el: HTMLElement): void {
   el.setAttribute('data-omx-wired', '1');
   el.removeAttribute('data-omx-dead');
   el.removeAttribute('aria-disabled');
+  // A wired control must actually receive the press: the clone's
+  // video-overlay click-through rules (styles :has(video) frame
+  // rule / prepareCloneMedia branch pass) can land on a frame
+  // that also wraps header chrome, making the … caret (and other
+  // wired buttons) pointer-events:none — clicks fell through to
+  // the post body / quote card behind them.
+  el.style.setProperty('pointer-events', 'auto', 'important');
   if (el.tabIndex < 0 && (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button')) {
     el.tabIndex = 0;
   }
@@ -3298,7 +3504,7 @@ function reclone(ctx: PopupCtx): void {
   const fresh = cloneArticleIntoPopup(ctx, tpBody, ctx.clone);
   ctx.clone = fresh;
   if (ctx.quotedPermalink) updatePendingCardUrls(fresh, ctx.quotedPermalink);
-  applyFocalContent(fresh, ctx.focalText, ctx.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities);
+  applyFocalContent(fresh, ctx.focalText, ctx.focalVideoUrl, ctx.focalMedia, ctx.focalEntities, ctx.quotedMedia, ctx.quotedText, ctx.quotedEntities, focalContentOpts(ctx));
   restoreClonePlayback(fresh, playback);
   tpBody.scrollTop = scrollTop;
 }
@@ -3876,6 +4082,16 @@ function wireScopeControls(scope: CloneScope, ctx: PopupCtx): void {
   );
   if (caret) {
     markWired(caret);
+    // Own the whole press, not just the click: pointerdown/up
+    // bubbling out read as a body/quote-card press in document
+    // handlers (drag-select guard, inline-menu outside-close)
+    // before the click ever forwarded to X's menu.
+    caret.addEventListener('pointerdown', (event) =>
+      event.stopPropagation(),
+    );
+    caret.addEventListener('pointerup', (event) =>
+      event.stopPropagation(),
+    );
     caret.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -4083,8 +4299,11 @@ function wireCloneControls(clone: Element, ctx: PopupCtx): void {
   const arrowCandidates = carouselArrowsOf(clone);
   for (const { el, dir } of arrowCandidates) {
     if (carouselContainerOf(mediaScopeOf(clone, el))) {
+      // markWired sets pointer-events auto !important; a plain
+      // style.pointerEvents='auto' here stripped the importance
+      // and lost to the video-overlay none !important rule, so
+      // mixed-media carousel arrows were unclickable (audit B1).
       markWired(el);
-      el.style.pointerEvents = 'auto';
     }
     el.addEventListener('click', (event) => {
       if (scrollCarousel(mediaScopeOf(clone, el), dir)) {
@@ -4109,8 +4328,7 @@ function wireCloneControls(clone: Element, ctx: PopupCtx): void {
   }
   for (const { el, index } of dotCandidates) {
     if (carouselContainerOf(mediaScopeOf(clone, el))) {
-      markWired(el);
-      el.style.pointerEvents = 'auto';
+      markWired(el); // !important pointer-events; see arrows above
     }
     el.addEventListener('click', (event) => {
       if (scrollCarouselTo(mediaScopeOf(clone, el), index)) {

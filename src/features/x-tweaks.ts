@@ -1,4 +1,5 @@
 import { getSettings, onSettingsChange } from '../core/config';
+import { detectXTheme } from '../core/styles';
 import { throttle } from '../core/utils';
 
 const STYLE_ID = 'omx-tweaks-style';
@@ -155,6 +156,15 @@ const CSS = `
     z-index: 1 !important;
   }
 
+  /* Reply dialog: expanding the original post must not push the
+     composer out of view — pin the textarea row to the dialog bottom. */
+  html[data-omx-enabled="1"] [role="dialog"] div:has(> [data-testid^="tweetTextarea"]) {
+    position: sticky !important;
+    bottom: 0 !important;
+    z-index: 5 !important;
+    background: var(--omx-x-bg, Canvas) !important;
+  }
+
   /* Sticky timeline tab bar: X paints it near-transparent, so post
      text showed through and overlapped the tabs while scrolling
      (both themes, verified live). Solid X-coloured background +
@@ -164,15 +174,29 @@ const CSS = `
      unconditionally, even with the script disabled. */
   html[data-omx-enabled="1"] main [role="tablist"],
   html[data-omx-enabled="1"] main div:has(> [role="tablist"]),
-  html[data-omx-enabled="1"] [data-omx-layout-inner]:has(> aside) main header {
-    background: var(--omx-x-bg, rgba(128, 128, 128, .88)) !important;
-    -webkit-backdrop-filter: blur(12px) saturate(1.2) !important;
-    backdrop-filter: blur(12px) saturate(1.2) !important;
+  html[data-omx-enabled="1"] main header:has([role="tablist"], h1, h2) {
+    /* Opaque (detectXTheme publishes alpha 1): the old .88 let
+       scrolled-under counts/text ghost through the bar, and a
+       stale dark value after a dark->light flip read as a
+       residual black strip. refreshXBg() republishes on theme
+       attribute flips. main header covers the flex shell too,
+       where the detail/profile topbar is inside main (the old
+       grid-only selector left it native translucent). */
+    background: var(--omx-x-bg, rgb(128, 128, 128)) !important;
   }
   html[data-omx-enabled="1"] main div:has(> [role="tablist"]) {
     position: sticky !important;
     top: 0 !important;
     z-index: 20 !important;
+  }
+  /* Sticky only where header is the topbar; on lists/article/
+     profile the header element can wrap cover+info, which
+     must not stick as a block (opaque bg above still applies,
+     native sticky topbar there keeps working). */
+  html[data-omx-enabled="1"]:not([data-omx-route="lists"]):not([data-omx-route="article"]):not([data-omx-route="profile"]) main header:has([role="tablist"], h1, h2) {
+    position: sticky !important;
+    top: 0 !important;
+    z-index: 30 !important;
   }
 
   /* Profile banner: at a 68% centre column the 3:1 banner grows
@@ -186,9 +210,205 @@ const CSS = `
   /* No-banner profile: the placeholder is an aspect-[5/2]
      bg-tertiary box with no img, so the img cap never applied
      and it grew to ~520px at a 68% column (2026-12-27). */
-  html[data-omx-enabled="1"] main div.bg-tertiary.overflow-hidden[class*="aspect-"],
-  html[data-omx-enabled="1"] main div:has(> a[href$="/header_photo"]) {
+  html[data-omx-enabled="1"][data-omx-route="profile"] main div.bg-tertiary.overflow-hidden[class*="aspect-"],
+  html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> a[href$="/header_photo"]) {
     max-height: 220px !important;
+  }
+
+  /* ---- 0.9.54 layout audit fixes (route-guarded where noted) ---- */
+
+  /* Tabs: label + selected underline share one centred box.
+     In the widened column tabs flex-grow, but the label span
+     stayed left while the underline div centred (or vice
+     versa), so the underline sat off the text. Centre both;
+     unselected colour is native (appearance link rule no
+     longer paints tabs accent-blue). */
+  html[data-omx-enabled="1"] main [role="tablist"] [role="tab"] {
+    justify-content: center !important;
+    text-align: center !important;
+  }
+  html[data-omx-enabled="1"] main [role="tablist"] [role="tab"] > div {
+    margin-inline: auto !important;
+    align-items: center !important;
+  }
+  html[data-omx-enabled="1"] main [role="tablist"] [role="tab"][aria-selected="false"] {
+    color: inherit;
+  }
+
+  /* Loading skeletons: pulse placeholders sized for the native
+     600px column stretched across the widened centre (media
+     skeleton became a huge grey slab). Cap height; media-shaped
+     skeletons also cap width like scaled media. */
+  html[data-omx-enabled="1"] main div[class*="animate-pulse"] {
+    max-height: 180px !important;
+    overflow: hidden !important;
+  }
+  html[data-omx-enabled="1"] main div[class*="animate-pulse"][class*="aspect-"] {
+    max-width: min(100%, 640px) !important;
+    max-height: 320px !important;
+  }
+
+  /* Banners/covers outside profile (list cover, community /
+     explore banner): same 220px cap as profile, cover-crop. */
+  html[data-omx-enabled="1"] main img[src*="pbs.twimg.com/profile_banners/"],
+  html[data-omx-enabled="1"][data-omx-route="lists"] main header img:not([src*="profile_images/"]),
+  html[data-omx-enabled="1"][data-omx-route="explore"] main header img:not([src*="profile_images/"]) {
+    max-height: 220px !important;
+    width: 100% !important;
+    object-fit: cover !important;
+    object-position: center !important;
+  }
+  /* Explore promoted/ad card media must not fill the wide
+     column at full height. */
+  html[data-omx-enabled="1"][data-omx-route="explore"] main article img[src*="pbs.twimg.com/card_img/"],
+  html[data-omx-enabled="1"][data-omx-route="explore"] main article img[src*="pbs.twimg.com/media/"] {
+    max-height: 320px !important;
+    object-fit: cover !important;
+  }
+
+  /* Carousel chrome: X reveals arrows/dots/count only on
+     hover (opacity-0 group-hover); keep them visible so the
+     paging affordance and position are always readable.
+     Arrows are matched by their localised aria-labels inside
+     a multi frame; dead arrows stay hidden via
+     .omx-arrow-hidden (display:none wins over opacity). */
+  html[data-omx-enabled="1"] .omx-multi-photo button[aria-label*="Next" i],
+  html[data-omx-enabled="1"] .omx-multi-photo button[aria-label*="Previous" i],
+  html[data-omx-enabled="1"] .omx-multi-photo button[aria-label*="下一"],
+  html[data-omx-enabled="1"] .omx-multi-photo button[aria-label*="上一"],
+  html[data-omx-enabled="1"] .omx-multi-photo button[aria-label*="次へ"],
+  html[data-omx-enabled="1"] .omx-multi-photo button[aria-label*="前へ"],
+  html[data-omx-enabled="1"] .omx-multi-photo [role="tab"],
+  html[data-omx-enabled="1"] .omx-multi-photo [role="radio"] {
+    opacity: 1 !important;
+    visibility: visible !important;
+  }
+
+  /* Video: controls must paint inside the frame (not clipped
+     by the height cap / radius) and fullscreen must escape
+     every timeline cap. */
+  html[data-omx-enabled="1"] .omx-media-frame:has(video):not(.omx-multi-photo) {
+    overflow: visible !important;
+  }
+  html[data-omx-enabled="1"] [data-testid="videoPlayer"] button,
+  html[data-omx-enabled="1"] [data-testid="videoComponent"] button {
+    opacity: 1 !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+  }
+  html[data-omx-enabled="1"] :fullscreen,
+  html[data-omx-enabled="1"] :fullscreen .omx-media-frame,
+  html[data-omx-enabled="1"] :fullscreen .omx-media-shell,
+  html[data-omx-enabled="1"] :fullscreen [data-testid="videoPlayer"],
+  html[data-omx-enabled="1"] :fullscreen [data-testid="videoComponent"] {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    aspect-ratio: auto !important;
+    border-radius: 0 !important;
+  }
+  html[data-omx-enabled="1"] video:fullscreen,
+  html[data-omx-enabled="1"] :fullscreen video {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    object-fit: contain !important;
+    border-radius: 0 !important;
+  }
+
+  /* Sticky search vs tab bar / show-posts pill: the search
+     box keeps its own stacking layer above the tab bar, the
+     search-route tabs sit below the sticky search header
+     instead of under it, and sticky pills (show N posts)
+     offset below the tab bar instead of sliding under it. */
+  html[data-omx-enabled="1"] aside form[role="search"],
+  html[data-omx-enabled="1"] aside div:has(> form[role="search"]) {
+    position: relative !important;
+    z-index: 30 !important;
+    background: var(--omx-x-bg, transparent) !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="search"] main div:has(> [role="tablist"]) {
+    top: 53px !important;
+  }
+  html[data-omx-enabled="1"] main div[class~="sticky"]:not(:has(> [role="tablist"])):not(:has(input)):not(:has(form[role="search"])) {
+    top: 60px !important;
+    z-index: 25 !important;
+  }
+
+  /* History/bookmarks article cover: black slab + tall
+     vertical cover. Cover-fill a bounded banner box on the
+     page background instead of contain-letterboxing on a
+     black frame. */
+  html[data-omx-enabled="1"][data-omx-route="history"] main .omx-media-frame:has([data-testid="article-cover-image"]),
+  html[data-omx-enabled="1"][data-omx-route="history"] main .omx-media-frame:has(img[src*="pbs.twimg.com/card_img/"]) {
+    width: min(100%, 560px) !important;
+    max-height: 280px !important;
+    aspect-ratio: 16 / 9 !important;
+    background: var(--omx-x-bg, transparent) !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="history"] main img[src*="pbs.twimg.com/card_img/"],
+  html[data-omx-enabled="1"][data-omx-route="history"] main [data-testid="article-cover-image"] img {
+    width: 100% !important;
+    height: 100% !important;
+    max-height: 280px !important;
+    object-fit: cover !important;
+  }
+
+  /* Profile: banner height pinned (not just capped) so the
+     avatar overlap geometry stays native; join-date / counts
+     keep native colour (link rule exclusion in styles.ts). */
+  html[data-omx-enabled="1"][data-omx-route="profile"] main img[src*="pbs.twimg.com/profile_banners/"],
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/header_photo"] img {
+    height: 200px !important;
+    max-height: 200px !important;
+  }
+
+  /* Articles: long-form body was half the widened column
+     (native max-w cap) while its cover filled the column.
+     Body gets a readable measure centred; cover is a banner. */
+  html[data-omx-enabled="1"][data-omx-route="article"] main div[class*="max-w-"]:has(> p, > h1, > h2) {
+    max-width: min(860px, 100%) !important;
+    margin-inline: auto !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="article"] main img[src*="pbs.twimg.com/card_img/"],
+  html[data-omx-enabled="1"][data-omx-route="article"] main [data-testid="article-cover-image"] img {
+    width: 100% !important;
+    max-height: 360px !important;
+    object-fit: cover !important;
+  }
+
+  /* Lists: header/cover flush with the column (no extra
+     indent from the widened wrappers); current nav item
+     keeps its native highlight weight. */
+  html[data-omx-enabled="1"][data-omx-route="lists"] main header,
+  html[data-omx-enabled="1"][data-omx-route="lists"] main section {
+    margin-inline: 0 !important;
+  }
+  html[data-omx-enabled="1"] nav.omx-main-nav a[aria-current="page"] span {
+    font-weight: 700 !important;
+  }
+
+  /* Notifications: media thumb pinned to a fixed square at
+     the row end (wide column left a huge gap before it);
+     avatars never collapse to a blank flex item. */
+  html[data-omx-enabled="1"][data-omx-route="notifications"] main div[role="button"] img[src*="pbs.twimg.com/media/"],
+  html[data-omx-enabled="1"][data-omx-route="notifications"] main div[role="button"] img[src*="pbs.twimg.com/card_img/"] {
+    width: 72px !important;
+    height: 72px !important;
+    max-width: 72px !important;
+    max-height: 72px !important;
+    object-fit: cover !important;
+    flex: none !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="notifications"] main img[src*="pbs.twimg.com/profile_images/"] {
+    flex: none !important;
+    min-width: 20px !important;
+    min-height: 20px !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    object-fit: cover !important;
   }
 
   /* 页面主题 */
@@ -346,9 +566,43 @@ function tweaksNeedObserver(): boolean {
   );
 }
 
+/**
+ * Republish X's background for the sticky bars. Overlay's
+ * setTheme watches the shell elements that existed at startup;
+ * after SPA navigation replaces main/header, a dark->light
+ * flip mutated only the new nodes and --omx-x-bg stayed black
+ * (residual black topbar). Watch html/body attributes here
+ * (cheap, no subtree) plus the OS scheme, and re-detect from
+ * the live main/aside/body backgrounds.
+ */
+function refreshXBg(): void {
+  try {
+    const x = detectXTheme();
+    if (!x) return;
+    const root = document.documentElement;
+    if (root.dataset.omxXTheme !== x.theme) root.dataset.omxXTheme = x.theme;
+    if (root.style.getPropertyValue('--omx-x-bg').trim() !== x.cssBackground) {
+      root.style.setProperty('--omx-x-bg', x.cssBackground);
+    }
+  } catch { /* theme republish is best-effort */ }
+}
+
 export function startXTweaks(): void {
   installCss();
   apply();
+  refreshXBg();
+  const queueXBg = throttle(refreshXBg, 150);
+  const themeObserver = new MutationObserver(queueXBg);
+  themeObserver.observe(document.documentElement, {
+    attributes: true, attributeFilter: ['style', 'class'],
+  });
+  if (document.body) {
+    themeObserver.observe(document.body, {
+      attributes: true, attributeFilter: ['style', 'class'],
+    });
+  }
+  window.matchMedia?.('(prefers-color-scheme: dark)')
+    .addEventListener?.('change', queueXBg);
 
   const tick = throttle(() => {
     const s = getSettings();

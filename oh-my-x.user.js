@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.55
+// @version      0.9.56
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -1061,7 +1061,7 @@ ${handle}`.toLowerCase();
 #${ROOT_ID} {
   position: fixed;
   z-index: 2147483000;
-  right: 12px;
+  right: calc(var(--omx-right-width, 0px) + 12px);
   /* Above X's messages/Grok floating buttons (bottom ~24/92,
      56px tall): 150px touched the Grok button. Overlay sets
      the default inline (bottom:150px), so the attribute rule
@@ -4794,8 +4794,13 @@ ${handle}`.toLowerCase();
     }
     if (best && bestScore >= 4) return best;
     return groups.find(
-      (g) => !isPlayerGroup(g) && g.querySelectorAll("button").length >= 3
-    ) || best || // A lone own group is the bar even before X paints its buttons
+      (g) => !isPlayerGroup(g) && g.querySelectorAll('button, [role="button"]').length >= 3
+    ) || best || // Video posts carry player + engagement groups; when the
+    // compact bar has no engagement evidence and <3 controls,
+    // the last non-player, non-radio group is the bar.
+    [...groups].reverse().find(
+      (g) => !isPlayerGroup(g) && !g.querySelector('[role="radio"]') && g.querySelector('button, [role="button"]') && !g.querySelector("img")
+    ) || // A lone own group is the bar even before X paints its buttons
     // (empty group in compact/new-DOM posts); guessing only matters
     // when several groups compete.
     (groups.length === 1 && !isPlayerGroup(groups[0]) ? groups[0] : null);
@@ -5134,6 +5139,7 @@ ${handle}`.toLowerCase();
     return false;
   }
   function isVideoTarget(target) {
+    if (target.closest(POST_TEXT_SELECTOR)) return false;
     if (target.closest("video")) return true;
     const labelled = target.closest("[aria-label]");
     if (labelled && PLAY_LABEL_RE.test(labelled.getAttribute("aria-label") || "")) return true;
@@ -8904,7 +8910,7 @@ ${handle}`.toLowerCase();
     if (b.left < 0 || b.top < 0) {
       root.style.left = "auto";
       root.style.top = "auto";
-      root.style.right = "12px";
+      root.style.right = "calc(var(--omx-right-width, 0px) + 12px)";
       root.style.bottom = "150px";
     } else {
       const left = Math.min(Math.max(0, b.left), Math.max(0, window.innerWidth - 56));
@@ -9157,7 +9163,10 @@ ${handle}`.toLowerCase();
     window.addEventListener("resize", () => applyBadgePos());
     setTheme();
     renderTabs();
-    onSettingsChange(() => setTheme());
+    onSettingsChange(() => {
+      setTheme();
+      applyBadgePos();
+    });
     let themeTimer = null;
     const queueTheme = () => {
       if (themeTimer) return;
@@ -10970,6 +10979,8 @@ ${handle}`.toLowerCase();
       if (document.documentElement.dataset.omxRoute !== route) {
         document.documentElement.dataset.omxRoute = route;
       }
+      const f = new URLSearchParams(location.search).get("f");
+      document.documentElement.dataset.omxSearchMedia = route === "search" && (f === "media" || f === "image") ? "1" : "0";
     } catch {
     }
   }
@@ -11665,7 +11676,13 @@ ${handle}`.toLowerCase();
      and it grew to ~520px at a 68% column (2026-12-27). */
   html[data-omx-enabled="1"][data-omx-route="profile"] main div.bg-tertiary.overflow-hidden[class*="aspect-"],
   html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> a[href$="/header_photo"]) {
-    max-height: 220px !important;
+    /* aspect-[5/2] + max-height alone back-solved width to
+       220*5/2=550px (half the wide column); pin full width and
+       the same 200px height as a real banner. */
+    width: 100% !important;
+    height: 200px !important;
+    max-height: 200px !important;
+    aspect-ratio: auto !important;
   }
 
   /* ---- 0.9.54 layout audit fixes (route-guarded where noted) ---- */
@@ -11713,8 +11730,11 @@ ${handle}`.toLowerCase();
   }
   /* Explore promoted/ad card media must not fill the wide
      column at full height. */
-  html[data-omx-enabled="1"][data-omx-route="explore"] main article img[src*="pbs.twimg.com/card_img/"],
-  html[data-omx-enabled="1"][data-omx-route="explore"] main article img[src*="pbs.twimg.com/media/"] {
+  html[data-omx-enabled="1"][data-omx-route="explore"] main :is(article, [role="article"]) img[src*="pbs.twimg.com/card_img/"],
+  html[data-omx-enabled="1"][data-omx-route="explore"] main :is(article, [role="article"]) img[src*="pbs.twimg.com/media/"],
+  html[data-omx-enabled="1"][data-omx-route="explore"] main img[src*="pbs.twimg.com/card_img/"] {
+    width: min(100%, 640px) !important;
+    max-width: min(100%, 640px) !important;
     max-height: 320px !important;
     object-fit: cover !important;
   }
@@ -11864,6 +11884,52 @@ ${handle}`.toLowerCase();
     object-fit: cover !important;
   }
 
+  /* Articles list (/compose/articles) has no aside, so the
+     grid widening never applies and main sat at x=576 w=1024
+     with a dead left gap; centre it, drafts fill the column. */
+  html[data-omx-enabled="1"][data-omx-route="article"] main {
+    margin-inline: auto !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="article"] main div[class*="max-w-"] {
+    max-width: min(860px, 100%) !important;
+    margin-inline: auto !important;
+    width: 100% !important;
+  }
+  /* Search media grid: 3 cols across the 1293px column made
+     each tile ~430px and cover-cropped text images. Cap tile
+     height and contain so text stays readable. */
+  html[data-omx-enabled="1"][data-omx-route="search"][data-omx-search-media="1"] main [class*="grid-cols-3"] {
+    grid-template-columns: repeat(auto-fill, minmax(min(200px, 33.333%), 1fr)) !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="search"] main a[href*="/photo/"] img[src*="pbs.twimg.com/media/"] {
+    max-height: 320px !important;
+    object-fit: contain !important;
+    background: var(--omx-x-bg, transparent) !important;
+  }
+  /* Notifications aside skeleton stretched full rail height;
+     cap it (empty mentions/media states are native). */
+  html[data-omx-enabled="1"][data-omx-route="notifications"] aside div[class*="animate-pulse"] {
+    max-height: 180px !important;
+    overflow: hidden !important;
+  }
+  /* Lists cover: native circular crop read as avatar; soften. */
+  html[data-omx-enabled="1"][data-omx-route="lists"] main img[src*="pbs.twimg.com/media/"] {
+    border-radius: 12px !important;
+    object-fit: cover !important;
+  }
+  /* Show-more collapse (injected by startXTweaks). */
+  .omx-text-collapsed {
+    display: -webkit-box !important;
+    -webkit-line-clamp: 6 !important;
+    -webkit-box-orient: vertical !important;
+    overflow: hidden !important;
+  }
+  .omx-collapse-btn {
+    display: inline-block; margin-top: 4px; padding: 2px 0;
+    background: none; border: 0; cursor: pointer;
+    color: rgb(29, 155, 240); font: inherit; font-size: 15px;
+  }
+
   /* 页面主题 */
   html[data-omx-page-theme="paper"] body,
   html[data-omx-page-theme="paper"] [data-testid="primaryColumn"],
@@ -11999,11 +12065,48 @@ ${handle}`.toLowerCase();
       if (root2.style.getPropertyValue("--omx-x-bg").trim() !== x2.cssBackground) {
         root2.style.setProperty("--omx-x-bg", x2.cssBackground);
       }
+      if (getSettings().theme === "auto") {
+        for (const id of ["omx-root", "omx-top"]) {
+          const el = document.getElementById(id);
+          if (el && el.dataset.theme !== x2.theme) el.dataset.theme = x2.theme;
+        }
+      }
     } catch {
     }
   }
+  var SHOW_MORE_LABELS = ["显示更多", "顯示更多", "Show more", "もっと見る", "더 보기"];
+  function installShowMoreCollapse() {
+    document.addEventListener("click", (event) => {
+      try {
+        const target = event.target;
+        const label = (target.getAttribute?.("aria-label") || target.textContent || "").trim();
+        if (!SHOW_MORE_LABELS.includes(label)) return;
+        const article = target.closest('article, [role="article"]');
+        if (!article || article.closest("#omx-root, .omx-tweet-popup")) return;
+        setTimeout(() => {
+          const text = article.querySelector(
+            '[data-testid="tweetText"], div[dir="auto"].text-body.font-normal, div[dir="auto"].text-body'
+          );
+          if (!text || text.parentElement?.querySelector(":scope > .omx-collapse-btn")) return;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "omx-collapse-btn";
+          btn.textContent = "收起";
+          btn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const collapsed = text.classList.toggle("omx-text-collapsed");
+            btn.textContent = collapsed ? "展开" : "收起";
+          });
+          text.after(btn);
+        }, 400);
+      } catch {
+      }
+    }, true);
+  }
   function startXTweaks() {
     installCss();
+    installShowMoreCollapse();
     apply();
     refreshXBg();
     const queueXBg = throttle(refreshXBg, 150);
@@ -17989,12 +18092,12 @@ ${handle}`.toLowerCase();
       if (inCommunityNote(btn)) continue;
       const aria = (btn.getAttribute("aria-label") || "").trim();
       const text = (btn.textContent || "").trim();
-      if (SHOW_MORE_LABELS.includes(aria) || SHOW_MORE_LABELS.includes(text)) {
+      if (SHOW_MORE_LABELS2.includes(aria) || SHOW_MORE_LABELS2.includes(text)) {
         return btn;
       }
       for (const leaf of btn.querySelectorAll("*")) {
         if (leaf.children.length !== 0) continue;
-        if (SHOW_MORE_LABELS.includes((leaf.textContent || "").trim())) {
+        if (SHOW_MORE_LABELS2.includes((leaf.textContent || "").trim())) {
           return btn;
         }
       }
@@ -18490,7 +18593,7 @@ ${handle}`.toLowerCase();
       if (isSpecialCloneControl(el) || isCaretControl(el) || isGrokControl(el)) {
         return false;
       }
-      if (TRANSLATE_TO_ORIGINAL_LABELS.includes(text) || TRANSLATE_TO_TRANSLATED_LABELS.includes(text) || SHOW_MORE_LABELS.includes(text)) {
+      if (TRANSLATE_TO_ORIGINAL_LABELS.includes(text) || TRANSLATE_TO_TRANSLATED_LABELS.includes(text) || SHOW_MORE_LABELS2.includes(text)) {
         return false;
       }
       const pos = el.compareDocumentPosition(textEl);
@@ -19284,7 +19387,7 @@ ${handle}`.toLowerCase();
     card.setAttribute("data-omx-quote-url", statusUrl);
     card.setAttribute("data-omx-quote-pending", "1");
   }
-  var SHOW_MORE_LABELS = [
+  var SHOW_MORE_LABELS2 = [
     "显示更多",
     "顯示更多",
     "Show more",

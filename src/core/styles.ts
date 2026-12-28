@@ -68,7 +68,7 @@ const BASE_CSS = `
 #${ROOT_ID} {
   position: fixed;
   z-index: 2147483000;
-  right: 12px;
+  right: calc(var(--omx-right-width, 0px) + 12px);
   /* Above X's messages/Grok floating buttons (bottom ~24/92,
      56px tall): 150px touched the Grok button. Overlay sets
      the default inline (bottom:150px), so the attribute rule

@@ -107,6 +107,9 @@ export function publishRoute(): void {
     if (document.documentElement.dataset.omxRoute !== route) {
       document.documentElement.dataset.omxRoute = route;
     }
+    const f = new URLSearchParams(location.search).get('f');
+    document.documentElement.dataset.omxSearchMedia =
+      route === 'search' && (f === 'media' || f === 'image') ? '1' : '0';
   } catch { /* route tag is best-effort */ }
 }
 

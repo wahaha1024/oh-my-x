@@ -846,9 +846,16 @@ export function actionBarOf(article: Element): HTMLElement | null {
   // non-player group with several buttons is the likelier bar.
   return (
     groups.find(
-      (g) => !isPlayerGroup(g) && g.querySelectorAll('button').length >= 3,
+      (g) => !isPlayerGroup(g) && g.querySelectorAll('button, [role="button"]').length >= 3,
     ) ||
     best ||
+    // Video posts carry player + engagement groups; when the
+    // compact bar has no engagement evidence and <3 controls,
+    // the last non-player, non-radio group is the bar.
+    [...groups].reverse().find(
+      (g) => !isPlayerGroup(g) && !g.querySelector('[role="radio"]') &&
+        g.querySelector('button, [role="button"]') && !g.querySelector('img'),
+    ) ||
     // A lone own group is the bar even before X paints its buttons
     // (empty group in compact/new-DOM posts); guessing only matters
     // when several groups compete.
@@ -1443,6 +1450,9 @@ export function isLikelyVideoPoster(img: Element): boolean {
 }
 
 export function isVideoTarget(target: Element): boolean {
+  // A media frame can climb to the whole post container; body
+  // text inside it is a text click, never a video click.
+  if (target.closest(POST_TEXT_SELECTOR)) return false;
   if (target.closest('video')) return true;
   const labelled = target.closest('[aria-label]');
   if (labelled && PLAY_LABEL_RE.test(labelled.getAttribute('aria-label') || '')) return true;

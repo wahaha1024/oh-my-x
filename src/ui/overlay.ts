@@ -187,7 +187,10 @@ function applyBadgePos(): void {
     // top win over bottom, stretching root and parking the
     // badge over the search box / follow buttons (2026-12-27).
     root.style.top = 'auto';
-    root.style.right = '12px';
+    // Park left of the right rail: --omx-right-width is
+    // published by applyLayout, so this is correct even on
+    // the first frame before aside paints.
+    root.style.right = 'calc(var(--omx-right-width, 0px) + 12px)';
     root.style.bottom = '150px';
   } else {
     // Clamp into the viewport: a badge dragged on a large screen
@@ -519,7 +522,7 @@ export function mountOverlay(): void {
   renderTabs();
   // Settings forms update in place; only the theme needs re-applying here.
   // Language switches reload the page from the settings view itself.
-  onSettingsChange(() => setTheme());
+  onSettingsChange(() => { setTheme(); applyBadgePos(); });
   // X theme can flip without a settings change (its own display
   // settings / OS scheme): watch body/html attributes and the
   // colour-scheme media query so an auto panel tracks X live.

@@ -1447,7 +1447,7 @@ test('focus mode, quote dim, sticky bar and banner CSS present', async () => {
   assert.match(css, /data-omx-quote="dim"\][^{]*\{[^}]*opacity: \.55/);
   assert.match(css, /\[role="tablist"\][^{]*\{[^}]*--omx-x-bg/);
   assert.match(css, /profile_banners[^}]*max-height: 220px/);
-  assert.match(css, /bg-tertiary\.overflow-hidden\[class\*="aspect-"\][^}]*max-height: 220px/, 'no-banner placeholder capped');
+  assert.match(css, /bg-tertiary\.overflow-hidden\[class\*="aspect-"\][^}]*width: 100%[^}]*height: 200px[^}]*aspect-ratio: auto/, 'no-banner placeholder full width');
   // Eye-care off: no tint overlay; badge defaults to the right-edge
   // stack above back-to-top; toast clears badge/back-to-top/chat.
   assert.equal(doc.getElementById('omx-eye-care-overlay'), null);
@@ -1455,6 +1455,10 @@ test('focus mode, quote dim, sticky bar and banner CSS present', async () => {
   assert.equal(doc.getElementById('omx-root').style.top, 'auto');
   const baseCss = [...doc.querySelectorAll('style')].map((el) => el.textContent).join('\n');
   assert.match(baseCss, /\.omx-toast \{[^}]*bottom: 264px/);
+  assert.match(css, /data-omx-route="explore"[^}]*max-width: min\(100%, 640px\)/, 'explore ad capped');
+  assert.match(css, /data-omx-route="article"\] main \{[^}]*margin-inline: auto/, 'articles centred');
+  assert.match(css, /data-omx-route="search"[^}]*object-fit: contain/, 'search media contain');
+  assert.match(css, /\.omx-text-collapsed \{[^}]*line-clamp: 6/, 'show-more collapse');
 });
 
 test('about tab has check-update button that reports newer version', async () => {

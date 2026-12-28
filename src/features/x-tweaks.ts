@@ -212,7 +212,13 @@ const CSS = `
      and it grew to ~520px at a 68% column (2026-12-27). */
   html[data-omx-enabled="1"][data-omx-route="profile"] main div.bg-tertiary.overflow-hidden[class*="aspect-"],
   html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> a[href$="/header_photo"]) {
-    max-height: 220px !important;
+    /* aspect-[5/2] + max-height alone back-solved width to
+       220*5/2=550px (half the wide column); pin full width and
+       the same 200px height as a real banner. */
+    width: 100% !important;
+    height: 200px !important;
+    max-height: 200px !important;
+    aspect-ratio: auto !important;
   }
 
   /* ---- 0.9.54 layout audit fixes (route-guarded where noted) ---- */
@@ -260,8 +266,11 @@ const CSS = `
   }
   /* Explore promoted/ad card media must not fill the wide
      column at full height. */
-  html[data-omx-enabled="1"][data-omx-route="explore"] main article img[src*="pbs.twimg.com/card_img/"],
-  html[data-omx-enabled="1"][data-omx-route="explore"] main article img[src*="pbs.twimg.com/media/"] {
+  html[data-omx-enabled="1"][data-omx-route="explore"] main :is(article, [role="article"]) img[src*="pbs.twimg.com/card_img/"],
+  html[data-omx-enabled="1"][data-omx-route="explore"] main :is(article, [role="article"]) img[src*="pbs.twimg.com/media/"],
+  html[data-omx-enabled="1"][data-omx-route="explore"] main img[src*="pbs.twimg.com/card_img/"] {
+    width: min(100%, 640px) !important;
+    max-width: min(100%, 640px) !important;
     max-height: 320px !important;
     object-fit: cover !important;
   }
@@ -409,6 +418,52 @@ const CSS = `
     opacity: 1 !important;
     visibility: visible !important;
     object-fit: cover !important;
+  }
+
+  /* Articles list (/compose/articles) has no aside, so the
+     grid widening never applies and main sat at x=576 w=1024
+     with a dead left gap; centre it, drafts fill the column. */
+  html[data-omx-enabled="1"][data-omx-route="article"] main {
+    margin-inline: auto !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="article"] main div[class*="max-w-"] {
+    max-width: min(860px, 100%) !important;
+    margin-inline: auto !important;
+    width: 100% !important;
+  }
+  /* Search media grid: 3 cols across the 1293px column made
+     each tile ~430px and cover-cropped text images. Cap tile
+     height and contain so text stays readable. */
+  html[data-omx-enabled="1"][data-omx-route="search"][data-omx-search-media="1"] main [class*="grid-cols-3"] {
+    grid-template-columns: repeat(auto-fill, minmax(min(200px, 33.333%), 1fr)) !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="search"] main a[href*="/photo/"] img[src*="pbs.twimg.com/media/"] {
+    max-height: 320px !important;
+    object-fit: contain !important;
+    background: var(--omx-x-bg, transparent) !important;
+  }
+  /* Notifications aside skeleton stretched full rail height;
+     cap it (empty mentions/media states are native). */
+  html[data-omx-enabled="1"][data-omx-route="notifications"] aside div[class*="animate-pulse"] {
+    max-height: 180px !important;
+    overflow: hidden !important;
+  }
+  /* Lists cover: native circular crop read as avatar; soften. */
+  html[data-omx-enabled="1"][data-omx-route="lists"] main img[src*="pbs.twimg.com/media/"] {
+    border-radius: 12px !important;
+    object-fit: cover !important;
+  }
+  /* Show-more collapse (injected by startXTweaks). */
+  .omx-text-collapsed {
+    display: -webkit-box !important;
+    -webkit-line-clamp: 6 !important;
+    -webkit-box-orient: vertical !important;
+    overflow: hidden !important;
+  }
+  .omx-collapse-btn {
+    display: inline-block; margin-top: 4px; padding: 2px 0;
+    background: none; border: 0; cursor: pointer;
+    color: rgb(29, 155, 240); font: inherit; font-size: 15px;
   }
 
   /* 页面主题 */
@@ -584,11 +639,50 @@ function refreshXBg(): void {
     if (root.style.getPropertyValue('--omx-x-bg').trim() !== x.cssBackground) {
       root.style.setProperty('--omx-x-bg', x.cssBackground);
     }
+    // Overlay's theme observer watches shell nodes from startup;
+    // after SPA navigation replaces them, only this republish
+    // sees the flip — sync the panel/badge theme too (auto only).
+    if (getSettings().theme === 'auto') {
+      for (const id of ['omx-root', 'omx-top']) {
+        const el = document.getElementById(id);
+        if (el && el.dataset.theme !== x.theme) el.dataset.theme = x.theme;
+      }
+    }
   } catch { /* theme republish is best-effort */ }
+}
+
+const SHOW_MORE_LABELS = ['显示更多', '顯示更多', 'Show more', 'もっと見る', '더 보기'];
+function installShowMoreCollapse(): void {
+  document.addEventListener('click', (event) => {
+    try {
+      const target = event.target as Element;
+      const label = (target.getAttribute?.('aria-label') || target.textContent || '').trim();
+      if (!SHOW_MORE_LABELS.includes(label)) return;
+      const article = target.closest('article, [role="article"]');
+      if (!article || article.closest('#omx-root, .omx-tweet-popup')) return;
+      setTimeout(() => {
+        const text = article.querySelector<HTMLElement>(
+          '[data-testid="tweetText"], div[dir="auto"].text-body.font-normal, div[dir="auto"].text-body',
+        );
+        if (!text || text.parentElement?.querySelector(':scope > .omx-collapse-btn')) return;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'omx-collapse-btn';
+        btn.textContent = '收起';
+        btn.addEventListener('click', (e) => {
+          e.preventDefault(); e.stopPropagation();
+          const collapsed = text.classList.toggle('omx-text-collapsed');
+          btn.textContent = collapsed ? '展开' : '收起';
+        });
+        text.after(btn);
+      }, 400);
+    } catch { /* collapse affordance is best-effort */ }
+  }, true);
 }
 
 export function startXTweaks(): void {
   installCss();
+  installShowMoreCollapse();
   apply();
   refreshXBg();
   const queueXBg = throttle(refreshXBg, 150);

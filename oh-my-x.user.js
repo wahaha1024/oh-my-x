@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.57
+// @version      0.9.58
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -2441,12 +2441,12 @@ ${handle}`.toLowerCase();
     } else if (centerFill) {
       gridInnerColumns = `minmax(0, 1fr) minmax(min(320px, 42vw), ${pct(innerRightShare)})`;
     } else {
-      const innerWidth = 100 - layout.leftPct;
-      const denom = Math.max(innerWidth, layout.centerPct + layout.rightPct);
+      const innerWidth2 = 100 - layout.leftPct;
+      const denom = Math.max(innerWidth2, layout.centerPct + layout.rightPct);
       const rightShare = denom > 0 ? layout.rightPct / denom * 100 : 0;
       const centerShare = denom > 0 ? layout.centerPct / denom * 100 : 100;
       gridInnerColumns = `minmax(0, min(${pct(centerShare)}, max(0px, calc(100% - max(min(320px, 42vw), ${pct(rightShare)}))))) minmax(min(320px, 42vw), ${pct(rightShare)})`;
-      if (layout.centerPct + layout.rightPct < innerWidth - 1e-3) {
+      if (layout.centerPct + layout.rightPct < innerWidth2 - 1e-3) {
         gridInnerJustify = layout.align === "center" ? "justify-content: center !important;" : "justify-content: space-between !important;";
       }
     }
@@ -11666,7 +11666,7 @@ ${handle}`.toLowerCase();
   /* Profile banner: at a 68% centre column the 3:1 banner grows
      excessively tall. Cap its height, crop with cover. */
   html[data-omx-enabled="1"] main img[src*="pbs.twimg.com/profile_banners/"],
-  html[data-omx-enabled="1"] main a[href$="/header_photo"] img {
+  html[data-omx-enabled="1"] main a[href*="/header_photo"] img {
     max-height: 220px !important;
     width: 100% !important;
     object-fit: cover !important;
@@ -11695,31 +11695,43 @@ ${handle}`.toLowerCase();
      avatar, and pull the avatar's -15%-of-column overlap
      margin back to half the capped avatar. No-banner
      placeholder is the header's first child with no a/img. */
-  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/header_photo"] {
+  /* Banner/avatar caps must not rely on ancestor-chain depth:
+     Mac new-DOM nesting differs from Camoucat old DOM, so the
+     0.9.57 div>div>div>div chain missed the avatar's negative
+     margin wrapper (info/avatar pulled over the timeline,
+     2027-01-01 linbai489068) and could pin a wrong container.
+     tagProfileHeader() tags wrappers by measured geometry +
+     empty-text guards; CSS only caps the tagged boxes and the
+     link/img themselves (href* so absolute/query hrefs match). */
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href*="/header_photo"] {
     height: min(200px, 33vw) !important;
     max-height: 200px !important;
     overflow: hidden !important;
   }
-  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/header_photo"] > div {
+  html[data-omx-enabled="1"][data-omx-route="profile"] main .omx-profile-banner-wrap {
     height: min(200px, 33vw) !important;
-    max-height: 200px !important;
-  }
-  html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> div:nth-child(2) a[href^="/"][href$="/photo"]) > div:first-child:not(:has(a, img, button, [role="button"], h1, h2, nav, [role="tablist"], svg, input, form)) {
-    height: 200px !important;
     max-height: 200px !important;
     overflow: hidden !important;
   }
-  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href^="/"][href$="/photo"],
-  html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> a[href^="/"][href$="/photo"]):not(:has(button, [role="button"], h1, h2, [role="tablist"])) {
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/photo"],
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href*="/photo?"],
+  html[data-omx-enabled="1"][data-omx-route="profile"] main .omx-profile-avatar-wrap {
     width: min(140px, 25vw) !important;
     height: min(140px, 25vw) !important;
     max-width: 140px !important;
     max-height: 140px !important;
   }
-  html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> div > div > div > div > a[href^="/"][href$="/photo"]):not(:has(button, [role="button"], h1, h2, [role="tablist"])) {
-    margin-top: calc(-1 * min(70px, 12.5vw)) !important;
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/photo"] img,
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href*="/photo?"] img,
+  html[data-omx-enabled="1"][data-omx-route="profile"] main .omx-profile-avatar-img {
     width: min(140px, 25vw) !important;
     height: min(140px, 25vw) !important;
+    max-width: 140px !important;
+    max-height: 140px !important;
+    object-fit: cover !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="profile"] main .omx-profile-avatar-pull {
+    margin-top: calc(-1 * min(70px, 12.5vw)) !important;
   }
 
   /* ---- 0.9.54 layout audit fixes (route-guarded where noted) ---- */
@@ -11870,7 +11882,7 @@ ${handle}`.toLowerCase();
      avatar overlap geometry stays native; join-date / counts
      keep native colour (link rule exclusion in styles.ts). */
   html[data-omx-enabled="1"][data-omx-route="profile"] main img[src*="pbs.twimg.com/profile_banners/"],
-  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/header_photo"] img {
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href*="/header_photo"] img {
     height: min(200px, 33vw) !important;
     max-height: 200px !important;
   }
@@ -12056,6 +12068,56 @@ ${handle}`.toLowerCase();
     }
     if (best && bestCount >= 5) best.classList.add("omx-main-nav");
   }
+  function tagProfileHeader() {
+    try {
+      if (document.documentElement.dataset.omxRoute !== "profile") return;
+      const main = document.querySelector("main");
+      if (!main) return;
+      const bare = (el) => !el.querySelector('[role="tablist"], h1, h2, button, [role="button"], nav, form, input') && !(el.textContent || "").trim();
+      for (const el of main.querySelectorAll(
+        ".omx-profile-banner-wrap, .omx-profile-avatar-wrap, .omx-profile-avatar-pull"
+      )) {
+        if (!bare(el)) {
+          el.classList.remove(
+            "omx-profile-banner-wrap",
+            "omx-profile-avatar-wrap",
+            "omx-profile-avatar-pull"
+          );
+        }
+      }
+      const banner = main.querySelector('a[href*="/header_photo"], img[src*="profile_banners/"]');
+      let n = banner;
+      for (let i2 = 0; n && n !== main && i2 < 6; i2++, n = n.parentElement) {
+        if (n.tagName === "DIV" && bare(n) && n.getBoundingClientRect().height > 210) {
+          n.classList.add("omx-profile-banner-wrap");
+        }
+      }
+      if (!banner) {
+        for (const el of main.querySelectorAll("div")) {
+          const r = el.getBoundingClientRect();
+          if (bare(el) && r.width > 500 && r.height > 210 && r.top + scrollY < 200 && !el.querySelector("img, video, a")) {
+            el.classList.add("omx-profile-banner-wrap");
+            break;
+          }
+        }
+      }
+      const photo = [...main.querySelectorAll("a[href]")].find((a) => /\/photo\/?(\?.*)?$/.test(a.getAttribute("href") || "") && !(a.getAttribute("href") || "").includes("/status/"));
+      const avatarImg = photo?.querySelector("img") || [...main.querySelectorAll('img[src*="profile_images/"]')].find((img) => !img.closest('[role="article"], article'));
+      avatarImg?.classList.add("omx-profile-avatar-img");
+      let m = photo || avatarImg || null;
+      for (let i2 = 0; m && m !== main && i2 < 8; i2++, m = m.parentElement) {
+        const cs = getComputedStyle(m);
+        if (parseFloat(cs.marginTop) < -80 && bare(m)) m.classList.add("omx-profile-avatar-pull");
+        if (m.tagName === "DIV" && bare(m)) {
+          const r = m.getBoundingClientRect();
+          if (r.width > 150 && r.height > 150 && r.width < innerWidth * 0.6) {
+            m.classList.add("omx-profile-avatar-wrap");
+          }
+        }
+      }
+    } catch {
+    }
+  }
   function apply() {
     const s = getSettings();
     const root2 = document.documentElement;
@@ -12080,6 +12142,7 @@ ${handle}`.toLowerCase();
     root2.setAttribute("data-omx-quote", s.filter.quoteTweets);
     root2.setAttribute("data-omx-page-theme", s.reading.theme);
     tagMetricCounts();
+    tagProfileHeader();
     if (!s.filter.hideForYouTimeline) {
       for (const el of document.querySelectorAll("[data-omx-foryou]")) el.removeAttribute("data-omx-foryou");
     } else {
@@ -12089,9 +12152,7 @@ ${handle}`.toLowerCase();
   function tweaksNeedObserver() {
     const s = getSettings();
     if (!s.enabled) return false;
-    return Boolean(
-      s.layout.navDensity !== "default" || s.reading.focusMode || s.layout.hideMetrics || s.filter.hideForYouTimeline
-    );
+    return true;
   }
   function refreshXBg() {
     try {
@@ -12165,6 +12226,7 @@ ${handle}`.toLowerCase();
       if (s.layout.navDensity !== "default" || s.reading.focusMode) tagMainNav();
       if (s.layout.hideMetrics) tagMetricCounts();
       if (s.filter.hideForYouTimeline) switchToFollowing();
+      tagProfileHeader();
     }, 700);
     const observer2 = new MutationObserver(tick);
     let observing2 = false;
@@ -13901,7 +13963,7 @@ ${handle}`.toLowerCase();
           image.onload = function() {
             if (window && window.requestAnimationFrame) {
               window.requestAnimationFrame(done);
-              setTimeout(done, 250);
+              setTimeout(done, 400);
             } else {
               done();
             }
@@ -14518,7 +14580,8 @@ ${handle}`.toLowerCase();
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
-          const res = await fetch(url, { signal: ctrl.signal, cache: "reload" });
+          const bust = url + (/\?/.test(url) ? "&" : "?") + Date.now();
+          const res = await fetch(bust, { signal: ctrl.signal, cache: "reload" });
           if (!res.ok) return placeholder;
           const buf = new Uint8Array(await res.arrayBuffer());
           if (buf.length === 0) return placeholder;
@@ -14563,7 +14626,17 @@ ${handle}`.toLowerCase();
             clearTimeout(timer);
             try {
               if (res.status < 200 || res.status >= 300) return fallback();
-              const bytes = new Uint8Array(res.response);
+              const raw = res.response;
+              const blobLike = raw;
+              if (blobLike && typeof blobLike.arrayBuffer === "function") {
+                void blobLike.arrayBuffer().then((buf) => {
+                  const b = new Uint8Array(buf);
+                  if (b.length === 0) fallback();
+                  else settle(bytesToDataUrl(b, mimeOf(url, res.responseHeaders)));
+                }, fallback);
+                return;
+              }
+              const bytes = ArrayBuffer.isView(raw) ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) : raw && typeof raw === "object" && typeof raw.byteLength === "number" ? new Uint8Array(raw) : typeof raw === "string" ? new Uint8Array([...raw].map((c) => c.charCodeAt(0) & 255)) : new Uint8Array(0);
               if (bytes.length === 0) return fallback();
               settle(bytesToDataUrl(bytes, mimeOf(url, res.responseHeaders)));
             } catch {
@@ -14602,7 +14675,16 @@ ${handle}`.toLowerCase();
     const cache2 = dom_to_image_more_default.impl.urlCache;
     for (const url of urls2) {
       if (cache2.some((entry) => entry.url === url)) continue;
-      cache2.push({ url, promise: gmFetchDataUrl(url, timeoutMs, placeholder) });
+      let fetchUrl = url;
+      try {
+        const u = new URL(url);
+        if (u.pathname.includes("/media/") && u.searchParams.has("name")) {
+          u.searchParams.set("name", "medium");
+          fetchUrl = u.toString();
+        }
+      } catch {
+      }
+      cache2.push({ url, promise: gmFetchDataUrl(fetchUrl, Math.max(timeoutMs, 2e4), placeholder) });
     }
   }
   var captureToken = 0;
@@ -14645,6 +14727,10 @@ ${handle}`.toLowerCase();
       // twimg images bypass the vendor XHR entirely; this covers
       // fonts and any non-seeded resource.)
       cacheBust: true,
+      // Default-style sandbox diffing corrupts clone styles in
+      // Firefox/Camoucat (black bars over every row, 2027-01-01);
+      // copying all computed styles renders correctly.
+      copyDefaultStyles: false,
       // Per-resource fetch budget (vendor default is 30s, and font
       // rules inline their URLs sequentially, so a few hanging
       // resources behind a proxy could block capture for minutes).
@@ -14658,6 +14744,25 @@ ${handle}`.toLowerCase();
       filter: (node) => {
         if (!(node instanceof HTMLElement)) return true;
         return !node.hasAttribute("data-omx-skip-capture");
+      },
+      // Strip rasterisation-hostile properties from the clone:
+      // filter/backdrop/contain/will-change can corrupt the SVG
+      // foreignObject paint in Gecko (vertical stripe captures),
+      // and carousel imgs can carry opacity/transition states
+      // that leave media blank in the clone.
+      onclone: (clone) => {
+        for (const el of [clone, ...clone.querySelectorAll("*")]) {
+          el.style.removeProperty("filter");
+          el.style.removeProperty("backdrop-filter");
+          el.style.removeProperty("contain");
+          el.style.removeProperty("will-change");
+          el.style.removeProperty("animation");
+          el.style.removeProperty("transition");
+          if (el.tagName === "IMG") {
+            el.style.opacity = "1";
+            el.style.visibility = "visible";
+          }
+        }
       }
     };
     const overallMs = timeoutOverride("__OMX_SCREENSHOT_TIMEOUT_MS__", 25e3);

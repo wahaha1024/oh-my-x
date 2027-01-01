@@ -171,19 +171,28 @@ function gmFetchDataUrl(
           try {
             if (res.status < 200 || res.status >= 300) return fallback();
             const raw = res.response as unknown;
-            if (raw instanceof Blob) {
-              void raw.arrayBuffer().then((buf) => {
-                const b = new Uint8Array(buf);
-                if (b.length === 0) fallback();
-                else settle(bytesToDataUrl(b, mimeOf(url, res.responseHeaders)));
-              }, fallback);
+            // Duck-type, not instanceof: GM implementations run in
+            // the userscript sandbox realm, so Blob/ArrayBuffer
+            // from GM fail page-realm instanceof checks and would
+            // spuriously fall through to the fetch fallback.
+            const blobLike = raw as { arrayBuffer?: unknown } | null;
+            if (blobLike && typeof blobLike.arrayBuffer === 'function') {
+              void (blobLike.arrayBuffer as () => Promise<ArrayBuffer>)()
+                .then((buf) => {
+                  const b = new Uint8Array(buf);
+                  if (b.length === 0) fallback();
+                  else settle(bytesToDataUrl(b, mimeOf(url, res.responseHeaders)));
+                }, fallback);
               return;
             }
-            const bytes = raw instanceof ArrayBuffer
-              ? new Uint8Array(raw)
-              : typeof raw === 'string'
-                ? new Uint8Array([...raw].map((c) => c.charCodeAt(0) & 0xff))
-                : new Uint8Array(0);
+            const bytes = ArrayBuffer.isView(raw)
+              ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+              : raw && typeof raw === 'object' &&
+                  typeof (raw as ArrayBuffer).byteLength === 'number'
+                ? new Uint8Array(raw as ArrayBuffer)
+                : typeof raw === 'string'
+                  ? new Uint8Array([...raw].map((c) => c.charCodeAt(0) & 0xff))
+                  : new Uint8Array(0);
             if (bytes.length === 0) return fallback();
             settle(bytesToDataUrl(bytes, mimeOf(url, res.responseHeaders)));
           } catch {

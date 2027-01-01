@@ -917,7 +917,7 @@ const domtoimage = (function (global) {
                         // In order to work around a Firefox bug (webcompat/web-bugs#119834) we
                         // need to wait one extra frame before it's safe to read the image data.
                         window.requestAnimationFrame(done);
-                        setTimeout(done, 250);
+                        setTimeout(done, 400);
                     } else {
                         // If we don't have a window or requestAnimationFrame function proceed immediately.
                         done();

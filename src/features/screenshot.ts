@@ -123,7 +123,8 @@ function gmFetchDataUrl(
       try {
         // cache:'reload' mirrors cacheBust: a cached non-CORS
         // timeline response would fail this CORS fetch too.
-        const res = await fetch(url, { signal: ctrl.signal, cache: 'reload' });
+        const bust = url + (/\?/.test(url) ? '&' : '?') + Date.now();
+        const res = await fetch(bust, { signal: ctrl.signal, cache: 'reload' });
         if (!res.ok) return placeholder;
         const buf = new Uint8Array(await res.arrayBuffer());
         if (buf.length === 0) return placeholder;
@@ -169,7 +170,20 @@ function gmFetchDataUrl(
           clearTimeout(timer);
           try {
             if (res.status < 200 || res.status >= 300) return fallback();
-            const bytes = new Uint8Array(res.response as ArrayBuffer);
+            const raw = res.response as unknown;
+            if (raw instanceof Blob) {
+              void raw.arrayBuffer().then((buf) => {
+                const b = new Uint8Array(buf);
+                if (b.length === 0) fallback();
+                else settle(bytesToDataUrl(b, mimeOf(url, res.responseHeaders)));
+              }, fallback);
+              return;
+            }
+            const bytes = raw instanceof ArrayBuffer
+              ? new Uint8Array(raw)
+              : typeof raw === 'string'
+                ? new Uint8Array([...raw].map((c) => c.charCodeAt(0) & 0xff))
+                : new Uint8Array(0);
             if (bytes.length === 0) return fallback();
             settle(bytesToDataUrl(bytes, mimeOf(url, res.responseHeaders)));
           } catch {
@@ -223,7 +237,18 @@ function seedGmUrlCache(
   }>;
   for (const url of urls) {
     if (cache.some((entry) => entry.url === url)) continue;
-    cache.push({ url, promise: gmFetchDataUrl(url, timeoutMs, placeholder) });
+    // Fetch a medium variant for large media: name=orig/large
+    // downloads timed out through proxies, degrading to the
+    // transparent placeholder (blank media in the screenshot).
+    let fetchUrl = url;
+    try {
+      const u = new URL(url);
+      if (u.pathname.includes('/media/') && u.searchParams.has('name')) {
+        u.searchParams.set('name', 'medium');
+        fetchUrl = u.toString();
+      }
+    } catch { /* keep original */ }
+    cache.push({ url, promise: gmFetchDataUrl(fetchUrl, Math.max(timeoutMs, 20000), placeholder) });
   }
 }
 
@@ -290,6 +315,10 @@ async function captureArticleInner(
     // twimg images bypass the vendor XHR entirely; this covers
     // fonts and any non-seeded resource.)
     cacheBust: true,
+    // Default-style sandbox diffing corrupts clone styles in
+    // Firefox/Camoucat (black bars over every row, 2027-01-01);
+    // copying all computed styles renders correctly.
+    copyDefaultStyles: false,
     // Per-resource fetch budget (vendor default is 30s, and font
     // rules inline their URLs sequentially, so a few hanging
     // resources behind a proxy could block capture for minutes).
@@ -303,6 +332,25 @@ async function captureArticleInner(
     filter: (node: Node) => {
       if (!(node instanceof HTMLElement)) return true;
       return !node.hasAttribute('data-omx-skip-capture');
+    },
+    // Strip rasterisation-hostile properties from the clone:
+    // filter/backdrop/contain/will-change can corrupt the SVG
+    // foreignObject paint in Gecko (vertical stripe captures),
+    // and carousel imgs can carry opacity/transition states
+    // that leave media blank in the clone.
+    onclone: (clone: HTMLElement) => {
+      for (const el of [clone, ...clone.querySelectorAll<HTMLElement>('*')]) {
+        el.style.removeProperty('filter');
+        el.style.removeProperty('backdrop-filter');
+        el.style.removeProperty('contain');
+        el.style.removeProperty('will-change');
+        el.style.removeProperty('animation');
+        el.style.removeProperty('transition');
+        if (el.tagName === 'IMG') {
+          el.style.opacity = '1';
+          el.style.visibility = 'visible';
+        }
+      }
     },
   };
   // Overall budget: whatever stage stalls (resource fetch, font

@@ -1451,10 +1451,12 @@ test('focus mode, quote dim, sticky bar and banner CSS present', async () => {
   // Profile header: banner link + avatar capped, header parent
   // never pinned (that collapsed info over the timeline).
   assert.doesNotMatch(css, /div:has\(> a\[href\$="\/header_photo"\]\) \{[^}]*height: 200px/, 'profile header parent not pinned');
-  assert.match(css, /a\[href\$="\/header_photo"\] \{[^}]*height: min\(200px, 33vw\)[^}]*overflow: hidden/, 'banner link capped');
+  assert.match(css, /a\[href\*="\/header_photo"\] \{[^}]*height: min\(200px, 33vw\)[^}]*overflow: hidden/, 'banner link capped');
   assert.match(css, /bg-tertiary[^}]*:not\(:has\(img, video, a, button\)\)/, 'placeholder empty-only');
-  assert.match(css, /div:has\(> div > div > div > div > a\[href\^="\/"\]\[href\$="\/photo"\]\):not\(:has\(button/, 'avatar wrap guarded');
-  assert.match(css, /a\[href\^="\/"\]\[href\$="\/photo"\][^}]*width: min\(140px, 25vw\)/, 'profile avatar capped');
+  assert.doesNotMatch(css, /div:has\(> div > div > div > div > a/, 'no depth-chain avatar pin (Mac new DOM)');
+  assert.match(css, /\.omx-profile-avatar-wrap/, 'avatar wrap tagged by geometry');
+  assert.match(css, /\.omx-profile-avatar-pull \{[^}]*margin-top: calc\(-1 \* min\(70px/, 'avatar pull-up corrected');
+  assert.match(css, /a\[href\$="\/photo"\][^}]*width: min\(140px, 25vw\)/, 'profile avatar capped');
   // Eye-care off: no tint overlay; badge defaults to the right-edge
   // stack above back-to-top; toast clears badge/back-to-top/chat.
   assert.equal(doc.getElementById('omx-eye-care-overlay'), null);

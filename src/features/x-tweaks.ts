@@ -202,7 +202,7 @@ const CSS = `
   /* Profile banner: at a 68% centre column the 3:1 banner grows
      excessively tall. Cap its height, crop with cover. */
   html[data-omx-enabled="1"] main img[src*="pbs.twimg.com/profile_banners/"],
-  html[data-omx-enabled="1"] main a[href$="/header_photo"] img {
+  html[data-omx-enabled="1"] main a[href*="/header_photo"] img {
     max-height: 220px !important;
     width: 100% !important;
     object-fit: cover !important;
@@ -231,31 +231,43 @@ const CSS = `
      avatar, and pull the avatar's -15%-of-column overlap
      margin back to half the capped avatar. No-banner
      placeholder is the header's first child with no a/img. */
-  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/header_photo"] {
+  /* Banner/avatar caps must not rely on ancestor-chain depth:
+     Mac new-DOM nesting differs from Camoucat old DOM, so the
+     0.9.57 div>div>div>div chain missed the avatar's negative
+     margin wrapper (info/avatar pulled over the timeline,
+     2027-01-01 linbai489068) and could pin a wrong container.
+     tagProfileHeader() tags wrappers by measured geometry +
+     empty-text guards; CSS only caps the tagged boxes and the
+     link/img themselves (href* so absolute/query hrefs match). */
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href*="/header_photo"] {
     height: min(200px, 33vw) !important;
     max-height: 200px !important;
     overflow: hidden !important;
   }
-  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/header_photo"] > div {
+  html[data-omx-enabled="1"][data-omx-route="profile"] main .omx-profile-banner-wrap {
     height: min(200px, 33vw) !important;
-    max-height: 200px !important;
-  }
-  html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> div:nth-child(2) a[href^="/"][href$="/photo"]) > div:first-child:not(:has(a, img, button, [role="button"], h1, h2, nav, [role="tablist"], svg, input, form)) {
-    height: 200px !important;
     max-height: 200px !important;
     overflow: hidden !important;
   }
-  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href^="/"][href$="/photo"],
-  html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> a[href^="/"][href$="/photo"]):not(:has(button, [role="button"], h1, h2, [role="tablist"])) {
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/photo"],
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href*="/photo?"],
+  html[data-omx-enabled="1"][data-omx-route="profile"] main .omx-profile-avatar-wrap {
     width: min(140px, 25vw) !important;
     height: min(140px, 25vw) !important;
     max-width: 140px !important;
     max-height: 140px !important;
   }
-  html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> div > div > div > div > a[href^="/"][href$="/photo"]):not(:has(button, [role="button"], h1, h2, [role="tablist"])) {
-    margin-top: calc(-1 * min(70px, 12.5vw)) !important;
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/photo"] img,
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href*="/photo?"] img,
+  html[data-omx-enabled="1"][data-omx-route="profile"] main .omx-profile-avatar-img {
     width: min(140px, 25vw) !important;
     height: min(140px, 25vw) !important;
+    max-width: 140px !important;
+    max-height: 140px !important;
+    object-fit: cover !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="profile"] main .omx-profile-avatar-pull {
+    margin-top: calc(-1 * min(70px, 12.5vw)) !important;
   }
 
   /* ---- 0.9.54 layout audit fixes (route-guarded where noted) ---- */
@@ -406,7 +418,7 @@ const CSS = `
      avatar overlap geometry stays native; join-date / counts
      keep native colour (link rule exclusion in styles.ts). */
   html[data-omx-enabled="1"][data-omx-route="profile"] main img[src*="pbs.twimg.com/profile_banners/"],
-  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/header_photo"] img {
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href*="/header_photo"] img {
     height: min(200px, 33vw) !important;
     max-height: 200px !important;
   }
@@ -611,6 +623,73 @@ function tagMainNav(): void {
   if (best && bestCount >= 5) best.classList.add('omx-main-nav');
 }
 
+
+/**
+ * Tag profile banner/avatar wrappers by geometry, not DOM depth.
+ * Guards: wrapper must contain no tablist/heading/button and no
+ * visible text (info containers fail all three), so tagging can
+ * never pin the info block. The negative-margin ancestor (the
+ * avatar pull-up, %-of-column in native CSS) is tagged wherever
+ * it sits in the chain.
+ */
+function tagProfileHeader(): void {
+  try {
+    if (document.documentElement.dataset.omxRoute !== 'profile') return;
+    const main = document.querySelector('main');
+    if (!main) return;
+    const bare = (el: Element): boolean =>
+      !el.querySelector('[role="tablist"], h1, h2, button, [role="button"], nav, form, input')
+      && !(el.textContent || '').trim();
+    // Early tagging can hit a still-empty shell container that
+    // later fills with the whole profile; untag anything that
+    // is no longer bare on every pass.
+    for (const el of main.querySelectorAll(
+      '.omx-profile-banner-wrap, .omx-profile-avatar-wrap, .omx-profile-avatar-pull')) {
+      if (!bare(el)) {
+        el.classList.remove(
+          'omx-profile-banner-wrap', 'omx-profile-avatar-wrap', 'omx-profile-avatar-pull');
+      }
+    }
+    const banner = main.querySelector('a[href*="/header_photo"], img[src*="profile_banners/"]');
+    let n: Element | null = banner;
+    for (let i = 0; n && n !== main && i < 6; i++, n = n.parentElement) {
+      if (n.tagName === 'DIV' && bare(n) && n.getBoundingClientRect().height > 210) {
+        n.classList.add('omx-profile-banner-wrap');
+      }
+    }
+    if (!banner) {
+      // No-banner placeholder (old DOM has no bg-tertiary class):
+      // first bare full-width tall box near the top.
+      for (const el of main.querySelectorAll('div')) {
+        const r = el.getBoundingClientRect();
+        if (bare(el) && r.width > 500 && r.height > 210 && r.top + scrollY < 200
+          && !el.querySelector('img, video, a')) {
+          el.classList.add('omx-profile-banner-wrap');
+          break;
+        }
+      }
+    }
+    const photo = [...main.querySelectorAll<HTMLAnchorElement>('a[href]')]
+      .find((a) => /\/photo\/?(\?.*)?$/.test(a.getAttribute('href') || '')
+        && !(a.getAttribute('href') || '').includes('/status/'));
+    const avatarImg = photo?.querySelector('img')
+      || [...main.querySelectorAll<HTMLImageElement>('img[src*="profile_images/"]')]
+        .find((img) => !img.closest('[role="article"], article'));
+    avatarImg?.classList.add('omx-profile-avatar-img');
+    let m: Element | null = photo || avatarImg || null;
+    for (let i = 0; m && m !== main && i < 8; i++, m = m.parentElement) {
+      const cs = getComputedStyle(m as HTMLElement);
+      if (parseFloat(cs.marginTop) < -80 && bare(m)) m.classList.add('omx-profile-avatar-pull');
+      if (m.tagName === 'DIV' && bare(m)) {
+        const r = m.getBoundingClientRect();
+        if (r.width > 150 && r.height > 150 && r.width < innerWidth * 0.6) {
+          m.classList.add('omx-profile-avatar-wrap');
+        }
+      }
+    }
+  } catch { /* profile tagging is best-effort */ }
+}
+
 function apply(): void {
   const s = getSettings();
   const root = document.documentElement;
@@ -639,6 +718,7 @@ function apply(): void {
   root.setAttribute('data-omx-quote', s.filter.quoteTweets);
   root.setAttribute('data-omx-page-theme', s.reading.theme);
   tagMetricCounts();
+  tagProfileHeader();
   if (!s.filter.hideForYouTimeline) {
     for (const el of document.querySelectorAll('[data-omx-foryou]')) el.removeAttribute('data-omx-foryou');
   } else {
@@ -650,12 +730,9 @@ function apply(): void {
 function tweaksNeedObserver(): boolean {
   const s = getSettings();
   if (!s.enabled) return false;
-  return Boolean(
-    s.layout.navDensity !== 'default' ||
-    s.reading.focusMode ||
-    s.layout.hideMetrics ||
-    s.filter.hideForYouTimeline,
-  );
+  // Profile header tagging must follow SPA navigation into a
+  // profile even when every other tweak is at its default.
+  return true;
 }
 
 /**
@@ -741,6 +818,7 @@ export function startXTweaks(): void {
     if (s.layout.navDensity !== 'default' || s.reading.focusMode) tagMainNav();
     if (s.layout.hideMetrics) tagMetricCounts();
     if (s.filter.hideForYouTimeline) switchToFollowing();
+    tagProfileHeader();
   }, 700);
   const observer = new MutationObserver(tick);
   let observing = false;

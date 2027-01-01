@@ -102,7 +102,8 @@ export function publishRoute(): void {
       : path.startsWith('/notifications') ? 'notifications'
       : path.startsWith('/i/lists') || seg[1] === 'lists' ? 'lists'
       : path.startsWith('/i/article') || seg[1] === 'article' || seg[1] === 'articles' ? 'article'
-      : seg.length >= 1 && seg.length <= 2 && !RESERVED_SEGMENTS.has(seg[0].toLowerCase()) ? 'profile'
+      : seg.length >= 1 && seg.length <= 2 && !RESERVED_SEGMENTS.has(seg[0].toLowerCase())
+        && !['photo', 'header_photo', 'followers', 'following', 'verified_followers', 'creator-subscriptions', 'affiliates'].includes((seg[1] || '').toLowerCase()) ? 'profile'
       : 'other';
     if (document.documentElement.dataset.omxRoute !== route) {
       document.documentElement.dataset.omxRoute = route;

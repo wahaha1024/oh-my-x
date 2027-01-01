@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.56
+// @version      0.9.57
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -10975,7 +10975,7 @@ ${handle}`.toLowerCase();
     try {
       const path = location.pathname || "";
       const seg = path.split("/").filter(Boolean);
-      const route = path.startsWith("/search") ? "search" : /\/status\/\d+/.test(path) ? "detail" : path.startsWith("/i/history") || path.startsWith("/i/bookmarks") ? "history" : path.startsWith("/explore") ? "explore" : path.startsWith("/notifications") ? "notifications" : path.startsWith("/i/lists") || seg[1] === "lists" ? "lists" : path.startsWith("/i/article") || seg[1] === "article" || seg[1] === "articles" ? "article" : seg.length >= 1 && seg.length <= 2 && !RESERVED_SEGMENTS.has(seg[0].toLowerCase()) ? "profile" : "other";
+      const route = path.startsWith("/search") ? "search" : /\/status\/\d+/.test(path) ? "detail" : path.startsWith("/i/history") || path.startsWith("/i/bookmarks") ? "history" : path.startsWith("/explore") ? "explore" : path.startsWith("/notifications") ? "notifications" : path.startsWith("/i/lists") || seg[1] === "lists" ? "lists" : path.startsWith("/i/article") || seg[1] === "article" || seg[1] === "articles" ? "article" : seg.length >= 1 && seg.length <= 2 && !RESERVED_SEGMENTS.has(seg[0].toLowerCase()) && !["photo", "header_photo", "followers", "following", "verified_followers", "creator-subscriptions", "affiliates"].includes((seg[1] || "").toLowerCase()) ? "profile" : "other";
       if (document.documentElement.dataset.omxRoute !== route) {
         document.documentElement.dataset.omxRoute = route;
       }
@@ -11674,15 +11674,52 @@ ${handle}`.toLowerCase();
   /* No-banner profile: the placeholder is an aspect-[5/2]
      bg-tertiary box with no img, so the img cap never applied
      and it grew to ~520px at a 68% column (2026-12-27). */
-  html[data-omx-enabled="1"][data-omx-route="profile"] main div.bg-tertiary.overflow-hidden[class*="aspect-"],
-  html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> a[href$="/header_photo"]) {
+  html[data-omx-enabled="1"][data-omx-route="profile"] main div.bg-tertiary.overflow-hidden[class*="aspect-"]:not(:has(img, video, a, button)) {
     /* aspect-[5/2] + max-height alone back-solved width to
        220*5/2=550px (half the wide column); pin full width and
-       the same 200px height as a real banner. */
+       the same 200px height as a real banner. NOTE: never add
+       div:has(> a[href$="/header_photo"]) here — that div is
+       the whole profile header (banner + avatar + info), and
+       pinning it to 200px collapsed the header so info/avatar
+       overflowed over the timeline (2027-01-01 yetone). */
     width: 100% !important;
     height: 200px !important;
     max-height: 200px !important;
     aspect-ratio: auto !important;
+  }
+  /* Profile header geometry at a wide centre column: the
+     banner link's spacer reserves 40% of column width
+     (516px at 1291px) while the img is capped at 200px, and
+     the avatar is sized as a % of the column (319px). Cap
+     the banner link itself (not its header parent) and the
+     avatar, and pull the avatar's -15%-of-column overlap
+     margin back to half the capped avatar. No-banner
+     placeholder is the header's first child with no a/img. */
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/header_photo"] {
+    height: min(200px, 33vw) !important;
+    max-height: 200px !important;
+    overflow: hidden !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/header_photo"] > div {
+    height: min(200px, 33vw) !important;
+    max-height: 200px !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> div:nth-child(2) a[href^="/"][href$="/photo"]) > div:first-child:not(:has(a, img, button, [role="button"], h1, h2, nav, [role="tablist"], svg, input, form)) {
+    height: 200px !important;
+    max-height: 200px !important;
+    overflow: hidden !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="profile"] main a[href^="/"][href$="/photo"],
+  html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> a[href^="/"][href$="/photo"]):not(:has(button, [role="button"], h1, h2, [role="tablist"])) {
+    width: min(140px, 25vw) !important;
+    height: min(140px, 25vw) !important;
+    max-width: 140px !important;
+    max-height: 140px !important;
+  }
+  html[data-omx-enabled="1"][data-omx-route="profile"] main div:has(> div > div > div > div > a[href^="/"][href$="/photo"]):not(:has(button, [role="button"], h1, h2, [role="tablist"])) {
+    margin-top: calc(-1 * min(70px, 12.5vw)) !important;
+    width: min(140px, 25vw) !important;
+    height: min(140px, 25vw) !important;
   }
 
   /* ---- 0.9.54 layout audit fixes (route-guarded where noted) ---- */
@@ -11834,7 +11871,7 @@ ${handle}`.toLowerCase();
      keep native colour (link rule exclusion in styles.ts). */
   html[data-omx-enabled="1"][data-omx-route="profile"] main img[src*="pbs.twimg.com/profile_banners/"],
   html[data-omx-enabled="1"][data-omx-route="profile"] main a[href$="/header_photo"] img {
-    height: 200px !important;
+    height: min(200px, 33vw) !important;
     max-height: 200px !important;
   }
 

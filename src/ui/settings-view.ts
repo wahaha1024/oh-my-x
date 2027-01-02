@@ -30,7 +30,7 @@ function applyPreset(name: 'reading' | 'minimal' | 'default'): void {
   } else {
     saveSettings({
       ...cur,
-      reading: { ...cur.reading, fontSize: 15, lineHeight: 1.6, fontFamily: 'system', contentWidth: 600, contentFollowCenter: false },
+      reading: { ...cur.reading, fontSize: 0, lineHeight: 1.6, fontFamily: 'system', contentWidth: 600, contentFollowCenter: false },
       layout: { ...cur.layout, enabled: true, hideSidebar: true, hideLeft: true, hideMetrics: true },
       filter: {
         ...cur.filter,
@@ -422,7 +422,7 @@ export function renderSettingsView(): HTMLElement {
   if (readingContentSlider) readingContentSlider.disabled = s.reading.contentFollowCenter !== false;
   const reading = section(t('settings.section.reading'));
   reading.append(
-    rangeRow(t('settings.reading.fontSize'), s.reading.fontSize, 13, 22, 1, (v) => `${v}px`, (v) => patchSection('reading', { fontSize: v })),
+    rangeRow(t('settings.reading.fontSize'), s.reading.fontSize, 0, 22, 1, (v) => v === 0 ? '跟随 X' : `${Math.max(10, v)}px`, (v) => patchSection('reading', { fontSize: v === 0 ? 0 : Math.max(10, v) })),
     rangeRow(t('settings.reading.lineHeight'), s.reading.lineHeight, 1.3, 2.2, 0.05, (v) => v.toFixed(2), (v) => patchSection('reading', { lineHeight: v })),
     selectRow<'system' | 'pingfang' | 'yahei' | 'noto' | 'serif'>(t('settings.reading.fontFamily'), s.reading.fontFamily, [
       ['system', t('settings.reading.font.system')],

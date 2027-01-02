@@ -2563,20 +2563,31 @@ export function applyReading(reading: ReadingSettings, layout: LayoutSettings): 
     'html[data-omx-align] main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) div:has(> section:has([role="article"], article[data-testid="tweet"]))';
   const gridGuardedTextWrapper =
     'html[data-omx-align] [data-omx-layout-inner]:has(> aside) > main div:has(> section:has([role="article"], article[data-testid="tweet"]))';
+  // fontSize 0 = follow X: no size override. Line-height/family
+  // still apply when explicitly non-default, but the untouched
+  // defaults (1.6/system) must not override X's own metrics
+  // (smallest档 is 14px/18px, not 14px/1.6).
+  const typoDecls = [
+    reading.fontSize > 0 ? 'font-size: var(--omx-reading-font-size) !important;' : '',
+    reading.fontSize > 0 || reading.lineHeight !== 1.6
+      ? 'line-height: var(--omx-reading-line-height) !important;'
+      : '',
+    reading.fontSize > 0 || reading.fontFamily !== 'system'
+      ? 'font-family: var(--omx-reading-font-family) !important;'
+      : '',
+  ].filter(Boolean).join('\n      ');
   const css = `
     :root {
-      --omx-reading-font-size: ${reading.fontSize}px;
+      ${reading.fontSize > 0 ? `--omx-reading-font-size: ${reading.fontSize}px;` : ''}
       --omx-reading-line-height: ${reading.lineHeight};
       --omx-reading-font-family: ${family};
       --omx-reading-content-width: ${contentWidthValue};
     }
-    [data-testid="tweetText"],
+    ${typoDecls ? `[data-testid="tweetText"],
     div[dir="auto"].text-body.font-normal,
     div[dir="auto"][class~="whitespace-pre-wrap"].font-normal {
-      font-size: var(--omx-reading-font-size) !important;
-      line-height: var(--omx-reading-line-height) !important;
-      font-family: var(--omx-reading-font-family) !important;
-    }
+      ${typoDecls}
+    }` : '/* follow X typography */'}
     [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
     ${
       fillTimeline

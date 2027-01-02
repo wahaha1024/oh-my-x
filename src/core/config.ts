@@ -18,13 +18,14 @@ export const DEFAULT_SETTINGS: Settings = {
   hotkeys: false,
   badge: { left: -1, top: -1 },
   reading: {
-    fontSize: 15,
+    fontSize: 0, // 0 = follow X display font size
     lineHeight: 1.6,
     fontFamily: 'system',
     contentWidth: 655,
     contentFollowCenter: true,
     theme: 'follow',
     focusMode: false,
+    fontFollowV2: true,
   },
   eyeCare: {
     enabled: false,
@@ -195,7 +196,7 @@ function sanitize(s: Settings): Settings {
   // to its own default, never to the other setting's vocabulary.
   if (!['auto', 'dark', 'light'].includes(s.theme)) s.theme = 'auto';
   if (!['follow', 'paper', 'oled'].includes(s.reading.theme)) s.reading.theme = 'follow';
-  s.reading.fontSize = clamp(s.reading.fontSize, 10, 32, 15);
+  s.reading.fontSize = s.reading.fontSize <= 0 ? 0 : clamp(s.reading.fontSize, 10, 32, 0);
   s.reading.lineHeight = clamp(s.reading.lineHeight, 1, 2.5, 1.6);
   s.reading.contentWidth = clamp(s.reading.contentWidth, 320, 2000, 655);
   s.layout.leftPct = clamp(s.layout.leftPct, 0, 80, 16);
@@ -353,6 +354,15 @@ function migrateSettings(stored: unknown, s: Settings): Settings {
   // happened; after that the stored choice persists.
   if (!s.posts.optInMigrated) {
     s.posts = { ...s.posts, enabled: false, optInMigrated: true };
+  }
+  // Untouched pre-0.9.59 defaults (15/1.6/system) forced 15px over
+  // X's own display font size (smallest = 14px). Migrate to follow-X
+  // once; stored flag absence is the marker (merge fills defaults).
+  if (!isObject(stored) || !isObject(stored.reading) || !('fontFollowV2' in stored.reading)) {
+    if (s.reading.fontSize === 15 && s.reading.lineHeight === 1.6 && s.reading.fontFamily === 'system') {
+      s.reading = { ...s.reading, fontSize: 0 };
+    }
+    s.reading = { ...s.reading, fontFollowV2: true };
   }
   // Clamp converted percentages / re-derive the centre residual.
   return sanitize(s);
@@ -512,6 +522,16 @@ export function importSettings(json: string): Settings {
     throw new Error('settings file from a newer version');
   }
   const next = sanitize(merge(getSettings(), parsed.settings));
+  // Old exports predate fontFollowV2: their untouched 15/1.6/system
+  // default must migrate to follow-X like stored settings do, not
+  // inherit the marker from current settings via the merge.
+  const importedReading = (parsed.settings as { reading?: unknown }).reading;
+  if (!isObject(importedReading) || !('fontFollowV2' in importedReading)) {
+    if (next.reading.fontSize === 15 && next.reading.lineHeight === 1.6 && next.reading.fontFamily === 'system') {
+      next.reading = { ...next.reading, fontSize: 0 };
+    }
+  }
+  next.reading = { ...next.reading, fontFollowV2: true };
   // An imported file must never silently arm custom JS: a shared
   // or downloaded backup carrying customJs.enabled + a remote URL
   // would otherwise execute remote code on the next reload

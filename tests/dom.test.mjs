@@ -1546,6 +1546,17 @@ test('malformed stored settings cannot brick the script', async () => {
   assert.equal(typeof stored, 'object');
 });
 
+test('reading fontSize default follows X (migration + no override)', async () => {
+  const dom = makeDom(postFixture(), { reading: { fontSize: 15, lineHeight: 1.6, fontFamily: 'system' } });
+  const { window } = dom;
+  window.eval(bundle);
+  await wait(120);
+  const stored = window.__gmStore.get('ohmyx.settings.v1');
+  assert.equal(stored.reading.fontSize, 0, 'untouched 15px default migrates to follow-X');
+  const css = window.document.getElementById('omx-reading-style')?.textContent || '';
+  assert.ok(!css.includes('font-size: var(--omx-reading-font-size)'), 'no font-size override when following X');
+});
+
 test('filter toggle off unhides posts, recycled node restored', async () => {
   const dom = makeDom(`<main><ul><li><div role="article"><article role="none">
     <div><a href="/ibkr"><span>IBKR</span></a><a href="/ibkr/status/301"><time>2h</time></a><span>广告</span></div>

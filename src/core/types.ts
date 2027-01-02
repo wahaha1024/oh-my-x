@@ -6,7 +6,8 @@ export type LayoutAlign = 'left' | 'center';
 export type FontFamily = 'system' | 'pingfang' | 'yahei' | 'noto' | 'serif';
 
 export interface ReadingSettings {
-  fontSize: number;
+  fontSize: number; // 0 = follow X
+  fontFollowV2?: boolean;
   lineHeight: number;
   fontFamily: FontFamily;
   contentWidth: number;

@@ -2,7 +2,7 @@
 // @name         Oh My X
 // @name:zh-CN   Oh My X
 // @namespace    https://github.com/wahaha1024
-// @version      0.9.58
+// @version      0.9.59
 // @description  A personal X (Twitter) toolkit: local post history, ad/adult-spam filtering, media download, post screenshots, and layout tuning.
 // @description:zh-CN 个人向 X 增强工具：本地帖子记录与搜索、广告与黄推过滤、媒体批量下载、帖子截图、栏宽与图片缩放调节。
 // @author       wahaha
@@ -46,13 +46,15 @@
     hotkeys: false,
     badge: { left: -1, top: -1 },
     reading: {
-      fontSize: 15,
+      fontSize: 0,
+      // 0 = follow X display font size
       lineHeight: 1.6,
       fontFamily: "system",
       contentWidth: 655,
       contentFollowCenter: true,
       theme: "follow",
-      focusMode: false
+      focusMode: false,
+      fontFollowV2: true
     },
     eyeCare: {
       enabled: false,
@@ -197,7 +199,7 @@
     walk(s);
     if (!["auto", "dark", "light"].includes(s.theme)) s.theme = "auto";
     if (!["follow", "paper", "oled"].includes(s.reading.theme)) s.reading.theme = "follow";
-    s.reading.fontSize = clamp2(s.reading.fontSize, 10, 32, 15);
+    s.reading.fontSize = s.reading.fontSize <= 0 ? 0 : clamp2(s.reading.fontSize, 10, 32, 0);
     s.reading.lineHeight = clamp2(s.reading.lineHeight, 1, 2.5, 1.6);
     s.reading.contentWidth = clamp2(s.reading.contentWidth, 320, 2e3, 655);
     s.layout.leftPct = clamp2(s.layout.leftPct, 0, 80, 16);
@@ -273,6 +275,12 @@
     }
     if (!s.posts.optInMigrated) {
       s.posts = { ...s.posts, enabled: false, optInMigrated: true };
+    }
+    if (!isObject(stored) || !isObject(stored.reading) || !("fontFollowV2" in stored.reading)) {
+      if (s.reading.fontSize === 15 && s.reading.lineHeight === 1.6 && s.reading.fontFamily === "system") {
+        s.reading = { ...s.reading, fontSize: 0 };
+      }
+      s.reading = { ...s.reading, fontFollowV2: true };
     }
     return sanitize(s);
   }
@@ -393,6 +401,13 @@
       throw new Error("settings file from a newer version");
     }
     const next = sanitize(merge(getSettings(), parsed.settings));
+    const importedReading = parsed.settings.reading;
+    if (!isObject(importedReading) || !("fontFollowV2" in importedReading)) {
+      if (next.reading.fontSize === 15 && next.reading.lineHeight === 1.6 && next.reading.fontFamily === "system") {
+        next.reading = { ...next.reading, fontSize: 0 };
+      }
+    }
+    next.reading = { ...next.reading, fontFollowV2: true };
     next.customJs = { ...next.customJs, enabled: false };
     next.posts = { ...next.posts, optInMigrated: true };
     next.layout = { ...next.layout, defaultsMigrated: true };
@@ -3390,20 +3405,23 @@ ${handle}`.toLowerCase();
     const textWrapper = 'main div:has(> section:has([role="article"], article[data-testid="tweet"]))';
     const guardedTextWrapper = 'html[data-omx-align] main > div > div > div:has(> div:last-child aside) > div:first-child:not(:last-child) div:has(> section:has([role="article"], article[data-testid="tweet"]))';
     const gridGuardedTextWrapper = 'html[data-omx-align] [data-omx-layout-inner]:has(> aside) > main div:has(> section:has([role="article"], article[data-testid="tweet"]))';
+    const typoDecls = [
+      reading.fontSize > 0 ? "font-size: var(--omx-reading-font-size) !important;" : "",
+      reading.fontSize > 0 || reading.lineHeight !== 1.6 ? "line-height: var(--omx-reading-line-height) !important;" : "",
+      reading.fontSize > 0 || reading.fontFamily !== "system" ? "font-family: var(--omx-reading-font-family) !important;" : ""
+    ].filter(Boolean).join("\n      ");
     const css = `
     :root {
-      --omx-reading-font-size: ${reading.fontSize}px;
+      ${reading.fontSize > 0 ? `--omx-reading-font-size: ${reading.fontSize}px;` : ""}
       --omx-reading-line-height: ${reading.lineHeight};
       --omx-reading-font-family: ${family};
       --omx-reading-content-width: ${contentWidthValue};
     }
-    [data-testid="tweetText"],
+    ${typoDecls ? `[data-testid="tweetText"],
     div[dir="auto"].text-body.font-normal,
     div[dir="auto"][class~="whitespace-pre-wrap"].font-normal {
-      font-size: var(--omx-reading-font-size) !important;
-      line-height: var(--omx-reading-line-height) !important;
-      font-family: var(--omx-reading-font-family) !important;
-    }
+      ${typoDecls}
+    }` : "/* follow X typography */"}
     [data-testid="tweetText"] p { margin-bottom: 0.5em !important; }
     ${fillTimeline ? `${textWrapper},
     ${guardedTextWrapper},
@@ -8086,7 +8104,7 @@ ${handle}`.toLowerCase();
     } else {
       saveSettings({
         ...cur,
-        reading: { ...cur.reading, fontSize: 15, lineHeight: 1.6, fontFamily: "system", contentWidth: 600, contentFollowCenter: false },
+        reading: { ...cur.reading, fontSize: 0, lineHeight: 1.6, fontFamily: "system", contentWidth: 600, contentFollowCenter: false },
         layout: { ...cur.layout, enabled: true, hideSidebar: true, hideLeft: true, hideMetrics: true },
         filter: {
           ...cur.filter,
@@ -8399,7 +8417,7 @@ ${handle}`.toLowerCase();
     if (readingContentSlider) readingContentSlider.disabled = s.reading.contentFollowCenter !== false;
     const reading = section(t("settings.section.reading"));
     reading.append(
-      rangeRow(t("settings.reading.fontSize"), s.reading.fontSize, 13, 22, 1, (v) => `${v}px`, (v) => patchSection("reading", { fontSize: v })),
+      rangeRow(t("settings.reading.fontSize"), s.reading.fontSize, 0, 22, 1, (v) => v === 0 ? "跟随 X" : `${Math.max(10, v)}px`, (v) => patchSection("reading", { fontSize: v === 0 ? 0 : Math.max(10, v) })),
       rangeRow(t("settings.reading.lineHeight"), s.reading.lineHeight, 1.3, 2.2, 0.05, (v) => v.toFixed(2), (v) => patchSection("reading", { lineHeight: v })),
       selectRow(t("settings.reading.fontFamily"), s.reading.fontFamily, [
         ["system", t("settings.reading.font.system")],
